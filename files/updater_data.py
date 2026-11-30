@@ -50,16 +50,48 @@ def report(**data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
-def run(args, *, cwd=None, timeout=None, env=None):
+def failure_hint(output):
+    # Only return authored messages. Compiler and package output can contain
+    # account names, URLs with credentials or a user's filesystem paths.
+    output.seek(max(0, output.seek(0, os.SEEK_END) - 32768))
+    tail = output.read().lower()
+    for patterns, hint in (
+        ((b'an installation is already running', 'eine installation läuft bereits'.encode()),
+         'Eine andere Installation läuft. Warte, bis sie fertig ist.'),
+        ((b'no space left on device', b'kein speicherplatz mehr'), 'Der Speicherplatz reicht nicht aus.'),
+        ((b'unable to lock database', b'could not lock database', b'datenbank konnte nicht gesperrt werden'),
+         'Die Paketverwaltung ist belegt. Warte auf das Ende des anderen Paketvorgangs.'),
+        ((b'missing build tool:', b'bauwerkzeug fehlt:', b'missing dependencies:', b'fehlende abh'),
+         'Es fehlen Abhängigkeiten für die Installation.'),
+        ((b'lumen requires pyside6', b'pyside6 mit qtquick', b'required: pyside6',
+          b"no module named 'pyside6'"), 'Die Python- oder Qt-Laufzeit von Lumen ist unvollständig.'),
+        ((b'cmake error',), 'CMake konnte die nativen Komponenten nicht bauen.'),
+        ((b'error: could not compile', b'failed to get `', b'failed to verify the checksum'),
+         'Cargo konnte die Rust-Komponenten nicht bauen.'),
+    ):
+        if any(pattern in tail for pattern in patterns):
+            return tr(hint)
+    return ''
+
+
+def run(args, *, cwd=None, timeout=None, env=None, step=None):
     environment = worker_environment(GIT_TERMINAL_PROMPT='0', GIT_ASKPASS='/bin/false', SSH_ASKPASS='/bin/false')
     if env: environment.update(env)
-    # Package/build output may be large or contain local configuration. Only the
-    # small stdout contracts (Git revision/log) are returned, never raw error text.
-    with tempfile.TemporaryFile() as output:
-        result = subprocess.run(args, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                                stdout=output, stderr=subprocess.DEVNULL, timeout=timeout)
+    title = step or 'Git'
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        try:
+            result = subprocess.run(args, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=errors, timeout=timeout)
+        except FileNotFoundError as error:
+            raise RuntimeError(tr('{0} konnte nicht gestartet werden. Programm oder Verzeichnis fehlt.', title)) from error
+        except PermissionError as error:
+            raise RuntimeError(tr('Für den Schritt „{0}“ fehlt die Berechtigung.', title)) from error
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(tr('Zeitüberschreitung beim Schritt „{0}“.', title)) from error
         if result.returncode:
-            raise RuntimeError(tr('Der Schritt ist fehlgeschlagen (Code {0}).', result.returncode))
+            message = tr('Schritt „{0}“ fehlgeschlagen (Code {1}).', title, result.returncode)
+            hint = failure_hint(errors) or failure_hint(output)
+            raise RuntimeError(' '.join(filter(None, (message, hint))))
         output.seek(0); return output.read(262144).decode(errors='replace').strip()
 
 
@@ -111,8 +143,10 @@ def prepare_source():
         if not re.fullmatch(r'[a-f0-9]{40}', revision): raise ValueError(tr('Ungültige Update-Version.'))
         run(['git','checkout','--detach', revision], cwd=source)
         return revision
-    except (OSError, subprocess.SubprocessError, RuntimeError) as error:
-        raise RuntimeError(tr('Die Update-Quelle ist nicht erreichbar. Prüfe die Netzwerkverbindung und den Zugriff auf die eingerichtete Repository-Adresse.')) from error
+    except RuntimeError as error:
+        raise RuntimeError(tr('Update-Quelle prüfen. {0}', str(error))) from error
+    except OSError as error:
+        raise RuntimeError(tr('Der lokale Update-Ordner konnte nicht vorbereitet werden.')) from error
 
 
 def component_definitions():
@@ -177,21 +211,23 @@ def install_bundle(source, revision):
                     'files/topbar_context.py','files/topbar_conversation.py','native/topbar/CMakeLists.txt','bin/lumen-panel')
         if any(not (source/name).is_file() for name in required):
             raise ValueError(tr('Dieses Update enthält keine passende Lumen-Topbar. Die Installation bleibt unverändert.'))
-        help_text = run([str(source/'bin/lumen-panel'),'--help'], cwd=source, timeout=15)
+        help_text = run([str(source/'bin/lumen-panel'),'--help'], cwd=source, timeout=15,
+                        step=tr('Topbar prüfen'))
         if any(flag not in help_text for flag in ('--bar-snapshot','--system-topic','--conversation','--topbar-note')):
             raise ValueError(tr('Der Topbar-Helfer dieses Updates ist unvollständig. Die Installation bleibt unverändert.'))
     # Update every installed runtime; a newer user launcher must not mask an old
     # system copy. Existing installers preserve data and desktop preferences.
     if SYSTEM_ROOT in roots:
-        run(['bash',str(source/'packaging/arch/build-package.sh')], cwd=source)
-        packages = [Path(p) for p in run(['makepkg','--packagelist'], cwd=source/'packaging/arch', env={'LOCALSRC':'1'}).splitlines()]
+        run(['bash',str(source/'packaging/arch/build-package.sh')], cwd=source, step=tr('Systempaket bauen'))
+        packages = [Path(p) for p in run(['makepkg','--packagelist'], cwd=source/'packaging/arch',
+                                         env={'LOCALSRC':'1'}, step=tr('Systempaket ermitteln')).splitlines()]
         if len(packages)!=1: raise ValueError(tr('Das Update-Paket konnte nicht eindeutig bestimmt werden.'))
-        run(['pkexec','pacman','-U','--noconfirm',str(packages[0])])
+        run(['pkexec','pacman','-U','--noconfirm',str(packages[0])], step=tr('Systempaket installieren'))
         # Execute the new helper, even while this updater still runs the old code.
-        run([str(source/'bin/lumen-desktop-setup'),'--refresh-decoration'], cwd=source)
+        run([str(source/'bin/lumen-desktop-setup'),'--refresh-decoration'], cwd=source, step=tr('Fensterdekoration aktualisieren'))
     for root in roots:
         if root == SYSTEM_ROOT: continue
-        run(['bash',str(source/'install.sh'),'--no-mcp'], cwd=source,
+        run(['bash',str(source/'install.sh'),'--no-mcp'], cwd=source, step=tr('Benutzerinstallation'),
             env={'PREFIX':str(root), 'LUMEN_SOURCE_REVISION':revision, 'LUMEN_SOURCE_URL':source_url()})
 
 
@@ -217,22 +253,24 @@ def apply(revision, selected):
         report(component=key, state='running', message=tr('{0} wird aktualisiert …', rows[key]['title']), progress=int(index*100/len(ordered)))
         try:
             if key == 'lumen': install_bundle(source, revision)
-            elif key == 'system': run(['pkexec','pacman','-Syu','--ignore','lumen','--noconfirm'])
-            elif key == 'flatpak': run(['flatpak','update','--noninteractive','--assumeyes'])
-            elif key == 'qt': run([python,'--install-runtime'])
+            elif key == 'system': run(['pkexec','pacman','-Syu','--ignore','lumen','--noconfirm'], step='pacman')
+            elif key == 'flatpak': run(['flatpak','update','--noninteractive','--assumeyes'], step='Flatpak')
+            elif key == 'qt': run([python,'--install-runtime'], step=tr('Qt-Laufzeit installieren'))
             else:
                 arguments = [python,str(source/'files/lumen_setup.py'),key]
                 if key in ('dictation','voice') and model and Path(model).is_file(): arguments += ['--existing-model',model]
-                run(arguments)
+                run(arguments, step=rows[key]['title'])
             if 'fingerprint' in rows[key]:
                 saved[key] = rows[key]['fingerprint']; save_json(state_root()/'components.json',saved)
             report(component=key, state='done', message=tr('{0} ist aktualisiert.',rows[key]['title']))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            failures.append(key); report(component=key,state='failed',message=tr('{0} konnte nicht aktualisiert werden.',rows[key]['title'])+' '+str(error))
+            message = tr('{0} konnte nicht aktualisiert werden.', rows[key]['title']) + ' ' + str(error)
+            failures.append(message)
+            report(component=key, state='failed', message=message)
             if key == 'lumen': break  # Dependency revisions must not outrun the apps.
     report(finished=True, success=not failures, progress=100,
            message=tr('Aktualisiert. Geöffnete Apps übernehmen Änderungen beim nächsten Start; Panels bei der nächsten Anmeldung.') if not failures else
-                   tr('Nicht alles wurde aktualisiert. Fehlgeschlagene Schritte nach einer erneuten Prüfung wiederholen.'))
+                   failures[0])
     from lumen_notifications import announce
     announce('Lumen Updater',revision,tr('Aktualisierung abgeschlossen') if not failures else tr('Aktualisierung braucht deine Aufmerksamkeit'),
              target='app:updater',attention=bool(failures),revision=time.time_ns())

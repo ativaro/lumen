@@ -11,6 +11,28 @@ import updater_data as updater
 DISCOVER = updater.component_definitions
 
 
+class UpdateCommandTest(unittest.TestCase):
+    def test_code_one_preserves_stage_and_safe_reason_only(self):
+        with patch.dict(os.environ, LUMEN_LANGUAGE='de'), patch.object(updater, 'tr', side_effect=lambda s,*a:s.format(*a)):
+            for stream in ('stdout', 'stderr'):
+                script = "import sys; print('An installation is already running. PRIVATE-MARKER', file=sys."+stream+"); sys.exit(1)"
+                with self.subTest(stream=stream), self.assertRaises(RuntimeError) as failed:
+                    updater.run([updater.sys.executable, '-c', script], step='Benutzerinstallation')
+                message = str(failed.exception)
+                self.assertIn('Benutzerinstallation', message)
+                self.assertIn('Code 1', message)
+                self.assertIn('Eine andere Installation läuft', message)
+                self.assertNotIn('PRIVATE-MARKER', message)
+
+    def test_unknown_output_is_private_and_success_returns_stdout_only(self):
+        with self.assertRaises(RuntimeError) as failed:
+            updater.run(['sh', '-c', 'echo PRIVATE-MARKER >&2; exit 42'], step='Flatpak')
+        self.assertIn('Flatpak', str(failed.exception))
+        self.assertIn('42', str(failed.exception))
+        self.assertNotIn('PRIVATE-MARKER', str(failed.exception))
+        self.assertEqual(updater.run(['sh', '-c', 'echo progress >&2; echo revision']), 'revision')
+
+
 class UpdaterTest(unittest.TestCase):
     def setUp(self):
         self.temp=self.enterContext(tempfile.TemporaryDirectory());self.root=Path(self.temp)
@@ -65,6 +87,7 @@ class UpdaterTest(unittest.TestCase):
         with patch.object(updater,'install_bundle',side_effect=RuntimeError('test failure')):
             self.assertFalse(updater.apply(self.revision,['lumen','engine']))
         self.assertFalse(self.events[-1]['success'])
+        self.assertIn('test failure', self.events[-1]['message'])
         self.assertEqual(updater.read_json(updater.state_root()/'components.json'),{})
         self.assertFalse(any(e.get('component')=='engine' for e in self.events))
         with self.assertRaises(ValueError):updater.apply('f'*40,['lumen'])
