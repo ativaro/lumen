@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Service
+MimeType=inode/directory;
+Actions=analyze-storage;
+X-KDE-Protocols=file,desktop
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Submenu=Lumen
+X-KDE-Priority=TopLevel
+Icon=lumen
+
+[Desktop Action analyze-storage]
+Name=Analyze folder storage
+Name[de]=Ordnerspeicher analysieren
+Icon=drive-harddisk
+Exec=%INSTALL_BIN%/lumen-files --analyze-storage -- %f

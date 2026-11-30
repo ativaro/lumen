@@ -9,7 +9,8 @@ from lumen_i18n import worker_process, tr
 
 from PySide6.QtCore import QProcess, QSettings, QTimer, Qt, QRectF, QSize
 from PySide6.QtGui import QColor, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog,
+from lumen_file_picker import choose_local_files, choose_local_path
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
     QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
     QPushButton, QSplitter, QVBoxLayout, QWidget)
 
@@ -90,7 +91,7 @@ class DocumentWorkshop(QDialog):
         if paths: QTimer.singleShot(0, lambda: self.load(list(paths)))
 
     def add(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, tr('PDFs hinzufügen'), str(Path.home()), 'PDF (*.pdf)')
+        paths = choose_local_files(self, tr('PDFs hinzufügen'), str(Path.home()), 'PDF (*.pdf)')
         if paths: self.load(paths)
 
     def load(self, paths):
@@ -153,7 +154,7 @@ class DocumentWorkshop(QDialog):
     def save(self, selected):
         pages = [self.pages.item(i).data(Qt.UserRole) for i in range(self.pages.count()) if not selected or self.pages.item(i).isSelected()]
         if not pages: self.status.setText(tr('Bitte mindestens eine Seite auswählen.')); return
-        path, _ = QFileDialog.getSaveFileName(self, tr('Neue PDF speichern'), str(Path(pages[0]['path']).with_name(tr('Bearbeitet.pdf'))), 'PDF (*.pdf)')
+        path = choose_local_path(self, tr('Neue PDF speichern'), str(Path(pages[0]['path']).with_name(tr('Bearbeitet.pdf'))), 'PDF (*.pdf)', mode='save')
         if not path: return
         if not path.lower().endswith('.pdf'): path += '.pdf'
         self.run(dict(action='export',pages=pages,target=path,ocr=self.ocr.isChecked(),dpi=int(self.dpi.currentText().split()[0])), lambda target: self.status.setText(tr('Gespeichert und geprüft: ') + target))

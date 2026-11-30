@@ -9,7 +9,17 @@ if [ "${1:-}" = --install-runtime ]; then
 fi
 if [ -n "${LUMEN_PYTHON:-}" ]; then
     exec "$LUMEN_PYTHON" "$@"
-elif /usr/bin/python3 -c 'import PySide6.QtQuick, PySide6.QtQuickWidgets, PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtDBus' >/dev/null 2>&1; then
+fi
+# The system package depends on PySide6 for this interpreter. A regular GUI
+# launch can load Qt in the application itself. Keep runtime diagnostics and
+# selection between a system and a private runtime on the full check below.
+if [[ ${1:-} == *.py && ! -x "$runtime/bin/python" ]]; then
+    packaged_python="${BASH_SOURCE[0]%/*}/../share/lumen/system-python"
+    if [[ -L "$packaged_python" && -x "$packaged_python" ]]; then
+        exec "$(readlink "$packaged_python")" "$@"
+    fi
+fi
+if /usr/bin/python3 -c 'import PySide6.QtQuick, PySide6.QtQuickWidgets, PySide6.QtWidgets, PySide6.QtSvg, PySide6.QtDBus' >/dev/null 2>&1; then
     exec /usr/bin/python3 "$@"
 elif [ -x "$runtime/bin/python" ]; then
     exec "$runtime/bin/python" "$@"

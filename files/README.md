@@ -18,11 +18,24 @@ Open **Lumen Files** from the application menu, or run `lumen-files`. Start with
 
 Double-click to use the default application. To use a different one, right-click the file and choose **Open with**. Select an installed application for that file type. Set it as the default only if you want future opens to use it too. For a quick inspection, press **Space**.
 
+## Use Files from another app
+
+In Lumen Settings, open **Default apps**, choose the folder association and set it to **Lumen Files**. Compatible applications use the Lumen picker after the desktop portal restarts, usually at the next login. In a browser, try choosing an attachment or revealing a completed download. Apps with their own file pickers keep their own interface. An explicit file-picker preference takes precedence over the folder default.
+
+The picker can select one or more files, choose a directory or set an export destination as requested by the calling app. To switch back, select your previous folder handler in **Default apps**. If the folder handler changed but the automatic picker update failed, choose **Sync file picker**.
+
 ## Find and organize
 
 Search by name to locate a file you already know. For a phrase inside a document, start a content search in its folder. Supported plain text, code and PDFs with a text layer can return matching excerpts. Optical character recognition (OCR) and optional image-by-subject search are separate. The first subject search prepares a local index for the selected folder.
 
 Use libraries and collections to keep related files reachable. A reference in a collection points to its original location. For bulk renaming or sorting, review the proposed names and destinations before applying the changes. Undo is available for supported batches when the recorded files still match and the old names are free. Use Properties to inspect file information or request a checksum. Disk analysis helps locate large folders before deciding what to keep.
+
+### Devices, trash and storage
+
+- Open a removable drive from the sidebar. Finish pending transfers before choosing the device’s safe removal action.
+- In **Trash**, you can browse a deleted folder and restore an individual file. Check its original destination when restoring.
+- For a connected device supported by the desktop, browse files, save a local copy and inspect or rename an item where the device allows it. In device-file properties, calculate SHA-256, SHA-512, SHA-1 and MD5 in one read. Paste an expected checksum to compare it.
+- To find what is taking up space, open a local folder’s context menu in Plasma and start Lumen storage analysis. Open a result in Files to inspect it. The topbar collects file-transfer and supported application progress, including actions to reveal a completed transfer.
 
 ## Work with PDFs
 
@@ -40,7 +53,7 @@ Subject search needs its optional local models. Set them up once in Settings, ch
 
 Use a configured network location for shared folders. For cloud storage, add an account in Settings and open it in Files. Check that the remote location is connected before moving files. [Online accounts](../ONLINE-ACCOUNTS.md)
 
-For a NAS folder you need when disconnected, prepare an offline copy while the share is reachable. Work in that local copy. While Files is open, it checks for changes about once a minute. If both copies changed, review the conflict before choosing which version to keep. Enable file versions per folder to keep earlier versions of supported files. Make a separate backup for recovery from a lost drive. If a network copy is interrupted, inspect its transfer entry and the destination before resuming.
+For a NAS folder you need when disconnected, prepare an offline copy while the share is reachable. Work in that local copy. While Files is open, it checks for changes about once a minute. If both copies changed, review the conflict before choosing which version to keep. Enable file versions per folder to keep earlier versions of supported files. Make a separate backup for recovery from a lost drive. For an interrupted copy with saved progress, open its transfer entry. Choose **Notify when I can continue** for a reminder, or **Automatically resume once** to allow this copy to finish when the original locations are available. Files checks the partial copy before continuing.
 
 ## Ask about a file
 

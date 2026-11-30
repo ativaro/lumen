@@ -5,15 +5,46 @@ from pathlib import Path
 
 from lumen_i18n import worker_process, tr
 
-from PySide6.QtCore import QFileInfo, QProcess, QRectF, Qt, Signal
+from PySide6.QtCore import QFileInfo, QProcess, QRectF, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QIcon
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QCheckBox, QDialog, QHBoxLayout, QHeaderView,
                              QMessageBox, QPushButton, QStyledItemDelegate, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout)
 from core import size_text
 from preview import label
 
 PATH, LOADED = Qt.UserRole, Qt.UserRole + 1
+
+
+def standalone(location):
+    """Open just the analysis. Only visiting a result opens a Files tab."""
+    if location is None:
+        location = choose_local_path(None, tr('Speicher analysieren'), str(Path.home()), mode='directory')
+        if not location:
+            return 0
+    if location.startswith('file:'):
+        url = QUrl(location, QUrl.StrictMode)
+        local_url = (url.isValid() and url.authority().lower() in ('', 'localhost') and
+                     not url.hasFragment() and not url.hasQuery() and url.path().startswith('/'))
+        location = url.path(QUrl.FullyDecoded) if local_url else ''
+    if not location or not os.path.isdir(location):
+        QMessageBox.warning(None, tr('Speicher analysieren'), tr('Wähle einen vorhandenen lokalen Ordner.'))
+        return 1
+    dialog = DiskAnalysis(os.path.realpath(location))
+    destination = []
+    dialog.openPath.connect(destination.append)
+    dialog.exec()
+    if destination:
+        from lumen_launch import executable
+        try:
+            started, _ = QProcess.startDetached(executable('lumen-files'), ['--', destination[0]])
+        except OSError:
+            started = False
+        if not started:
+            QMessageBox.warning(None, tr('Speicher analysieren'), tr('Lumen Files konnte nicht geöffnet werden.'))
+            return 1
+    return 0
 
 
 class SizeItem(QTreeWidgetItem):
@@ -108,7 +139,7 @@ class DiskAnalysis(QDialog):
         self.restart()
 
     def choose(self):
-        path = QFileDialog.getExistingDirectory(self, tr('Speicher analysieren'), self.path)
+        path = choose_local_path(self, tr('Speicher analysieren'), self.path, mode='directory')
         if path:
             self.path = path
             self.restart()

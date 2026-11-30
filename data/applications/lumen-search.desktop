@@ -11,3 +11,5 @@ Categories=Utility;
 StartupWMClass=lumen-search
 Keywords=Lumen;Search;Suche;
 NoDisplay=true
+X-KDE-GlobalAccel-CommandShortcut=true
+X-KDE-Shortcuts=Meta+Space

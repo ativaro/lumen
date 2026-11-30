@@ -10,6 +10,10 @@ The current tool list depends on the installation and its permissions. Common re
 
 For a system issue, first ask Lumen to inspect the relevant service or log. If you want it to change something, specify the desired result and review the tool request. A saved task proposal requires its own approval. After an interrupted write, check the target before trying it again.
 
+### Capture a screen for a task
+
+The optional `screenshot` action opens a local capture picker. Choose and confirm the intended screen. A successful capture creates a PNG in the pictures directory or the private runtime directory. Press Escape to cancel. Review a capture before attaching it to a conversation, especially when another app shows private information.
+
 ## Set up the integration
 
 A normal user installation sets up the desktop integration. To configure it later, run `lumen-setup`. To omit it during a manual user install, use `./install.sh --no-mcp`. Existing disabled integrations and their settings are preserved. Reconnect the engine after a configuration change.

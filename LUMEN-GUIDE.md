@@ -19,7 +19,7 @@ For a file operation, review its path and the proposed change. Some native opera
 
 Open **Lumen Search** to launch an application, find a file by name or start a question. Select the result you want with the keyboard and press **Enter**. To search *inside* documents in a particular folder, open it in Files and press **Ctrl+Shift+F**. See [search and shortcuts](SEARCH-PREVIEW.md).
 
-The Lumen topbar brings together the start menu, search, recent activity, notifications, network and sound. Open a menu with its button and click again to close it. Use the start menu to search installed applications, pin frequently used ones and return to recent items. The available controls depend on your panel layout. With Lumen’s desktop shortcuts active, **Super** opens Start and **Alt+Space** opens Lumen.
+The Lumen topbar brings together the start menu, search, recent activity, notifications, network and sound. Open a menu with its button and click again to close it. Use the start menu to search installed applications, pin frequently used ones and return to recent items. The available controls depend on your panel layout. With Lumen’s desktop shortcuts active, **Super** opens Start, **Super+Space** opens Search and **Alt+Space** opens Lumen. Restart, shut down and sign out from Start. Confirm the chosen session action before leaving your desktop.
 
 ## Write with Compose
 
@@ -34,6 +34,31 @@ Open the bell to inspect recent messages, revisit one later or archive it. The o
 ## Inspect your system
 
 Open **Lumen System** to see CPU and memory use, processes and drives. GPU, temperature and fan readings depend on the hardware and its drivers. To investigate a symptom, note the affected process and time, then ask Lumen to examine those observations or relevant logs. If the assistant itself is unavailable, open **Lumen Troubleshooter** in Settings and start a check. Its local checks cover core files, free space, the engine and services. Each finding points to a relevant next step. Select the **Sound** tab in Lumen System to manage audio by application. [Sound controls and rules](READER-SOUND.md#sound)
+
+### Manage a running process
+
+Open **System activity** with **Super+Esc** when its Lumen shortcut is enabled. Find the process by name or PID. If an app stops responding, first ask it to quit. Force quit requires a separate confirmation and can discard that app’s unsaved work.
+
+## Network connections
+
+1. Open the topbar’s network menu, choose **Saved network profiles**, or open **Network connections** in Settings.
+2. To connect by cable, choose **Add profile → Create Ethernet profile**, give it a name and choose **Create**. The new personal profile uses automatic IPv4 and IPv6. Saving leaves your current connection running.
+3. Select the profile and choose **Connect**. If multiple adapters are available, choose the one connected to the network you want. When it already has a connection, the dialog names the connection that will be disconnected. Confirm to switch. If confirmation times out, use **Refresh** to check its current state before trying again.
+4. For an existing Wi-Fi or Ethernet profile, select **IP addresses**, **Configure DNS** or **Routes** as needed. Saved changes take effect on the next connection. You can set automatic connection priority and associate a saved VPN with a profile.
+
+The same **Add profile** menu can add hidden Wi-Fi networks or import a local WireGuard configuration. An imported WireGuard profile stays disconnected until you choose to connect. The topbar also provides hotspot and proxy settings. Open the advanced network editor for VPN types or options absent from Lumen.
+
+## Displays and windows
+
+In **Displays**, choose **Identify displays** to see the number and connector on each active screen where supported. Pick a primary monitor, move screens relative to one another and try a new scale, resolution, refresh rate or rotation. Confirm the preview to keep a change. An unconfirmed layout reverts after 15 seconds. On supported Plasma Wayland setups you can also mirror or extend displays. With the Lumen display shortcut enabled, **Super+P** opens the display switcher.
+
+In **Window rules**, choose the application and the behavior you want for new windows. Rules can match a title, set dimensions or keep a window above others. A preferred-monitor assignment applies when the matching output is available. Disconnecting the monitor leaves placement to the desktop. Reconnecting it affects future matching windows.
+
+## Clipboard and screen capture
+
+- **Clipboard.** Open the clipboard view in the topbar, or press **Super+V** with its Lumen shortcut enabled. The first use offers to enable the view. Select a previous entry to copy it back, pin a favorite or remove an entry.
+- **Screenshots.** With the screenshot keys enabled, use **Print** or **Super+Shift+S** to open a capture. Select a screen or a region, or use **Super+Print** for the active window. Confirm the target and choose to copy the image or save a PNG.
+- **Recordings.** Open the screen recorder, select a screen, window or region, and confirm the desktop sharing prompt. For a region you can drag an area or enter its pixel coordinates. Stop recording in the recorder to finish the local WebM file.
 
 ## Keep household records
 
@@ -51,6 +76,14 @@ If you enable change monitoring, it uses a bounded series of window captures. Pa
 ## Make it yours
 
 Open **Lumen Settings** to change the interface language, theme, model and optional tools. Reopen a window to pick up a new language. In the personality settings you can choose a preset, adjust how Lumen addresses you and preview a sample reply locally. For memory, decide independently whether to recall entries, learn from conversations or accept suggestions automatically. [Manage personal memory](WISSEN.md)
+
+| Preference | What you can change |
+| --- | --- |
+| Appearance | Apply a theme such as Frosted Glass Dark, choose a wallpaper per display, adjust fonts and smoothing, and preview desktop colors, icons, cursors, widget styles or window frames. |
+| Keyboard and pointer | Add or change global shortcuts, assign a shortcut to an installed app, switch keyboard layouts, set key repeat and adjust the click, speed or scrolling options supported by a device. |
+| Startup and default apps | Choose apps that start at login and the apps that open folders, links and file types. Session scripts have separate sign-in, sign-out and environment entries. |
+| Notifications and sound | Choose pop-ups and notification history per app. You can change notification event sounds and audition installed sound themes. |
+| Bluetooth | Discover and pair a device, confirm its pairing request and use the controls for a paired device. |
 
 ## Terminal shortcuts
 

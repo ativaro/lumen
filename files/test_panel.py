@@ -64,6 +64,24 @@ class PanelTest(unittest.TestCase):
         with patch.object(controls, 'run', side_effect=subprocess.TimeoutExpired('wpctl', 3)):
             self.assertIsNone(controls.snapshot()['volume'])
 
+    def test_network_controls_open_profiles_or_the_explicit_system_editor(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        import io
+        import json
+        from lumen_launch import executable
+        from lumen_panel import main
+        profiles = [executable('lumen-settings'), '--network-profiles']
+        for action, expected in (('network', profiles), ('network-profiles', profiles),
+                                 ('network-editor', ['systemsettings', 'kcm_networkmanagement'])):
+            with self.subTest(action=action), patch('sys.argv', ['lumen-panel', '--control', action]), \
+                    patch('lumen_controls.snapshot', return_value={}), \
+                    patch('lumen_controls.subprocess.Popen') as launch, redirect_stdout(io.StringIO()) as output:
+                main()
+                self.assertEqual(launch.call_count, 1)
+                self.assertEqual(launch.call_args.args[0], expected)
+                self.assertEqual(json.loads(output.getvalue())['error'], '')
+
     def test_shared_snapshot_is_bounded_read_only_and_detects_lost_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / 'state'

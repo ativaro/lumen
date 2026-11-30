@@ -8,13 +8,13 @@ import shutil
 import subprocess
 import sys
 
+from lumen_file_picker import choose_local_path
 from PySide6.QtCore import QProcess, QSettings, QSize, Qt, QTimer, QTime, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QButtonGroup, QGridLayout, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTimeEdit, QVBoxLayout, QWidget)
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 from assistant_backend import OpenCodeBackend
-from desktop_settings import SHORTCUTS
 from desktop_design import PAGE_MARGIN, PAGE_SPACING
 
 
@@ -46,6 +46,8 @@ class SettingsDialog(QDialog):
 
     def __init__(self, parent=None, files_settings=None, assistant_settings=None, page=None, load_system=True, application=None, files_only=False):
         super().__init__(parent)
+        from window_frost import prepare_frost_window
+        prepare_frost_window(self)
         self.setWindowTitle(tr('Einstellungen — Lumen'))
         self.resize(1000, 760)
         self.setMinimumSize(800, 580)
@@ -60,7 +62,7 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         self.stack = QStackedWidget()
         self.page_info = []
-        self.status = text(tr('Änderungen mit „Übernehmen“ speichern. Systemdialoge übernehmen ihre eigenen Einstellungen.'))
+        self.status = text(tr('Auf Seiten mit „Übernehmen“ speichert die Schaltfläche deine Änderungen.'))
         root.addWidget(self.status)
         bottom = QHBoxLayout()
         if not files_only:
@@ -79,18 +81,24 @@ class SettingsDialog(QDialog):
             return
         self.build_lumen()
         self.build_files()
-        self.shortcut_page = self.page(tr('Tastenkürzel'), tr('Lumen überall aufrufen'))
-        self.shortcut_rows = QVBoxLayout()
-        self.shortcut_page.addLayout(self.shortcut_rows)
-        self.launcher(self.shortcut_page, tr('Alle globalen Tastenkürzel …'), 'kcmshell6', 'kcm_keys')
-        self.shortcut_page.addWidget(text(tr('Files: Strg+F Suche · Strg+L Pfad · Strg+K Server · Strg+T/W Tab öffnen/schließen\n'
+        from settings_shortcuts import GlobalShortcuts
+        from settings_navigation import Details
+        self.shortcut_page_index = self.stack.count()
+        self.shortcut_page = self.page(tr('Tastenkürzel'), tr('Starte Anwendungen per Tastenkürzel und bearbeite die Belegung einzelner Aktionen.'))
+        self.global_shortcuts = GlobalShortcuts(self)
+        self.shortcut_page.addWidget(self.global_shortcuts, 1)
+        local_keys = Details(tr('Kürzel in Files und Galerie'))
+        self.shortcut_page.addWidget(local_keys)
+        local_keys.content.addWidget(text(tr('Files: Strg+F Suche · Strg+L Pfad · Strg+K Server · Strg+T/W Tab öffnen/schließen\n'
             'Alt+Links/Rechts oder Maustasten 4/5: Verlauf · Alt+Hoch: übergeordneter Ordner\n'
             'Leertaste: große Vorschau · F2: umbenennen · Entf: Papierkorb · Strg+J: Lumen\n'
             'Strg+Umschalt+F: Inhalte suchen · Strg+Komma: Einstellungen\n'
             'Galerie: Links/Rechts blättern · R/Umschalt+R drehen · H spiegeln · Strg+Z rückgängig · Strg+S speichern · F11 Vollbild')))
-        self.shortcut_page.addStretch()
+        self.launcher(self.shortcut_page, tr('Kürzelschemata verwalten …'), 'kcmshell6', 'kcm_keys')
         self.build_appearance()
+        panels_index = self.stack.count()
         self.build_panels()
+        services_index = self.stack.count()
         self.service_page = self.page(tr('Dienste & Berichte'), tr('Automatisch im Hintergrund'))
         self.service_page.addWidget(text(tr('Systemdienste verwenden bei Bedarf die KDE-Passwortabfrage. Berichtszeiten gelten in deiner lokalen Zeitzone.')))
         self.service_rows = QVBoxLayout()
@@ -126,10 +134,10 @@ class SettingsDialog(QDialog):
                 except (OSError, ValueError) as error: self.status.setText(str(error))
             hardware.addWidget(button(tr('App-Einstellungen übernehmen'), save_startup))
         self.build_speech_settings()
-        from persona_settings import PersonaEditor
+        from persona_settings import PersonaSettingsPage
         self.persona_page = self.stack.count()
         personality = self.page(tr('Persönlichkeit'), tr('Wie Lumen mit dir spricht und zusammenarbeitet.'))
-        self.persona_editor = PersonaEditor(self.assistant, lambda: self.open_page(self.speech_output_page), self)
+        self.persona_editor = PersonaSettingsPage(self.assistant, lambda: self.open_page(self.speech_output_page), self)
         self.persona_editor.saved.connect(lambda: (
             self.preferencesChanged.emit(self.assistant.fileName(), ['personaProfile','personaLocalOverride']),
             self.status.setText(tr('Persönlichkeit gespeichert. Gilt ab der nächsten Nachricht.'))))
@@ -160,6 +168,173 @@ class SettingsDialog(QDialog):
         self.resource_pages = ModelPolicyPage(self)
         self.models_page = self.stack.count()
         self.page(tr('Modelle & Ressourcen'), tr('Modelle, Datenschutz und Grenzen für Hintergrundaufträge')).addWidget(self.resource_pages.models_page)
+        from settings_default_apps import DefaultApps
+        self.default_apps_page = self.stack.count()
+        defaults = self.page(tr('Standardprogramme'), tr('Wähle, welche Programme Links, Ordner und Dateien öffnen.'))
+        self.default_apps = DefaultApps(self)
+        defaults.addWidget(self.default_apps, 1)
+        from settings_autostart import StartupApps
+        from settings_session_scripts import SessionScripts
+        self.autostart_page = self.stack.count()
+        startup = self.page(tr('Autostart'), tr('Verwalte Programme und Skripte für deine Sitzung.'))
+        startup_tabs = QTabWidget()
+        startup_tabs.setDocumentMode(True)
+        self.startup_apps = StartupApps(self)
+        self.session_scripts = SessionScripts(self)
+        startup_tabs.addTab(self.startup_apps, tr('Programme'))
+        startup_tabs.addTab(self.session_scripts, tr('Skripte'))
+        startup.addWidget(startup_tabs, 1)
+        from settings_notice_rules import NoticeRules
+        self.notice_rules_page = self.stack.count()
+        notice_page = self.page(tr('Mitteilungen pro App'), tr('Wähle, wo die Mitteilungen einer App erscheinen. Änderungen gelten sofort.'))
+        self.notice_rules = NoticeRules(self)
+        notice_page.addWidget(self.notice_rules, 1)
+        notice_actions = QHBoxLayout()
+        notice_actions.addWidget(button(tr('Ereignistöne …'), self.open_event_sounds))
+        self.launcher(notice_actions, tr('Weitere Mitteilungsoptionen …'), 'kcmshell6', 'kcm_notifications')
+        notice_actions.addStretch()
+        notice_page.addLayout(notice_actions)
+        from settings_event_sounds import EventSounds
+        self.event_sounds_page = self.stack.count()
+        sounds = self.page(tr('Ereignistöne'), tr('Wähle für jede Anwendung, welche Ereignisse du hören möchtest.'))
+        sounds.addWidget(button(tr('Systemklänge …'), lambda: self.open_page(self.sound_theme_page)), 0, Qt.AlignLeft)
+        self.event_sounds = EventSounds(self)
+        sounds.addWidget(self.event_sounds, 1)
+        from settings_sound_theme import SoundTheme
+        self.sound_theme_page = self.stack.count()
+        system_sounds = self.page(tr('Systemklänge'), tr('Wähle die Standardtöne für den Desktop und seine Mitteilungen.'))
+        self.sound_theme = SoundTheme(self)
+        system_sounds.addWidget(self.sound_theme, 1)
+        self.build_search_settings()
+        from settings_network_profiles import NetworkProfiles
+        self.network_profiles_page = self.stack.count()
+        profiles = self.page(tr('Netzwerkverbindungen'), tr('Verwalte deine Ethernet-, WLAN- und VPN-Profile.'))
+        self.network_profiles = NetworkProfiles(self)
+        profiles.addWidget(self.network_profiles, 1)
+        profiles.addWidget(button(tr('WLAN-Hotspot …'), lambda: self.open_page(self.hotspot_page)), 0, Qt.AlignLeft)
+        self.launcher(profiles, tr('Weitere Netzwerkeinstellungen …'), 'kcmshell6', 'kcm_networkmanagement')
+        from settings_bluetooth import Bluetooth
+        from settings_hotspot import HotspotSettings
+        self.hotspot_page = self.stack.count()
+        hotspot = self.page(tr('WLAN-Hotspot'), tr('Teile die Internetverbindung dieses Rechners über WLAN.'))
+        self.hotspot = HotspotSettings(self)
+        hotspot.addWidget(self.hotspot, 1)
+        self.bluetooth_page = self.stack.count()
+        bluetooth = self.page(tr('Bluetooth'), tr('Suche Geräte in deiner Nähe und verwalte deine Kopplungen.'))
+        self.bluetooth = Bluetooth(self)
+        bluetooth.addWidget(self.bluetooth, 1)
+        from settings_displays import Displays
+        self.displays_page = self.stack.count()
+        displays = self.page(tr('Bildschirme'), tr('Ordne deine Bildschirme an oder passe Hauptbildschirm, Auflösung und Skalierung an.'))
+        self.displays = Displays(self)
+        displays.addWidget(self.displays, 1)
+        display_actions = QHBoxLayout()
+        display_actions.addWidget(button(tr('Nachtlicht …'), lambda: self.open_page(self.night_light_page)))
+        self.launcher(display_actions, tr('Weitere Anzeigeeinstellungen …'), 'kcmshell6', 'kcm_kscreen')
+        display_actions.addStretch()
+        displays.addLayout(display_actions)
+        from settings_night_light import NightLight
+        from settings_day_night import DayNight
+        self.night_light_page = self.stack.count()
+        night_light = self.page(tr('Nachtlicht'), tr('Wähle wärmere Bildschirmfarben für den Abend. Niedrigere Kelvin-Werte wirken wärmer.'))
+        self.night_light = NightLight(self)
+        night_light.addWidget(self.night_light, 1)
+        self.day_night_page = self.stack.count()
+        cycle = self.page(tr('Tages- und Nachtzeiten'), tr('Dieser Zeitplan gilt desktopweit für das Nachtlicht und andere Funktionen mit Tag-Nacht-Wechsel.'))
+        self.day_night = DayNight(self)
+        cycle.addWidget(self.day_night, 1)
+        from settings_wallpaper import Wallpaper
+        self.wallpaper_page = self.stack.count()
+        wallpaper = self.page(tr('Hintergrundbild'), tr('Wähle ein Motiv oder ein eigenes Bild für den ausgewählten Bildschirm.'))
+        self.wallpaper = Wallpaper(self)
+        wallpaper.addWidget(self.wallpaper, 1)
+        from settings_proxy import ProxySettings
+        self.proxy_page = self.stack.count()
+        proxy = self.page(tr('Netzwerk-Proxy'), tr('Lege fest, wie Anwendungen mit Desktop-Proxy-Unterstützung das Netzwerk erreichen.'))
+        self.proxy = ProxySettings(self)
+        proxy.addWidget(self.proxy, 1)
+        from settings_keyboard import KeyboardSettings
+        self.keyboard_page = self.stack.count()
+        keyboard = self.page(tr('Tastatur'), tr('Passe die Tastenwiederholung an und probiere sie im Tippfeld aus.'))
+        self.keyboard = KeyboardSettings(self)
+        keyboard.addWidget(button(tr('Tastaturbelegungen …'), lambda: self.open_page(self.keyboard_layouts_page)), 0, Qt.AlignLeft)
+        keyboard.addWidget(self.keyboard, 1)
+        from settings_keyboard_layouts import KeyboardLayouts
+        self.keyboard_layouts_page = self.stack.count()
+        layouts = self.page(tr('Tastaturbelegungen'), tr('Wechsle die aktive Belegung oder passe die Liste für deine Sitzungen an.'))
+        self.keyboard_layouts = KeyboardLayouts(self)
+        layouts.addWidget(self.keyboard_layouts, 1)
+
+        from settings_pointer import PointerSettings
+        self.pointer_page = self.stack.count()
+        pointer = self.page(tr('Maus & Touchpad'), tr('Wähle dein Gerät und passe Bewegung, Tasten und Scrollen an.'))
+        self.pointer = PointerSettings(self)
+        pointer.addWidget(self.pointer, 1)
+        from settings_cursor import CursorSettings
+        self.cursor_page = self.stack.count()
+        cursor = self.page(tr('Mauszeiger'), tr('Wähle Design und Größe. Die Vorschau zeigt deine Auswahl vor dem Übernehmen.'))
+        self.cursor = CursorSettings(self)
+        cursor.addWidget(self.cursor, 1)
+        self.launcher(cursor, tr('Weitere Zeigerdesigns beziehen …'), 'kcmshell6', 'kcm_cursortheme')
+        from settings_effects import DesktopEffects
+        self.effects_page = self.stack.count()
+        effects = self.page(tr('Arbeitsflächeneffekte'), tr('Wähle einen Effekt, um ihn für deinen Desktop einzustellen.'))
+        self.effects = DesktopEffects(self)
+        effects.addWidget(self.effects, 1)
+        from settings_window_frames import WindowFrames
+        self.frames_page = self.stack.count()
+        frames = self.page(tr('Fensterrahmen'), tr('Wähle ein Rahmendesign und ordne die Knöpfe der Titelleiste an.'))
+        self.frames = WindowFrames(self)
+        frames.addWidget(self.frames, 1)
+        self.launcher(frames, tr('Designoptionen und weitere Designs …'), 'kcmshell6', 'kcm_kwindecoration')
+        from settings_window_rules import WindowRules
+        self.window_rules_page = self.stack.count()
+        rules = self.page(tr('Fensterregeln'), tr('Lege für einzelne Anwendungen fest, wie sich ihre Fenster öffnen und verhalten.'))
+        self.window_rules = WindowRules(self)
+        rules.addWidget(self.window_rules, 1)
+        self.launcher(rules, tr('Erweiterter Regeleditor …'), 'kcmshell6', 'kcm_kwinrules')
+        from settings_icons import IconSettings
+        self.icons_page = self.stack.count()
+        icons = self.page(tr('Symbole'), tr('Wähle das Symboldesign für Ordner, Dokumente und Anwendungen.'))
+        self.icons = IconSettings(self)
+        icons.addWidget(self.icons, 1)
+        from settings_app_style import AppStyleSettings, GtkStyleSettings
+        self.app_style_page = self.stack.count()
+        app_style = self.page(tr('Anwendungsstil'), tr('Wähle, wie Bedienelemente in Qt-Anwendungen aussehen, die dem Systemstil folgen.'))
+        self.app_style = AppStyleSettings(self)
+        app_style.addWidget(self.app_style, 1)
+        app_style.addWidget(button(tr('Symbolleisten und Menüs …'), lambda: self.open_page(self.toolbars_page)), 0, Qt.AlignLeft)
+        app_style.addWidget(button(tr('GTK-Anwendungsstil …'), lambda: self.open_page(self.gtk_style_page)), 0, Qt.AlignLeft)
+        self.gtk_style_page = self.stack.count()
+        gtk_style = self.page(tr('GTK-Anwendungsstil'), tr('Wähle einen Stil für Anwendungen, die dem GTK-Systemstil folgen. Die Vorschau zeigt GTK-3-Bedienelemente.'))
+        self.gtk_style = GtkStyleSettings(self)
+        gtk_style.addWidget(self.gtk_style, 1)
+        from settings_fonts import FontSettings
+        self.fonts_page = self.stack.count()
+        fonts = self.page(tr('Systemschriften'), tr('Wähle Schrift, Schnitt und Größe für Anwendungen, die deine Desktop-Einstellungen verwenden.'))
+        self.fonts = FontSettings(self)
+        fonts.addWidget(self.fonts, 1)
+        fonts.addWidget(button(tr('Schriftglättung einstellen …'), lambda: self.open_page(self.smoothing_page)), 0, Qt.AlignLeft)
+        from settings_font_rendering import FontRenderingSettings
+        self.smoothing_page = self.stack.count()
+        rendering = self.page(tr('Schriftglättung'), tr('Passe die Schriftkanten an deinen Bildschirm an.'))
+        self.font_rendering = FontRenderingSettings(self)
+        rendering.addWidget(self.font_rendering, 1)
+        from settings_toolbars import ToolbarSettings
+        self.toolbars_page = self.stack.count()
+        toolbar_page = self.page(tr('Symbolleisten und Menüs'), tr('Wähle Text und Symbole für Anwendungen, die den Desktop-Einstellungen folgen.'))
+        self.toolbars = ToolbarSettings(self)
+        toolbar_page.addWidget(self.toolbars, 1)
+        from settings_plasma_style import PlasmaStyleSettings
+        self.plasma_style_page = self.stack.count()
+        style = self.page(tr('Plasma-Stil'), tr('Wähle den Stil für Plasma-Panels und Miniprogramme.'))
+        self.plasma_style = PlasmaStyleSettings(self)
+        style.addWidget(self.plasma_style, 1)
+        from settings_colors import SystemColors
+        self.colors_page = self.stack.count()
+        colors = self.page(tr('Systemfarben'), tr('Farbschema und Akzent für den Desktop und Anwendungen mit Systempalette.'))
+        self.colors = SystemColors(self)
+        colors.addWidget(self.colors, 1)
         from settings_navigation import SettingsNavigation, categories
         self.navigation = SettingsNavigation(self.stack, self.page_info, categories(self), self)
         self.nav = self.navigation.nav; self.nav_search = self.navigation.search
@@ -169,10 +344,20 @@ class SettingsDialog(QDialog):
         from window_geometry import restore
         restore(self,self.assistant,self._geometry_key,(1120,820))
         if load_system:
-            QTimer.singleShot(0, self.reload)
+            snapshot_pages = (self.appearance_page, panels_index, services_index)
+            def load_page(index):
+                if index in snapshot_pages and not self.desktop:
+                    self.reload()
+            self.stack.currentChanged.connect(load_page)
+            if self.navigation.view[0] == 'page':
+                load_page(self.stack.currentIndex())
 
     def open_page(self, index, target=None):
         self.navigation.open_page(index, target)
+
+    def open_event_sounds(self):
+        self.event_sounds.preferred = self.notice_rules.current().get('id', '')
+        self.open_page(self.event_sounds_page)
 
     def open_server_permissions(self):
         from server_notes_app import open_device_permissions
@@ -191,7 +376,6 @@ class SettingsDialog(QDialog):
             'companion': tr('Fenster, Bildfreigabe und automatische Begleitung steuerst du direkt in Companion. Modell, Darstellung und lokale Sprache teilt sich Companion mit Lumen.'),
             'updater': tr('Prüft Lumen, alle Apps und installierte Erweiterungen. Systempakete und Flatpaks sind zusätzlich auswählbar.'),
             'translate': tr('Texte übersetzen, den Schreibstil ändern oder nur Fehler korrigieren. PDFs werden als neue Datei exportiert. Das konfigurierte Lumen-Modell wird erst nach deinem Start verwendet.'),
-            'search': tr('Suche und Gespräch nutzen das gemeinsame Modell, die Sprache und das Erscheinungsbild von Lumen. Diktieren wird im Einrichtungsassistenten eingerichtet.'),
             'wissen': tr('Notizen, Sammlungen und Quellen liegen auf deinem Lumen Server. Das persönliche Lumen-Gedächtnis bleibt ein eigener Bereich in Lumen Desktop.'),
             'inbox': tr('Mailkonten, Kalender und Inbox-Aufgaben verwaltest du direkt auf deinem Lumen Server. Die Freigaben für den KI-Zugriff gelten auch auf diesem Desktop.'),
             'vault': tr('Der Server-Tresor verwahrt verschlüsselte Einträge. Entsperrung und Dienstfreigaben bleiben gesondert geschützt.'),
@@ -210,7 +394,6 @@ class SettingsDialog(QDialog):
             except (OSError, ValueError) as error: self.status.setText(str(error))
         for key, title, description, icon in catalogue(include_utilities=True):
             if key == 'search':
-                self.app_pages[key] = self.app_pages['lumen']
                 continue
             if key in self.app_pages: continue
             self.app_pages[key] = self.stack.count()
@@ -235,7 +418,7 @@ class SettingsDialog(QDialog):
                 quiet.setChecked(self.assistant.value('notifications/quietGames', True, type=bool))
                 quiet.toggled.connect(lambda enabled: self.save(self.assistant, {'notifications/quietGames':enabled}))
                 panel.addWidget(quiet)
-                self.launcher(panel, tr('Systembenachrichtigungen einstellen'), 'kcmshell6', 'kcm_notifications')
+                panel.addWidget(button(tr('Mitteilungen pro App'), lambda: self.open_page(self.notice_rules_page)))
                 modes=preferences()
                 form=QFormLayout();panel.addLayout(form)
                 for source in ('Lumen','Lumen Projekte','Lumen Server','Lumen Drive','Lumen Wissen','Lumen Updater','Lumen Notification'):
@@ -382,10 +565,10 @@ class SettingsDialog(QDialog):
             'Ungespeicherte Bildbearbeitungen werden nicht wiederhergestellt.')))
         def open_reports():
             from lumen_crash import directory
+            from lumen_detail_routes import open_folder
             try:
-                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory()))):
-                    self.status.setText(tr('Der Berichtsordner konnte nicht geöffnet werden.'))
-            except OSError as error: self.status.setText(str(error))
+                open_folder(directory())
+            except (ValueError, OSError) as error: self.status.setText(str(error))
         def save():
             try:
                 self.save(self.assistant, {'crashDetection': self.crash_detection.isChecked()})
@@ -398,6 +581,7 @@ class SettingsDialog(QDialog):
     def page(self, title, subtitle):
         self.page_info.append(dict(title=title, subtitle=subtitle))
         scroll = QScrollArea()
+        scroll.setObjectName('settingsSheet')
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.NoFrame)
         page = QWidget()
@@ -408,6 +592,7 @@ class SettingsDialog(QDialog):
         heading.setObjectName('heading')
         layout.addWidget(heading)
         layout.addWidget(text(subtitle))
+        page.setObjectName('settingsSheetBody')
         scroll.setWidget(page)
         self.stack.addWidget(scroll)
         return layout
@@ -438,7 +623,7 @@ class SettingsDialog(QDialog):
         row = QHBoxLayout()
         row.addWidget(edit, 1)
         def choose():
-            path = QFileDialog.getExistingDirectory(self, title, edit.text())
+            path = choose_local_path(self, title, edit.text(), mode='directory')
             if path:
                 edit.setText(path)
         row.addWidget(button(tr('Wählen …'), choose))
@@ -633,6 +818,7 @@ class SettingsDialog(QDialog):
         self.status.setText(tr('Nativer Einstellungsdialog geöffnet.') if okay else tr('Der Einstellungsdialog konnte nicht geöffnet werden.'))
 
     def build_appearance(self):
+        self.appearance_page = self.stack.count()
         page = self.page(tr('Erscheinungsbild'), tr('Lumen und dein KDE-Desktop'))
         from appearance import DEFAULT_DESIGN, DESIGNS, DESCRIPTIONS, apply_design, normalize_design, theme_icon
         page.addWidget(text(tr('Ein Design für Lumen, Files, Leisten, Panels und Fensterdekorationen.')))
@@ -658,15 +844,35 @@ class SettingsDialog(QDialog):
         description = text(DESCRIPTIONS.get(value, tr('Die Farben deines KDE-Desktops.')))
         page.addWidget(description)
         self.appearance.buttonClicked.connect(lambda selected: description.setText(DESCRIPTIONS.get(selected.property('design'), tr('Die Farben deines KDE-Desktops.'))))
+        self.enable_frost = QCheckBox(tr('Hintergrundunschärfe für den Desktop aktivieren'))
+        self.enable_frost.setToolTip(tr('Gilt auch für andere Fenster, die Unschärfe verwenden.'))
+        page.addWidget(self.enable_frost)
+
+        def show_blur_option():
+            loader = getattr(QApplication.instance(), '_frost_loader', None)
+            selected = self.appearance.checkedButton().property('design')
+            available = loader and loader.isLoaded() and not loader.instance().blurAvailable()
+            self.enable_frost.setVisible(selected in ('frosted', 'frosted-dark') and bool(available))
+            if self.enable_frost.isHidden():
+                self.enable_frost.setChecked(False)
+
+        self.appearance.buttonClicked.connect(show_blur_option)
+        show_blur_option()
         def save():
             try:
                 design = self.appearance.checkedButton().property('design')
                 self.save(self.assistant, {'appearance': design})
                 apply_design(QApplication.instance(), design)
                 self.status.setText(tr('App-Design übernommen. Leisten und Fenster werden angepasst …'))
-                self.perform('appearance', {'design': design}, lambda result: self.status.setText(
-                    tr('Design übernommen — inklusive Leisten, Panels und Fensterdekoration.') if result.get('desktop')
-                    else tr('App-Design übernommen. Der gewählte Plasma-Stil bleibt erhalten.')))
+                action = {'design': design}
+                if self.enable_frost.isChecked() and not self.enable_frost.isHidden():
+                    action['enableBlur'] = True
+                def applied(result):
+                    show_blur_option()
+                    message = (tr('Design übernommen — inklusive Leisten, Panels und Fensterdekoration.') if result.get('desktop')
+                               else tr('App-Design übernommen. Der gewählte Plasma-Stil bleibt erhalten.'))
+                    self.status.setText(message)
+                self.perform('appearance', action, applied)
             except (OSError, ValueError) as error:
                 self.status.setText(str(error))
         self.apply_appearance = button(tr('Design übernehmen'), save); self.apply_appearance.setObjectName('primary')
@@ -697,6 +903,14 @@ class SettingsDialog(QDialog):
                 self.status.setText(tr('Textdarstellung übernommen.'))
             except (OSError, ValueError) as error: self.status.setText(str(error))
         page.addWidget(button(tr('Textdarstellung übernehmen'), save_reading), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Bildschirme …'), lambda: self.open_page(self.displays_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Hintergrundbild …'), lambda: self.open_page(self.wallpaper_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Systemfarben …'), lambda: self.open_page(self.colors_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Systemschriften …'), lambda: self.open_page(self.fonts_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Anwendungsstil …'), lambda: self.open_page(self.app_style_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Plasma-Stil …'), lambda: self.open_page(self.plasma_style_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Symbole …'), lambda: self.open_page(self.icons_page)), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('Mauszeiger …'), lambda: self.open_page(self.cursor_page)), 0, Qt.AlignLeft)
         desktop = QWidget(); desktop.hide(); desktop_layout = QVBoxLayout(desktop)
         desktop_layout.setContentsMargins(0, 0, 0, 0)
         advanced = QPushButton(tr('KDE-Desktop anpassen …')); advanced.setObjectName('quiet'); advanced.setCheckable(True)
@@ -705,14 +919,13 @@ class SettingsDialog(QDialog):
         page.addWidget(desktop)
         self.theme_state = text(tr('Aktuelles KDE-Design wird geladen …'))
         desktop_layout.addWidget(self.theme_state)
-        for title, module in [(tr('Globales Design'), 'kcm_lookandfeel'), (tr('Farben'), 'kcm_colors'),
-            (tr('Plasma-Stil'), 'kcm_desktoptheme'), (tr('Symbole'), 'kcm_icons'), (tr('Mauszeiger'), 'kcm_cursortheme'),
-            (tr('Schriften'), 'kcm_fonts'), (tr('Anwendungsstil'), 'kcm_style'), (tr('Fensterdekoration'), 'kcm_kwindecoration'),
-            (tr('Arbeitsflächeneffekte / Blur'), 'kcm_kwin_effects'), (tr('Fensterregeln'), 'kcm_kwinrules'),
-            (tr('Bildschirme & Skalierung'), 'kcm_kscreen')]:
-            self.launcher(desktop_layout, title + ' …', 'kcmshell6', module)
+        self.launcher(desktop_layout, tr('Globales Design') + ' …', 'kcmshell6', 'kcm_lookandfeel')
+        desktop_layout.addWidget(button(tr('Fensterdekoration') + ' …', lambda: self.open_page(self.frames_page)), 0, Qt.AlignLeft)
+        desktop_layout.addWidget(button(tr('Arbeitsflächeneffekte / Blur') + ' …',
+                                        lambda: self.open_page(self.effects_page)), 0, Qt.AlignLeft)
+        desktop_layout.addWidget(button(tr('Fensterregeln') + ' …', lambda: self.open_page(self.window_rules_page)), 0, Qt.AlignLeft)
         self.launcher(desktop_layout, tr('Kvantum-Theme & Transparenz …'), 'kvantummanager')
-        self.launcher(desktop_layout, tr('Hintergrundbild & Desktop bearbeiten …'), 'qdbus6', 'org.kde.plasmashell', '/PlasmaShell', 'org.kde.PlasmaShell.editMode', 'true')
+        self.launcher(desktop_layout, tr('Desktop-Elemente bearbeiten …'), 'qdbus6', 'org.kde.plasmashell', '/PlasmaShell', 'org.kde.PlasmaShell.editMode', 'true')
         page.addStretch()
 
     def build_panels(self):
@@ -778,13 +991,44 @@ class SettingsDialog(QDialog):
         if panel and self.widgets.currentData() is not None:
             self.perform('widget', {'panel': panel['id'], 'widget': self.widgets.currentData()})
 
+    def build_search_settings(self):
+        self.app_pages['search'] = self.stack.count()
+        page = self.page(tr('Lumen-Suche'), tr('Wähle, was bei der Eingabe und auf der Startseite der Suche erscheint.'))
+        def option(key, label):
+            control = QCheckBox(label)
+            control.setChecked(self.field(self.assistant, key, True, bool))
+            def save(checked):
+                try:
+                    self.save(self.assistant, {key: checked})
+                    self.status.setText(tr('Gespeichert.'))
+                except (OSError, ValueError) as error:
+                    self.assistant.sync()
+                    control.setChecked(self.field(self.assistant, key, True, bool))
+                    self.status.setText(str(error))
+            control.clicked.connect(save)
+            page.addWidget(control)
+        page.addWidget(text(tr('Beim Tippen suchen')))
+        option('search/settings', tr('Einstellungsseiten finden'))
+        option('search/apps', tr('Installierte Apps finden'))
+        option('search/places', tr('Gemerkte Orte aus Lumen Files finden'))
+        option('search/files', tr('Datei- und Ordnernamen finden'))
+        option('search/calculator', tr('Rechnungen und Einheitenumrechnungen anzeigen'))
+        page.addSpacing(PAGE_SPACING)
+        page.addWidget(text(tr('Beim Öffnen der Suche')))
+        option('search/recent', tr('Zuletzt verwendete Dateien anzeigen'))
+        page.addStretch()
+
     def build_integrations(self):
         page = self.page(tr('Integrationen'), tr('Vorhandene Funktionen und Systemanpassungen'))
-        for title, module in [(tr('KRunner & Suchmodule'), 'kcm_plasmasearch'), (tr('Autostart / Lumen-Runner'), 'kcm_autostart'),
-            (tr('Standardprogramme & Dateimanager'), 'kcm_componentchooser'), (tr('Netzwerkverbindungen'), 'kcm_networkmanagement'),
-            (tr('Benachrichtigungen'), 'kcm_notifications')]:
-            self.launcher(page, title + ' …', 'kcmshell6', module)
-        self.launcher(page, tr('Systemmonitor öffnen …'), 'plasma-systemmonitor')
+        page.addWidget(button(tr('Standardprogramme'), lambda: self.open_page(self.default_apps_page)))
+        page.addWidget(button(tr('Autostart'), lambda: self.open_page(self.autostart_page)))
+        page.addWidget(button(tr('Mitteilungen pro App'), lambda: self.open_page(self.notice_rules_page)))
+        page.addWidget(button(tr('Lumen-Suche'), lambda: self.open_page(self.app_pages['search'])))
+        self.launcher(page, tr('KRunner-Module verwalten …'), 'kcmshell6', 'kcm_plasmasearch')
+        page.addWidget(button(tr('Netzwerkverbindungen'), lambda: self.open_page(self.network_profiles_page)))
+        page.addWidget(button(tr('Bluetooth-Geräte'), lambda: self.open_page(self.bluetooth_page)))
+        from lumen_launch import executable
+        self.launcher(page, tr('Systemmonitor öffnen …'), executable('lumen-system'), '--page', 'activity')
         page.addWidget(text(tr('Lumen nutzt die vorhandene Engine-Konfiguration einschließlich Provider, MCP-Werkzeugen und persönlichen Anweisungen. '
             'Zugangsdaten werden hier weder angezeigt noch überschrieben.\n'
             'Dateiaktionen sind über Lumen Files und die installierten Dolphin-Kontextmenüs erreichbar. '
@@ -809,32 +1053,13 @@ class SettingsDialog(QDialog):
     def reload(self, _result=None):
         if self.job:
             return
-        self.perform('snapshot', {}, self.loaded)
+        self.perform('snapshot', {'skip_shortcuts': True}, self.loaded)
 
     def loaded(self, data):
         if not isinstance(data, dict):
             self.status.setText(tr('Der Systemzustand konnte nicht gelesen werden.'))
             return
         self.desktop = data
-        self.clear(self.shortcut_rows)
-        for component, title in SHORTCUTS.items():
-            row = QHBoxLayout()
-            row.addWidget(text(title), 1)
-            keys = data.get('shortcuts', {}).get(component)
-            edit = QKeySequenceEdit(QKeySequence(keys[0]) if keys else QKeySequence())
-            edit.setAccessibleName(title)
-            edit.setEnabled(keys is not None)
-            row.addWidget(edit)
-            def save(_=False, c=component, e=edit, before=keys):
-                sequence = e.keySequence()
-                if sequence.count() > 1:
-                    self.status.setText(tr('Bitte eine einzelne Tastenkombination verwenden.'))
-                    return
-                self.perform('shortcut', {'component': c, 'before': before, 'key': sequence[0] if sequence.count() else 0}, self.reload)
-            apply = button(tr('Übernehmen'), save)
-            apply.setEnabled(keys is not None)
-            row.addWidget(apply)
-            self.shortcut_rows.addLayout(row)
         theme_labels = {'Plasma-Stil': tr('Plasma-Stil'), 'Farbschema': tr('Farbschema'),
                         'Symbole': tr('Symbole'), 'Anwendungsstil': tr('Anwendungsstil'), 'Kvantum': 'Kvantum'}
         self.theme_state.setText('\n'.join(f'{theme_labels.get(key, key)}: {value}' for key, value in data.get('themes', {}).items()) or tr('Design nicht verfügbar.'))
@@ -887,12 +1112,26 @@ class SettingsDialog(QDialog):
             row.addWidget(button(tr('Übernehmen'), lambda: self.perform('analysis', {'unit': report_unit, 'enabled': check.isChecked()}, self.reload)))
             self.service_rows.addLayout(row)
 
+    def cancel_snapshot(self):
+        job = self.job
+        if not job or not job.property('snapshot'):
+            return False
+        self.job = None
+        job.finished.connect(job.deleteLater)
+        if job.state() == QProcess.NotRunning:
+            job.deleteLater()
+        else:
+            job.kill()
+        return True
+
     def perform(self, action, data, callback=None):
-        if self.job:
+        if self.job and (action == 'snapshot' or not self.cancel_snapshot()):
             return
-        self.stack.setEnabled(False)
+        if action != 'snapshot':
+            self.stack.setEnabled(False)
         self.status.setText(tr('Systemzustand wird geladen …') if action == 'snapshot' else tr('Änderung wird übernommen …'))
         job = worker_process(self)
+        job.setProperty('snapshot', action == 'snapshot')
         self.job = job
         timer = QTimer(job)
         timer.setSingleShot(True)
@@ -932,9 +1171,11 @@ class SettingsDialog(QDialog):
     def done(self, result):
         pages=getattr(self,'resource_pages',None)
         if pages is not None and not pages.can_close(): return
-        if self.job:
+        if (self.job and not self.job.property('snapshot')) or any(getattr(getattr(self, name, None), 'writing', False)
+                           for name in ('default_apps', 'startup_apps', 'session_scripts', 'plasma_style', 'icons', 'colors', 'notice_rules', 'event_sounds', 'sound_theme', 'night_light', 'day_night', 'effects', 'keyboard', 'keyboard_layouts', 'pointer')):
             self.status.setText(tr('Bitte die laufende Systemaktion abwarten.'))
             return
+        self.cancel_snapshot()
         if self.engine:
             self.engine.shutdown()
         if hasattr(self, 'extensions'): self.extensions.stop()
@@ -945,22 +1186,71 @@ class SettingsDialog(QDialog):
         super().done(result)
 
 
-if __name__ == '__main__':
+def main():
     if '--hardware' in sys.argv:
         from lumen_launch import executable
         import subprocess
-        sys.exit(subprocess.call([executable('lumen-system')]))
+        return subprocess.call([executable('lumen-system')])
     from app import create_app
     from PySide6.QtGui import QIcon
     app = create_app()
     app.setApplicationName('lumen-settings'); app.setApplicationDisplayName(tr('Lumen Einstellungen'))
-    dialog = SettingsDialog(page=3 if '--appearance' in sys.argv else None); dialog.setWindowIcon(QIcon.fromTheme('configure'))
-    if '--system-settings' in sys.argv: dialog.open_page(dialog.hardware_page)
-    if '--models' in sys.argv: dialog.open_page(dialog.models_page)
-    if '--personality' in sys.argv: dialog.open_page(dialog.persona_page)
-    if '--speech' in sys.argv: dialog.open_page(dialog.speech_input_page)
-    if '--sync' in sys.argv: dialog.open_page(dialog.server_page)
-    if '--notifications' in sys.argv: dialog.open_page(dialog.app_pages['notification'])
-    if '--troubleshooter' in sys.argv: dialog.open_page(dialog.troubleshooter_page)
+    app.setDesktopFileName('lumen-settings')
+    from lumen_activation import SingleWindow, present
+    from settings_destinations import requested_page, PAGES
+    flags = {flag for flag, *_ in PAGES} | {'--hidden-wifi', '--import-wireguard'}
+    request = {'pages': list(dict.fromkeys(arg for arg in sys.argv[1:] if arg in flags))}
+    activation = SingleWindow('org.lumen.Settings')
+    if activation.running:
+        return activation.forward(request)
+
+    dialog = SettingsDialog()
+    dialog.setWindowIcon(QIcon.fromTheme('configure'))
+    deferred = None
+
+    def navigate(arguments):
+        destination = requested_page(dialog, arguments)
+        if destination is not None:
+            dialog.open_page(destination)
+        if '--hidden-wifi' in arguments:
+            dialog.network_profiles.add_hidden()
+        elif '--import-wireguard' in arguments:
+            # The file picker runs a nested event loop. A warm launch must
+            # acknowledge its D-Bus request before waiting for a selection.
+            QTimer.singleShot(0, dialog.network_profiles.import_wireguard)
+
+    def after_modal(_result):
+        nonlocal deferred
+        pending, deferred = deferred, None
+        if pending is not None:
+            QTimer.singleShot(0, lambda: reopen(pending))
+
+    def reopen(request):
+        nonlocal deferred
+        arguments = request.get('pages', [])
+        if not isinstance(arguments, list) or len(arguments) > len(flags) or any(
+                not isinstance(flag, str) or flag not in flags for flag in arguments):
+            raise ValueError('Invalid settings destination')
+        modal = QApplication.activeModalWidget()
+        if arguments == ['--import-wireguard']:
+            from settings_network_profiles import WireGuardImport
+            profiles = dialog.network_profiles
+            if profiles.choosing_file or isinstance(profiles.editor, WireGuardImport):
+                present(dialog)
+                return
+        if arguments and isinstance(modal, QDialog) and modal is not dialog:
+            if deferred is None:
+                modal.finished.connect(after_modal, Qt.SingleShotConnection)
+            deferred = request
+        elif arguments:
+            navigate(arguments)
+        present(dialog)
+
     dialog.show()
-    sys.exit(app.exec())
+    navigate(request['pages'])
+    activation.bind(reopen)
+    return app.exec()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

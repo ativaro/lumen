@@ -283,7 +283,7 @@ class Preview(QWidget):
         self.fit_image()
 
 
-def preview_data(path, output, max_side=1600):
+def preview_data(path, output, max_side=1600, known_stamp=None):
     """Executed outside the UI. Never render HTML or open non-regular streams."""
     path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -296,6 +296,8 @@ def preview_data(path, output, max_side=1600):
             import image_cache
             max_side = max(1, min(max_side, 4096))
             stamp = file_stamp(info)
+            if stamp == known_stamp and file_stamp(path.stat()) == stamp:
+                return {'kind': 'unchanged'}
             try:
                 cached = image_cache.read(path, stamp, max_side, output)
                 if cached and stamp == file_stamp(path.stat()): return cached
@@ -343,7 +345,7 @@ if __name__ == '__main__' and len(sys.argv) == 3 and sys.argv[1] == '--info':
     info = Path(sys.argv[2]).stat()
     print(json.dumps({'directory': stat.S_ISDIR(info.st_mode), 'regular': stat.S_ISREG(info.st_mode),
                       'size': info.st_size}))
-elif __name__ == '__main__' and len(sys.argv) in {4, 5} and sys.argv[1] == '--data':
+elif __name__ == '__main__' and len(sys.argv) in {4, 5} and sys.argv[1] in ('--data', '--image-worker'):
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 1536 * 1024 * 1024))
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -353,4 +355,14 @@ elif __name__ == '__main__' and len(sys.argv) in {4, 5} and sys.argv[1] == '--da
     # Qt image scaling otherwise creates a CPU-sized pool whose stacks/arenas can
     # exhaust RLIMIT_AS and stall large photos. Each image already has its own process.
     QThreadPool.globalInstance().setMaxThreadCount(1)
-    print(json.dumps(preview_data(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) == 5 else 1600)))
+    if sys.argv[1] == '--image-worker':
+        output, side = sys.argv[2], int(sys.argv[3])
+        for request in sys.stdin:
+            try:
+                path, stamp = json.loads(request)
+                result = preview_data(path, output, side, stamp)
+            except (OSError, ValueError):
+                result = {'kind': 'other', 'message': tr('Das Bild konnte nicht gelesen werden.')}
+            print(json.dumps(result), flush=True)
+    else:
+        print(json.dumps(preview_data(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) == 5 else 1600)))

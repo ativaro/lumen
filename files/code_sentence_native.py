@@ -3,7 +3,8 @@ import json
 from html import escape
 from PySide6.QtCore import QObject, QEvent, QTimer, Qt, QLocale
 from PySide6.QtGui import QFontMetrics
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox,
     QFormLayout, QFrame, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QMessageBox, QPlainTextEdit, QScrollArea, QVBoxLayout, QWidget)
 from code_sentence_ui import SentenceFlow, SentencePart, STYLE
@@ -164,7 +165,7 @@ class NativeSentence(QObject):
         for i in range(d.roots.count()):self.add_root_item(roots,d.roots.item(i).data(Qt.UserRole))
         row=QHBoxLayout()
         def add():
-            path=QFileDialog.getExistingDirectory(dialog,tr('Ordner freigeben'))
+            path=choose_local_path(dialog,tr('Ordner freigeben'), mode='directory')
             if path:self.add_root_item(roots,path)
         row.addWidget(button(tr('Ordner hinzufügen'),add,'folder-new'));row.addWidget(button(tr('Ordner entfernen'),lambda:roots.takeItem(roots.currentRow()),'list-remove'));row.addStretch();box.addLayout(row)
         approve=QCheckBox(d.approve.text());approve.setChecked(d.approve.isChecked());box.addWidget(approve)

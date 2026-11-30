@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Clipboard
+Name[de]=Lumen-Zwischenablage
+Exec=%INSTALL_BIN%/lumen-clipboard
+Icon=edit-paste
+StartupNotify=false

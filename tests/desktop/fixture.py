@@ -1,3 +1,4 @@
+import os
 import sys,json
 from pathlib import Path
 from PySide6.QtWidgets import QApplication,QMainWindow,QLabel
@@ -23,7 +24,16 @@ class Control(QObject):
     @Slot(result=bool)
     def active(self):return w.isActiveWindow()
     @Slot(str)
-    def record(self,value):Path("/profile/kwin-geometry.json").write_text(value)
+    def record(self, value):
+        target = Path("/profile/kwin-geometry.json")
+        pending = target.with_suffix(f".{os.getpid()}.tmp")
+        pending.write_text(value)
+        pending.replace(target)
+    @Slot(str)
+    def filesWindowState(self, value):
+        pending = Path('/profile/files-focus.next')
+        pending.write_text(value)
+        pending.replace('/profile/files-focus.json')
     @Slot(str,result=str)
     def command(self,cmd):
         if cmd=='geometry':

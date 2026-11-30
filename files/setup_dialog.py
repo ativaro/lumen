@@ -8,7 +8,8 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QLockFile, QProcess, QSettings, QSize, QStandardPaths, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
     QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QProgressBar,
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -16,7 +17,7 @@ from assistant_backend import OpenCodeBackend
 from lumen_setup import FEATURES, executable
 from settings_dialog import button, text
 from settings_navigation import Details
-from desktop_design import PAGE_MARGIN, PAGE_SPACING
+from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
 
 RECOMMENDED = ('engine', 'documents', 'media', 'network')
 
@@ -467,7 +468,7 @@ class SetupDialog(QDialog):
         self.start_job('engine')
 
     def choose_model(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr('Sprachmodell auswählen'), str(Path.home()), tr('Whisper-Modell (*.bin)'))
+        path = choose_local_path(self, tr('Sprachmodell auswählen'), str(Path.home()), tr('Whisper-Modell (*.bin)'))
         if path:
             self.settings.setValue('speechModel', path); self.settings.sync(); self.refresh()
 
@@ -535,6 +536,55 @@ def open_setup(parent=None, settings=None, page=0):
     finally: dialog.deleteLater()
 
 
+class WelcomeDialog(QDialog):
+    def __init__(self, parent=None, settings=None):
+        super().__init__(parent)
+        self.settings = settings if settings is not None else QSettings('Lumen', 'Assistant')
+        self.setWindowTitle(tr('Willkommen bei Lumen'))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(PAGE_MARGIN, 24, PAGE_MARGIN, 24)
+        layout.setSpacing(PAGE_SPACING)
+        self.setObjectName('setupWizard')
+        self.setWindowIcon(QIcon.fromTheme('lumen'))
+        layout.addWidget(AppHeader(tr('Willkommen bei Lumen'),
+                                   tr('Öffne ein Dokument zum Lesen und Suchen. Das geht auch offline.')))
+        layout.addStretch()
+        actions = QHBoxLayout()
+        self.open_button = button(tr('Datei öffnen'), self.open_document)
+        self.open_button.setObjectName('primary')
+        self.open_button.setDefault(True)
+        actions.addWidget(self.open_button)
+        actions.addWidget(button(tr('Lumen einrichten …'), self.configure))
+        actions.addStretch()
+        layout.addLayout(actions)
+        self.resize(460, self.sizeHint().height())
+
+    def open_document(self):
+        from lumen_launch import executable as launcher
+        from tools_reader import document_path
+        path = document_path(self)
+        if not path:
+            return
+        try:
+            started, _ = QProcess.startDetached(launcher('lumen-reader'), [path])
+        except OSError:
+            started = False
+        if started:
+            self.accept()
+        else:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, tr('Lumen Reader'), tr('Der Reader konnte nicht gestartet werden.'))
+
+    def configure(self):
+        open_setup(self, self.settings)
+        self.accept()
+
+    def done(self, result):
+        self.settings.setValue('setupSeen', True)
+        self.settings.sync()
+        super().done(result)
+
+
 def offer_setup(parent):
     settings = QSettings('Lumen', 'Assistant'); settings.sync()
     if settings.value('setupSeen', False, type=bool) or QApplication.activeModalWidget(): return
@@ -543,12 +593,17 @@ def offer_setup(parent):
     folder.mkdir(parents=True, exist_ok=True)
     lock = QLockFile(str(folder / 'lumen-setup.lock'))
     if not lock.tryLock(0): return
-    try: open_setup(parent, settings)
+    try:
+        dialog = WelcomeDialog(parent, settings)
+        try: dialog.exec()
+        finally: dialog.deleteLater()
     finally: lock.unlock()
 
 
 if __name__ == '__main__':
     from app import create_app
     app = create_app(); app.setApplicationName('lumen-setup-wizard')
-    dialog = SetupDialog(); dialog.show()
+    settings = QSettings('Lumen', 'Assistant')
+    dialog = SetupDialog(settings=settings) if settings.value('setupSeen', False, type=bool) else WelcomeDialog(settings=settings)
+    dialog.show()
     sys.exit(app.exec())

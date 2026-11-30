@@ -1,11 +1,13 @@
 """Small local status for the bar; actions reuse the owning application."""
 import math
 import hashlib
+import os
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
 import time
+from urllib.parse import quote_from_bytes
 
 from PySide6.QtCore import QSettings
 from lumen_i18n import tr
@@ -54,6 +56,12 @@ def updates():
     return dict(checked=bool(revision), pending=bool(pending), notes=str(plan.get('notes', ''))[:4000])
 
 
+def _read_tasks(path):
+    # Encode the local filename for SQLite, including literal ? and # characters.
+    uri = "file:" + quote_from_bytes(os.fsencode(path.resolve())) + "?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=.1)
+
+
 def snapshot():
     from lumen_panel import valid_task, running
     from lumen_store import VISIBLE_TASKS
@@ -63,7 +71,7 @@ def snapshot():
     if path.is_file():
         try:
             from contextlib import closing
-            with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
+            with closing(_read_tasks(path)) as db:
                 if db.execute('PRAGMA user_version').fetchone()[0]>3:raise ValueError('Newer tasks')
                 for identity,title,engine in db.execute("SELECT id,substr(title,1,200),EXISTS(SELECT 1 FROM events WHERE task=tasks.id AND kind='input') FROM tasks WHERE status='needs_input' AND "+VISIBLE_TASKS+" ORDER BY updated DESC LIMIT 5"):
                     valid_task(identity)
@@ -73,21 +81,24 @@ def snapshot():
 
 
 def recent():
-    from search_home import recent_documents
+    from recent_documents import recent_documents
     from lumen_store import state_path
     from contextlib import closing
     rows=[dict(row,target=row['path'],kind='file') for row in recent_documents() if Path(row['path']).exists()]
     path=state_path()/'lumen.sqlite3'
     if path.is_file():
-        from desktop_backend import connection, PREFIX
-        try: _,binding=connection()
-        except (OSError,ValueError,KeyError): binding=''
+        from lumen_conversation_binding import connection, PREFIX
+        binding=None
         seen=set()
-        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
+        with closing(_read_tasks(path)) as db:
             if db.execute('PRAGMA user_version').fetchone()[0]>3:raise ValueError('Newer tasks')
-            for session,title,directory,updated in db.execute("SELECT session,substr(title,1,200),directory,updated FROM tasks WHERE session!='' AND EXISTS(SELECT 1 FROM events WHERE task=tasks.id AND kind='input') ORDER BY updated DESC LIMIT 50"):
+            for session,title,directory,updated in db.execute("SELECT session,substr(title,1,200),directory,updated FROM tasks WHERE session!='' AND id IN(SELECT task FROM events WHERE kind='input') ORDER BY updated DESC LIMIT 50"):
                 if not isinstance(session,str) or not session or len(session)>256 or any(ord(c)<32 for c in session):continue
-                if session.startswith(PREFIX) and (not binding or not session.startswith(PREFIX+binding+'/')):continue
+                if session.startswith(PREFIX):
+                    if binding is None:
+                        try: _,binding=connection()
+                        except (OSError,ValueError,KeyError):binding=''
+                    if not binding or not session.startswith(PREFIX+binding+'/'):continue
                 key=hashlib.sha256((str(directory)+'\0'+session).encode()).hexdigest()
                 if key in seen:continue
                 seen.add(key)

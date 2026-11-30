@@ -5,10 +5,11 @@ from pathlib import Path
 import re
 import time
 from urllib.parse import quote
-from PySide6.QtCore import Qt,QTimer,QUrl,QEvent
-from PySide6.QtGui import QDesktopServices,QKeySequence
+from PySide6.QtCore import Qt,QTimer,QEvent
+from PySide6.QtGui import QKeySequence
 from PySide6.QtGui import QShortcut
-from PySide6.QtWidgets import (QListWidgetItem, QFileDialog, QInputDialog, QMessageBox)
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QListWidgetItem, QInputDialog, QMessageBox)
 from tools_ui import ToolWindow,Job,button
 from tools_data import parse_answer
 from lumen_store import Store
@@ -144,7 +145,7 @@ class Wissen(ToolWindow):
         if action==2:
             rules=[r for r in self.store.setting('memory/shares',[]) if r['root']==str(self.book.root) and r['identity']==self.book.identity]
             QMessageBox.information(self,tr('Freigaben'),'\n'.join((tr('Freigegeben: ') if r['allow'] else tr('Privat: '))+r['path'] for r in rules) or tr('Alle Notizen sind privat.'));return
-        folder=QFileDialog.getExistingDirectory(self,tr('Ordner innerhalb deines Notizbuchs wählen'),str(self.book.root))
+        folder=choose_local_path(self,tr('Ordner innerhalb deines Notizbuchs wählen'),str(self.book.root), mode='directory')
         if not folder:return
         path=str(Path(folder).relative_to(self.book.root));allow=action==0
         def done(_):
@@ -520,12 +521,14 @@ class Wissen(ToolWindow):
         if event.type()==QEvent.PaletteChange and hasattr(self,'map'):self.tab_changed(self.tabs.currentIndex())
     def choose_folder(self):
         if self.dirty:self.save_note(self.choose_folder);return
-        root=QFileDialog.getExistingDirectory(self,tr('Notizordner wählen'),str(self.book.root) if self.book else str(Path.home()))
+        root=choose_local_path(self,tr('Notizordner wählen'),str(self.book.root) if self.book else str(Path.home()), mode='directory')
         if root:
             if self.poller:raise ValueError(tr('Aktualisierung kurz abwarten und erneut wählen.'))
             self.notes={};self.folders=[];self.collection='';self.clear_note(tr('Deine erste Notiz'));self.initialize(root)
     def open_folder(self):
-        if self.book:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.book.root)))
+        if self.book:
+            from lumen_detail_routes import open_folder
+            open_folder(self.book.root)
     def reload_external(self):
         if not self.doc:return
         if self.dirty and QMessageBox.question(self,tr('Entwurf ersetzen'),tr('Den lokal gesicherten Entwurf verwerfen und die Datei neu laden?'),QMessageBox.Yes|QMessageBox.Cancel,QMessageBox.Cancel)!=QMessageBox.Yes:return
@@ -578,7 +581,7 @@ class Wissen(ToolWindow):
 
     def insert_image(self):
         if not self.doc:return
-        path,_=QFileDialog.getOpenFileName(self,tr('Bild einfügen'),str(Path.home()),tr('Bilder (*.png *.jpg *.jpeg *.webp *.gif)'))
+        path=choose_local_path(self,tr('Bild einfügen'),str(Path.home()),tr('Bilder (*.png *.jpg *.jpeg *.webp *.gif)'))
         if path:
             def done(relative):
                 link=os.path.relpath(relative,str(Path(self.doc['path']).parent))

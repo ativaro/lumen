@@ -32,10 +32,30 @@ class SystemTest(unittest.TestCase):
         self.assertFalse(audio['bluetooth']['available'])
         self.assertEqual(audio['outputs'], [])
 
+    def test_network_snapshot_classifies_saved_wifi_in_one_request(self):
+        client = '00000000-0000-0000-0000-000000000001'
+        hotspot = '00000000-0000-0000-0000-000000000002'
+        wired = '00000000-0000-0000-0000-000000000003'
+        rows = f'Client:{client}:wifi::yes\nShare:{hotspot}:802-11-wireless::no\nCable:{wired}:ethernet::yes'
+        replies = dict(general=('connected:full', ''), radio=('enabled', ''), devices=('', ''),
+                       profiles=(rows, ''), networks=('', ''))
+        with patch.object(system, '_parallel', return_value=replies), \
+             patch('lumen_launch.executable', return_value='/helper'), \
+             patch.object(system, 'run', return_value=json.dumps({'ids': [hotspot]})) as run:
+            result = system.network_snapshot()
+            run.assert_called_once_with(['/helper', '--hotspot-ids', client, hotspot], timeout=5)
+            self.assertEqual([p['hotspot'] for p in result['profiles']], [False, True, False])
+            run.side_effect = FileNotFoundError
+            partial = system.network_snapshot()
+        self.assertTrue(partial['available'])
+        self.assertEqual([p['id'] for p in partial['profiles']], [client, hotspot, wired])
+        self.assertEqual([e['area'] for e in partial['errors']], ['hotspots'])
+
     def test_audio_snapshot_excludes_monitor_sources_and_reports_stream_routing(self):
         device = dict(index=7, name='usb-speaker', description='USB speaker', volume={'front-left': {'value': 32768}}, mute=False, ports=[], state='RUNNING')
-        replies = {k: (json.dumps(v), '') for k, v in dict(sinks=[device], sources=[dict(device, monitor_of_sink=7), dict(device, index=8, name='usb-mic', monitor_of_sink=None)],
-                   **{'sink-inputs': [dict(device, index=12, sink=7, properties={'application.name': 'Audio Studio'})], 'source-outputs': [], 'cards': []},
+        replies = {k: (json.dumps(v), '') for k, v in dict(sinks=[device], sources=[dict(device, monitor_of_sink=7),
+                    dict(device, index=11, name='monitor', properties={'device.class':'monitor'}), dict(device, index=8, name='usb-mic', monitor_of_sink=None)],
+                   **{'sink-inputs': [dict(device, index=12, sink=7, properties={'application.name': 'Audio Studio'})], 'source-outputs': [], 'cards': {'cards': []}},
                    info={'default_sink_name': 'usb-speaker', 'default_source_name': 'usb-mic', 'server_name': 'PipeWire'}).items()}
         with patch.object(system, '_parallel', return_value=replies), patch.object(system, '_bluez', return_value={}):
             result = system.audio_snapshot()
@@ -44,8 +64,32 @@ class SystemTest(unittest.TestCase):
         self.assertEqual([d['id'] for d in result['inputs']], ['8'])
         self.assertEqual(result['playback'][0]['device'], '7')
 
+    def test_audio_card_profiles_use_the_same_observation_for_display_and_apply(self):
+        profiles = [dict(id='off', name='Off', available=True),
+                    dict(id='output:missing', name='Disconnected', available=False)]
+        card = dict(key='card-key', stamp='observed', name='USB audio', active='off', profiles=profiles)
+        read = {k: ('[]', '') for k in ('sinks', 'sources', 'sink-inputs', 'source-outputs')}
+        read.update(info=('{}', ''), cards=(json.dumps({'cards': [card]}), ''))
+        with patch.object(system, '_parallel', return_value=read) as jobs, patch.object(system, '_bluez', return_value={}):
+            shown, = system.audio_snapshot()['cards']
+            self.assertEqual(jobs.call_args.args[0]['cards'], ['lumen-audio-devices', '--cards'])
+            self.assertEqual(shown['profiles'], [dict(id='off', name=system.tr('Aus'))])
+            command = dict(action='profile', target=shown['id'] + '/off')
+            with patch('lumen_launch.executable', return_value='/private/helper'), patch.object(system, 'run') as helper:
+                helper.return_value = json.dumps({'cards': [card]})
+                self.assertEqual(system.act('audio', command)['cards'], [shown])
+                helper.assert_called_once_with(['/private/helper', '--set-card-profile', 'card-key', 'observed', 'off'], timeout=12)
+                self.assertNotIn('cards', jobs.call_args.args[0])
+                helper.return_value = '{"error":"changed"}'
+                with self.assertRaises(ValueError):
+                    system.act('audio', command)
+                helper.reset_mock()
+                with self.assertRaises(ValueError):
+                    system.act('audio', dict(action='profile', target='0/off'))
+                helper.assert_not_called()
+
     def test_actions_only_accept_live_targets_and_bounded_values(self):
-        current = dict(outputs=[dict(id='7', volume=50)], inputs=[], playback=[dict(id='12', volume=50)])
+        current = dict(outputs=[dict(id='7', address='speaker', volume=50)], inputs=[], playback=[dict(id='12', volume=50)])
         with patch.object(system, 'snapshot', return_value=current), patch.object(system, 'run') as run:
             for request in [dict(action='volume:output', target='7', value=101), dict(action='volume:output', target='7', value=True),
                             dict(action='mute:output', target='7; touch /tmp/test'), dict(action='other', target='7'),
@@ -53,8 +97,10 @@ class SystemTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     system.act('audio', request)
             run.assert_not_called()
-            system.act('audio', dict(action='volume:output', target='7', value=42))
-            run.assert_called_once_with(['pactl', 'set-sink-volume', '7', '42%'])
+            run.return_value = '{"devices":[]}'
+            with patch('lumen_launch.executable', return_value='/helper'):
+                system.act('audio', dict(action='volume:output', target='7', value=42))
+            run.assert_called_once_with(['/helper', '--output-level', '7', 'speaker', '42'], timeout=8)
 
     def test_app_routing_resolves_both_stream_and_destination(self):
         current = dict(playback=[dict(id='12')], outputs=[dict(id='7')])
@@ -78,13 +124,13 @@ class SystemTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_bluetooth_only_lists_audio_devices_and_keeps_battery_state(self):
-        variant=lambda value: dict(data=value)
-        objects={'/org/bluez/hci0': {'org.bluez.Adapter1': {'Alias': variant('Radio'), 'Powered': variant(True)}},
-                 '/org/bluez/hci0/dev_audio': {'org.bluez.Device1': {'Address': variant('00:00:00:00:00:02'), 'Alias': variant('Headset'), 'Icon': variant('audio-headset'), 'Connected': variant(True)}, 'org.bluez.Battery1': {'Percentage': variant(82)}},
-                 '/org/bluez/hci0/dev_keyboard': {'org.bluez.Device1': {'Address': variant('00:00:00:00:00:03'), 'Icon': variant('input-keyboard')}}}
-        with patch.object(system, 'run', return_value=json.dumps(dict(data=[objects]))) as read:
+        state = dict(owner=':1.25', adapters=[dict(path='/a',name='Radio',powered=True)],
+                     devices=[dict(path='/a/headset', name='Headset', audio=True, paired=True, connected=True, battery=82),
+                              dict(path='/a/keyboard', name='Keyboard', audio=False, paired=True),
+                              dict(path='/a/nearby', name='Nearby speaker', audio=True, paired=False, connected=False)])
+        with patch('lumen_launch.executable', return_value='/local/lumen-bluetooth'), patch.object(system, 'run', return_value=json.dumps(state)) as read:
             result=system._bluez()
-        self.assertIn('--auto-start=no',read.call_args.args[0])
+        read.assert_called_once_with(['/local/lumen-bluetooth', '--list'])
         self.assertTrue(result['available'])
         self.assertEqual([d['name'] for d in result['devices']], ['Headset'])
         self.assertEqual(result['devices'][0]['battery'], 82)

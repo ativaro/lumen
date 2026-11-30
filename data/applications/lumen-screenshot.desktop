@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Screenshot
+Name[de]=Lumen-Bildschirmfoto
+Exec=%INSTALL_BIN%/lumen-screenshot
+Icon=camera-photo
+Categories=Graphics;
+Keywords=Screenshot;Screen capture;Print Screen;
+Keywords[de]=Bildschirmfoto;Screenshot;Bildschirmaufnahme;Druck;
+Terminal=false
+StartupNotify=true
+Actions=FullScreenScreenShot;RectangularRegionScreenShot;ActiveWindowScreenShot;WindowUnderCursorScreenShot;
+
+[Desktop Action FullScreenScreenShot]
+Name=Capture Entire Desktop
+Name[de]=Gesamten Bildschirm aufnehmen
+Exec=%INSTALL_BIN%/lumen-screenshot --screen
+
+[Desktop Action RectangularRegionScreenShot]
+Name=Capture Rectangular Region
+Name[de]=Bildschirmbereich aufnehmen
+Exec=%INSTALL_BIN%/lumen-screenshot
+
+[Desktop Action ActiveWindowScreenShot]
+Name=Capture Active Window
+Name[de]=Aktives Fenster aufnehmen
+Exec=%INSTALL_BIN%/lumen-screenshot --active-window
+
+[Desktop Action WindowUnderCursorScreenShot]
+Name=Capture Window Under Pointer
+Name[de]=Fenster unter dem Mauszeiger aufnehmen
+Exec=%INSTALL_BIN%/lumen-screenshot --pointer-window

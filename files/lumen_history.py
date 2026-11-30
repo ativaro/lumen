@@ -70,7 +70,7 @@ def can_undo(value):
         except (OSError, TypeError, IndexError, KeyError):
             return False
     return value['status'] in ('applied', 'pending') and value['kind'] in (
-        'task-file', 'file-move', 'file-create', 'store-setting', 'preferences', 'panel', 'shortcut')
+        'task-file', 'file-move', 'file-create', 'store-setting', 'preferences', 'panel', 'shortcut', 'global-shortcut')
 
 
 def undo_record(store, identity):
@@ -131,6 +131,18 @@ def undo_record(store, identity):
         elif kind == 'panel':
             from desktop_settings import change_panel
             change_panel({'id': target, 'before': after, 'changes': before}, journal=False)
+        elif kind == 'global-shortcut':
+            import subprocess
+            from lumen_launch import executable
+            from settings_shortcuts import problem
+            helper = executable('lumen-shortcuts')
+            def call(mode, data):
+                reply = json.loads(subprocess.check_output([helper, mode], input=json.dumps(data).encode(), timeout=8))
+                if 'error' in reply:
+                    raise ValueError(problem(reply))
+                return reply
+            current = call('--get', {'id': target})
+            call('--save', dict(id=target, owner=current['owner'], before=after, keys=before))
         elif kind == 'shortcut':
             from desktop_settings import set_shortcut
             set_shortcut({'component': target, 'before': after, 'key': before[0] if before else 0}, journal=False)

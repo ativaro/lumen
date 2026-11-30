@@ -62,13 +62,14 @@ for tool in g++ pkg-config cmake make cargo rustc; do
     command -v "$tool" >/dev/null || { message "Bauwerkzeug fehlt: $tool" "Missing build tool: $tool" >&2; exit 1; }
 done
 if [ "$DESKTOP" = 1 ]; then
-    for c in qdbus6 kreadconfig6 kwriteconfig6 plasma-apply-desktoptheme kbuildsycoca6; do
+    for c in qdbus6 kreadconfig6 kwriteconfig6 kbuildsycoca6; do
         command -v "$c" >/dev/null || { message "Desktop-Einrichtung benötigt $c und eine KDE-Plasma-6-Sitzung." "Desktop setup requires $c and a KDE Plasma 6 session." >&2; exit 1; }
     done
 fi
 
 optional_missing=()
-for c in notify-send dolphin spectacle; do
+optional_commands=(notify-send dolphin)
+for c in "${optional_commands[@]}"; do
     command -v "$c" >/dev/null 2>&1 || optional_missing+=("$c")
 done
 [ ${#optional_missing[@]} -gt 0 ] && warn "Optionale Tools fehlen (einzelne Features inaktiv): ${optional_missing[*]}" "Optional tools missing (some features unavailable): ${optional_missing[*]}"
@@ -90,6 +91,11 @@ finish_install() {
             warn "Rücksetzen fehlgeschlagen; Sicherung: $GOOGLE_STAGE/rollback" "Rollback failed; backup: $GOOGLE_STAGE/rollback"
             exit "$status"
         fi
+        if [[ -d "$GOOGLE_STAGE/rollback/desktop-launchers" ]]; then
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+            command -v update-desktop-database >/dev/null && update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications" >/dev/null 2>&1 || true
+            command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
+        fi
     fi
     rm -rf "$GOOGLE_STAGE"
     exit "$status"
@@ -102,8 +108,10 @@ if [[ -n "${LUMEN_GOOGLE_OAUTH_CLIENT_FILE:-}" || -f "$GOOGLE_CLIENT" ]]; then
     /usr/bin/python3 "$REPO/files/google_drive.py" --bundle-client "$GOOGLE_CLIENT" "$GOOGLE_STAGE/client.json"
 fi
 mkdir -p "$GOOGLE_STAGE/bin"
+bash "$REPO/native/build-file-integration.sh" "$GOOGLE_STAGE/bin/lumen-file-integration" "$GOOGLE_STAGE/liblumenshortcutcapture.so"
 bash "$REPO/native/build-capture.sh" "$GOOGLE_STAGE/bin/lumen-window-capture"
-bash "$REPO/native/build-topbar.sh" "$GOOGLE_STAGE/bin/lumen-topbar"
+bash "$REPO/native/build-region.sh" "$GOOGLE_STAGE/bin/lumen-region"
+bash "$REPO/native/build-topbar.sh" "$GOOGLE_STAGE/bin/lumen-topbar" "$GOOGLE_STAGE/liblumenfrost.so"
 bash "$REPO/native/build-document.sh" "$GOOGLE_STAGE/bin/lumen-document"
 bash "$REPO/native/build-service.sh" "$GOOGLE_STAGE/bin/lumen-service"
 mkdir -p "$PREFIX"
@@ -127,6 +135,7 @@ install -m 0755 "$GOOGLE_STAGE/bin/"* "$BIN/"
 mkdir -p "$PREFIX/agent-app"
 install -m 0644 "$REPO/agent-app/main.py" "$PREFIX/agent-app/"
 mkdir -p "$PREFIX/files"
+install -m 0644 "$GOOGLE_STAGE/liblumenfrost.so" "$GOOGLE_STAGE/liblumendisplayidentification.so" "$GOOGLE_STAGE/liblumenshortcutcapture.so" "$GOOGLE_STAGE/liblumenfilepicker.so" "$PREFIX/files/"
 /usr/bin/python3 "$REPO/packaging/retire-desktop.py" "$PREFIX"
 # Lumen's state folder (lumen_paths.state_path): the old Notes parse cache there is no longer read.
 /usr/bin/python3 "$REPO/packaging/retire-desktop.py" --caches "${LUMEN_DATA:-${XDG_STATE_HOME:-$HOME/.local/state}/lumen}"
@@ -156,6 +165,17 @@ path.write_text(path.read_text().replace('"/usr/bin/lumen-panel"',json.dumps(shl
 PYCODE
 if [ -d "$APPLET" ]; then PACKAGE_ACTION=--upgrade; else PACKAGE_ACTION=--install; fi
 kpackagetool6 --type Plasma/Applet "$PACKAGE_ACTION" "$STAGED_APPLET"
+for component in clipboard jobs; do
+    if [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/plasma/plasmoids/org.lumen.$component" ]; then PACKAGE_ACTION=--upgrade; else PACKAGE_ACTION=--install; fi
+    kpackagetool6 --type Plasma/Applet "$PACKAGE_ACTION" "$REPO/$component-plasmoid"
+done
+PLACEMENT_SCRIPT=lumen-window-placement
+if [[ -d "${XDG_DATA_HOME:-$HOME/.local/share}/kwin/scripts/$PLACEMENT_SCRIPT" ]]; then
+    PACKAGE_ACTION=--upgrade
+else
+    PACKAGE_ACTION=--install
+fi
+kpackagetool6 --type KWin/Script "$PACKAGE_ACTION" "$REPO/data/kwin/scripts/$PLACEMENT_SCRIPT"
 chmod 0755 "$BIN"/lumen-* "$BIN"/lumen_krunner.py "$BIN"/lumen_mcp.py 2>/dev/null || true
 
 # ---- XDG data files --------------------------------------------------------
@@ -165,7 +185,7 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 subst() { sed "s|%INSTALL_BIN%|$BIN|g" "$1"; }
 
-mkdir -p "$DATA_HOME/applications" "$DATA_HOME/kio/servicemenus" \
+mkdir -p "$DATA_HOME/applications" "$DATA_HOME/kglobalaccel" "$DATA_HOME/kio/servicemenus" \
          "$DATA_HOME/krunner/dbusplugins" "$DATA_HOME/dbus-1/services" \
          "$DATA_HOME/icons/hicolor/scalable/apps" \
          "$CONFIG_HOME/autostart"
@@ -173,37 +193,9 @@ mkdir -p "$DATA_HOME/applications" "$DATA_HOME/kio/servicemenus" \
 # icon
 install -m 0644 "$REPO/icons/hicolor/scalable/apps/"*.svg "$DATA_HOME/icons/hicolor/scalable/apps/"
 
-subst "$REPO/data/kio-servicemenus/lumen.desktop" > "$DATA_HOME/kio/servicemenus/lumen.desktop"
-subst "$REPO/data/applications/lumen.desktop" > "$DATA_HOME/applications/lumen.desktop"
-# Plasma's icon widget launches its private copy, which must be executable.
-if [ -f "$DATA_HOME/plasma_icons/lumen.desktop" ]; then
-    install -m 0755 "$DATA_HOME/applications/lumen.desktop" "$DATA_HOME/plasma_icons/lumen.desktop"
-fi
-subst "$REPO/data/applications/lumen-toggle.desktop" > "$DATA_HOME/applications/lumen-toggle.desktop"
-subst "$REPO/data/applications/lumen-ask.desktop" > "$DATA_HOME/applications/lumen-ask.desktop"
-subst "$REPO/data/applications/lumen-ask-sel.desktop" > "$DATA_HOME/applications/lumen-ask-sel.desktop"
-subst "$REPO/data/applications/lumen-companion.desktop" > "$DATA_HOME/applications/lumen-companion.desktop"
-subst "$REPO/data/applications/lumen-server-connect.desktop" > "$DATA_HOME/applications/lumen-server-connect.desktop"
+/usr/bin/python3 "$REPO/packaging/install-transaction.py" install-session-launchers "$PREFIX" "$GOOGLE_STAGE/rollback"
 mkdir -p "$CONFIG_HOME/systemd/user"
-subst "$REPO/system/systemd/user/lumen-topbar.service" > "$CONFIG_HOME/systemd/user/lumen-topbar.service"
 subst "$REPO/system/systemd/user/lumen-server-connector.service" > "$CONFIG_HOME/systemd/user/lumen-server-connector.service"
-command -v xdg-mime >/dev/null 2>&1 && xdg-mime default lumen-server-connect.desktop x-scheme-handler/lumen-server || true
-subst "$REPO/data/applications/lumen-window-capture.desktop" > "$DATA_HOME/applications/lumen-window-capture.desktop"
-subst "$REPO/data/applications/lumen-vision.desktop" > "$DATA_HOME/applications/lumen-vision.desktop"
-subst "$REPO/data/applications/lumen-sel.desktop" > "$DATA_HOME/applications/lumen-sel.desktop"
-subst "$REPO/data/applications/lumen-files.desktop" > "$DATA_HOME/applications/lumen-files.desktop"
-subst "$REPO/data/applications/lumen-open.desktop" > "$DATA_HOME/applications/lumen-open.desktop"
-subst "$REPO/data/applications/lumen-search.desktop" > "$DATA_HOME/applications/lumen-search.desktop"
-subst "$REPO/data/applications/lumen-updater.desktop" > "$DATA_HOME/applications/lumen-updater.desktop"
-subst "$REPO/data/applications/lumen-notification.desktop" > "$DATA_HOME/applications/lumen-notification.desktop"
-subst "$REPO/data/applications/lumen-apps.desktop" > "$DATA_HOME/applications/lumen-apps.desktop"
-subst "$REPO/data/applications/lumen-search-preview.desktop" > "$DATA_HOME/applications/lumen-search-preview.desktop"
-for tool in meetings household workbench radio vault inbox photos reader sound wissen translate system code; do
-    subst "$REPO/data/applications/lumen-$tool.desktop" > "$DATA_HOME/applications/lumen-$tool.desktop"
-done
-subst "$REPO/data/krunner-dbusplugins/lumen-runner.desktop" > "$DATA_HOME/krunner/dbusplugins/lumen-runner.desktop"
-subst "$REPO/data/dbus-1-services/org.lumen.runner.service" > "$DATA_HOME/dbus-1/services/org.lumen.runner.service"
-subst "$REPO/data/autostart/lumen-krunner-runner.desktop" > "$CONFIG_HOME/autostart/lumen-krunner-runner.desktop"
 subst "$REPO/data/autostart/lumen-versions.desktop" > "$CONFIG_HOME/autostart/lumen-versions.desktop"
 
 # refresh caches
@@ -318,3 +310,8 @@ esac
 # Local installation identity for the native updater (never personal app data).
 install -m0644 "$GOOGLE_STAGE/install.json" "$PREFIX/install.json.next"
 mv -f "$PREFIX/install.json.next" "$PREFIX/install.json"
+INSTALL_STARTED=0
+
+# Publish optional desktop associations only once their executables are installed.
+command -v xdg-mime >/dev/null 2>&1 && xdg-mime default lumen-server-connect.desktop x-scheme-handler/lumen-server || true
+"$BIN/lumen-files-integration" sync || warn "Lumen ist installiert. Dateiauswahl erneut einrichten: $BIN/lumen-files-integration sync" "Lumen is installed. Retry file chooser registration with: $BIN/lumen-files-integration sync"

@@ -16,16 +16,12 @@ from lumen_i18n import tr, language
 
 from PySide6.QtCore import QEvent, QObject, ClassInfo, QProcess, QSettings, Qt, QTimer, QUrl, Slot
 from PySide6.QtDBus import QDBus, QDBusConnection, QDBusMessage
-from PySide6.QtGui import QIcon, QKeySequence, QTextDocument
-from PySide6.QtGui import QShortcut
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QMainWindow, QPushButton,
+from PySide6.QtGui import QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QMainWindow, QPushButton,
     QSplitter, QStackedWidget, QVBoxLayout, QWidget)
-from app import create_app, button
-from assistant import Transcript
+from lumen_application import create_app
 from studio_chat import StudioChat
-from studio_preview import StudioSurface
 from studio_design import icon, surface
-from preview import label
 from desktop_design import NAV_WIDTH
 
 
@@ -37,6 +33,8 @@ class DesktopActivation(QObject):
         self.window = None
         self.pending = False
         self.pending_toggle = False
+        self.pending_search = None
+        self.freedesktop_registered = False
         self.starting = False
         self.page = None
         self.task = ''
@@ -83,7 +81,18 @@ class DesktopActivation(QObject):
 
     @Slot(bool)
     def ActivateSearch(self, voice=False):
-        if self.window is not None: self.window.open_search(voice)
+        self.request_search(voice)
+
+    def request_search(self, voice=False, platform_data=None):
+        if self.window is None or self.starting:
+            pending_voice, pending_data = self.pending_search or (False, None)
+            self.pending_search = (voice or pending_voice, platform_data or pending_data)
+        else:
+            self.window.open_search(voice, platform_data=platform_data)
+
+    @Slot(result=bool)
+    def SearchActivationReady(self):
+        return self.freedesktop_registered
 
     @Slot(str, result=bool)
     def ActivateHousehold(self, value):
@@ -186,11 +195,21 @@ class DesktopActivation(QObject):
         present(self.window)
 
 
+@ClassInfo(**{'D-Bus Interface': 'org.freedesktop.Application'})
+class LauncherActivation(QObject):
+    def __init__(self, desktop):
+        super().__init__(desktop)
+        self.desktop = desktop
+
+    @Slot('QVariantMap')
+    def Activate(self, platform_data):
+        self.desktop.request_search(platform_data=platform_data)
+
+
 class LumenWindow(QMainWindow):
-    def __init__(self, directory, file_settings=None):
+    def __init__(self, directory, file_settings=None, *, defer_studio=False):
         super().__init__()
         self.setWindowTitle(tr('Lumen · Detailansicht'))
-        self.setStyleSheet((ROOT / 'files/studio.qss').read_text())
         icon = ROOT / 'icons/hicolor/scalable/apps/lumen.svg'
         self.setWindowIcon(QIcon(str(icon)) if icon.exists() else QIcon.fromTheme('lumen'))
         self.resize(1380, 860)
@@ -205,29 +224,56 @@ class LumenWindow(QMainWindow):
         self.jobs = []
         self.cpu_previous = None
         self.copy_after_answer = False
+        self.file_window = None
+        self.companion = None
+        self.studio = None
+        self._task_controller = None
+        self.on_first_use = None
+        self.overview_pending = False
+        self.chat = StudioChat(directory, settings=self.settings, parent=self)
+        self.chat.backend.busyChanged.connect(self.copy_answer_if_ready)
+        self.chat.backend.failed.connect(lambda _: setattr(self, "copy_after_answer", False))
+        from lumen_detail_routes import open_tasks
+        self.chat.taskRequested.connect(open_tasks)
+        self.chat.actionChanged.connect(self.present_action)
+        self.chat.closeRequested.connect(self.close)
+        self._recent_sessions = []
+        self.chat.backend.sessionsChanged.connect(self.remember_recent_sessions)
+        if not defer_studio:
+            self.ensure_studio()
+
+    def remember_recent_sessions(self, sessions):
+        self._recent_sessions = sessions
+
+    @property
+    def task_controller(self):
+        if self._task_controller is None:
+            from task_controller import TaskController
+            self._task_controller = TaskController(self)
+            self._task_controller.tasks_page.hide()
+        return self._task_controller
+
+    def ensure_studio(self):
+        if self.studio is not None:
+            return
+        from studio_preview import StudioSurface
+        self.setStyleSheet((ROOT / 'files/studio.qss').read_text())
         central = QWidget()
         self.setCentralWidget(central)
         row = QVBoxLayout(central)
         row.setContentsMargins(0, 0, 0, 0); row.setSpacing(0)
         self.pages = QStackedWidget()
-        self.chat = StudioChat(directory, settings=self.settings)
         self.studio = StudioSurface(self.chat, conversation_focus=True)
         self.pages.addWidget(self.studio)
-        self.chat.backend.busyChanged.connect(self.copy_answer_if_ready)
-        self.chat.backend.failed.connect(lambda _: setattr(self, "copy_after_answer", False))
-        self.file_window = None
-        self.companion = None
-        from task_controller import TaskController
-        self.task_controller = TaskController(self)
-        self.task_controller.tasks_page.hide()
         self.studio.bind_tasks(self.task_controller)
-        from lumen_detail_routes import open_tasks
-        self.chat.taskRequested.connect(open_tasks)
         QShortcut(QKeySequence('Ctrl+,'), self, activated=self.show_settings)
         self.build_context_bar()
         row.addWidget(self.context_bar)
         from studio_navigation import StudioNavigation
         self.navigation = StudioNavigation(self)
+        self.chat.backend.sessionsChanged.disconnect(self.remember_recent_sessions)
+        self.navigation.set_sessions(self._recent_sessions)
+        del self._recent_sessions
         self.history_toggle = QPushButton(tr('Gesprächsverlauf'))
         self.history_toggle.setCheckable(True)
         self.history_toggle.toggled.connect(self.navigation.setVisible)
@@ -240,9 +286,8 @@ class LumenWindow(QMainWindow):
         row.addWidget(self.history_split, 1)
         self._history_compact = None
         self.update_history_layout()
-        self.show_page(0)
-        self.chat.actionChanged.connect(self.present_action)
-        self.chat.closeRequested.connect(self.close)
+        if self.chat.action:
+            self.present_action(self.chat.action)
 
     def build_context_bar(self):
         bar = self.context_bar = QFrame(self); bar.setObjectName('studioContextBar'); surface(bar)
@@ -268,7 +313,7 @@ class LumenWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def recovery_state(self):
-        return {'page': self.pages.currentIndex(), 'chat': self.chat.recovery_state(),
+        return {'page': self.pages.currentIndex() if self.studio is not None else 0, 'chat': self.chat.recovery_state(),
                 'geometry': bytes(self.saveGeometry()).hex(),
                 'files': self.file_window.recovery_state() if self.file_window is not None else None}
 
@@ -296,6 +341,8 @@ class LumenWindow(QMainWindow):
         return self.file_window
 
     def present_action(self, action):
+        if self.studio is None:
+            return
         self.context_bar.setVisible(not action)
         self.navigation.setVisible(not action and self.history_toggle.isChecked())
         self.setWindowTitle('Lumen — ' + self.chat.heading.text() if action else tr('Lumen · Detailansicht'))
@@ -312,6 +359,11 @@ class LumenWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, 'history_toggle'): self.update_history_layout()
 
+    def showEvent(self, event):
+        self.begin_user_session()
+        self.ensure_studio()
+        super().showEvent(event)
+
     def show_page(self, index):
         if index == 3:
             from lumen_activation import present
@@ -323,24 +375,27 @@ class LumenWindow(QMainWindow):
             return
         from lumen_detail_routes import open_page
         if open_page(index): return
+        self.ensure_studio()
         self.pages.setCurrentIndex(0)
 
     def choose_directory(self):
+        from lumen_file_picker import choose_local_path
         if self.chat.backend.busy:
             self.show_page(0)
             self.chat.show_error(tr('Bitte den laufenden Vorgang zuerst abschließen oder abbrechen.'))
             return
-        path = QFileDialog.getExistingDirectory(self, tr('Arbeitsordner wählen'), self.chat.backend.directory)
+        path = choose_local_path(self, tr('Arbeitsordner wählen'), self.chat.backend.directory, mode='directory')
         if path:
             self.chat.begin_context(directory=path)
             self.show_page(0)
 
     def choose_files(self, action='open'):
+        from lumen_file_picker import choose_local_files
         if self.chat.backend.busy:
             self.show_page(0)
             self.chat.show_error(tr('Bitte den laufenden Vorgang zuerst abschließen oder abbrechen.'))
             return
-        paths, _ = QFileDialog.getOpenFileNames(self, tr('Dateien zu Lumen hinzufügen'), self.chat.backend.directory)
+        paths = choose_local_files(self, tr('Dateien zu Lumen hinzufügen'), self.chat.backend.directory)
         if paths:
             self.chat.begin_context(action, paths=paths)
             self.show_page(0)
@@ -379,24 +434,70 @@ class LumenWindow(QMainWindow):
         self.copy_after_answer = action in ("translate", "fix", "summarize")
         self.chat.begin_context(prompt=prompts.get(action, action) + '\n\n' + text)
 
-    def open_search(self, voice=False):
-        if QApplication.activeModalWidget() is not None:
-            from lumen_activation import present
-            present(self)
-            return
+    def begin_user_session(self):
+        if self.on_first_use:
+            start, self.on_first_use = self.on_first_use, None
+            start()
+
+    def prepare_search(self, *, standby=False):
         if not hasattr(self, 'search_window'):
             from search_controller import SearchController
             from search_qml import create_window, Activation
-            self.search_controller = SearchController(self.chat.backend.directory, panel=self.chat, parent=self)
+            self.search_controller = SearchController(self.chat.backend.directory, panel=self.chat, parent=self, prepared=standby)
             self.search_engine, self.search_window = create_window(QApplication.instance(), self.search_controller)
             self.search_engine.setParent(self)
             self.search_activation = Activation(self.search_window, self.search_controller)
             self.search_controller.expandRequested.connect(self.expand_search)
+
+    @Slot()
+    def refresh_visible_overview(self):
+        self.overview_pending = False
+        if self.search_window.isVisible() and not self.chat.backend.busy and not self.search_controller.query.strip():
+            self.chat.backend.refresh_sessions(overview=True)
+
+    def open_search(self, voice=False, *, platform_data=None):
+        self.begin_user_session()
+        if QApplication.activeModalWidget() is not None:
+            from lumen_activation import present
+            present(self)
+            return
+        self.prepare_search()
         self.search_controller.sync_panel()
-        if not self.chat.backend.busy: self.search_controller.load_sessions()
+        if not self.overview_pending and not self.chat.backend.busy and not self.search_controller.query.strip():
+            self.overview_pending = True
+            once = Qt.ConnectionType(Qt.QueuedConnection.value | Qt.SingleShotConnection.value)
+            self.search_window.frameSwapped.connect(self.refresh_visible_overview, once)
         if self.companion is not None: self.companion.pause()
         self.hide()
-        self.search_activation.Voice() if voice else self.search_activation.Activate()
+        if voice:
+            self.search_activation.Voice()
+        elif platform_data:
+            self.search_activation.Activate(lambda target: self.use_activation_token(target, platform_data))
+        else:
+            self.search_activation.Activate()
+
+    def use_activation_token(self, target, platform_data):
+        from PySide6.QtGui import QGuiApplication
+        platform = QGuiApplication.platformName()
+        key = 'activation-token' if platform.startswith('wayland') else 'desktop-startup-id'
+        value = platform_data.get(key)
+        if not isinstance(value, str) or not 0 < len(value) <= 4096 or not value.isprintable():
+            return False
+        timestamp = 0
+        if platform == 'xcb':
+            import re
+            match = re.search(r'_TIME([0-9]{1,10})$', value)
+            if not match or int(match[1]) > 0xffffffff: return False
+            timestamp = int(match[1])
+        elif not platform.startswith('wayland'):
+            return False
+        kde = self.search_engine.singletonInstance('org.kde.kwindowsystem', 'KWindowSystem')
+        if kde is not None:
+            if platform.startswith('wayland'):
+                kde.setCurrentXdgActivationToken(value)
+            kde.activateWindow(target, timestamp)
+            return True
+        return False
 
     def expand_search(self):
         self.search_window.hide()
@@ -405,7 +506,7 @@ class LumenWindow(QMainWindow):
         present(self); self.chat.composer.setFocus()
 
     def closeEvent(self, event):
-        if not self.task_controller.can_close():
+        if self._task_controller is not None and not self._task_controller.can_close():
             event.ignore(); return
         if not self.chat.can_close():
             event.ignore()
@@ -414,16 +515,16 @@ class LumenWindow(QMainWindow):
             event.ignore(); return
         if hasattr(self, 'search_window'):
             self.search_window.hide(); self.search_controller.shutdown()
-        self.studio.shutdown()
+        if self.studio is not None: self.studio.shutdown()
         if self.companion is not None: self.companion.close()
         self.chat.tracker.interrupt()
-        self.task_controller.shutdown()
+        if self._task_controller is not None: self._task_controller.shutdown()
         self.chat.context_tools.close()
         self.chat.backend.shutdown()
         for job in self.jobs[:]:
             job.kill()
             job.waitForFinished(1000)
-        if not self.chat.action:
+        if self.studio is not None and not self.chat.action:
             self.settings.setValue('geometry', self.saveGeometry())
         event.accept()
 
@@ -432,6 +533,7 @@ def main():
     parser = argparse.ArgumentParser(description=tr('Lumen – dein Desktop-Assistent'))
     parser.add_argument('--directory')
     parser.add_argument('--search', action='store_true')
+    parser.add_argument('--prepare-search', action='store_true')
     parser.add_argument('--toggle', action='store_true', help=tr('Lumen ein- oder ausblenden, außer beim Spielen'))
     parser.add_argument('--details', action='store_true', help=tr('Lumen-Detailansicht öffnen'))
     parser.add_argument('--restore-state', type=Path)
@@ -455,6 +557,11 @@ def main():
     parser.add_argument('--clipboard-image', action='store_true')
     parser.add_argument('--page', choices=['chat', 'system', 'actions', 'files', 'tasks', 'knowledge', 'workflows', 'models', 'projects', 'settings', 'apps', 'results', 'companion', 'household'])
     args = parser.parse_args()
+    if args.prepare_search and len(sys.argv) != 2:
+        parser.error('--prepare-search cannot be combined with another action')
+    if args.prepare_search:
+        for key in ('LUMEN_ASK_PROMPT', 'LUMEN_ASK_NOTE', 'LUMEN_ASK_FILE'):
+            os.environ.pop(key, None)
     if args.toggle:
         if any(value != parser.get_default(key) for key,value in vars(args).items() if key != 'toggle'):
             parser.error('--toggle cannot be combined with another action')
@@ -472,7 +579,7 @@ def main():
     if household_request and args.page != 'household': parser.error('Household targets require --page household')
     if args.task_action and not args.task: parser.error('--task-action requires --task')
     from lumen_migrate import migrate_user
-    migrate_user()
+    if not args.prepare_search: migrate_user()
     from PySide6.QtQuickControls2 import QQuickStyle
     QQuickStyle.setStyle('Basic')  # Lumen supplies its palette; avoid KDE's mixed QWidget/QML theme adapter.
     app = create_app()
@@ -481,7 +588,7 @@ def main():
     app.setDesktopFileName('lumen')
     activation = DesktopActivation()
     activation.starting = True
-    plain_launch = args.toggle or (args.action == 'open' and args.page != 'settings' and not any(
+    plain_launch = args.prepare_search or args.toggle or (args.action == 'open' and args.page != 'settings' and not any(
         (args.directory, args.location, args.prompt, args.draft, args.session, args.context, args.file, args.selection,
          args.clipboard_image, os.environ.get('LUMEN_ASK_PROMPT'))))
     args.search = args.search or (plain_launch and not (args.page or args.task or args.restore_state))
@@ -497,8 +604,19 @@ def main():
         else: open_page(page_index[args.page])
         return 0
     bus = QDBusConnection.sessionBus()
-    if plain_launch and bus.isConnected() and bus.registerObject('/Lumen', activation, QDBusConnection.ExportAllSlots):
-        if not bus.registerService('org.lumen.Desktop'):
+    if args.prepare_search and not bus.isConnected(): return 1
+    registered = plain_launch and bus.isConnected() and bus.registerObject('/Lumen', activation, QDBusConnection.ExportAllSlots)
+    if args.prepare_search and not registered: return 1
+    if registered:
+        launcher = LauncherActivation(activation)
+        activation.freedesktop_registered = bus.registerObject('/org/lumen/Desktop', launcher, QDBusConnection.ExportAllSlots)
+        if args.prepare_search and not activation.freedesktop_registered: return 1
+        owns_desktop = bus.registerService('org.lumen.Desktop')
+        if not owns_desktop and args.prepare_search:
+            return 0 if bus.interface().isServiceRegistered('org.lumen.Desktop').value() else 1
+        # Activate has no recovery payload. An explicit restoration needs its own
+        # window when another process already owns the shared Desktop session.
+        if not owns_desktop and args.restore_state is None:
             request = QDBusMessage.createMethodCall('org.lumen.Desktop', '/Lumen', 'org.lumen.Desktop',
                                                    'Toggle' if args.toggle else 'TaskAction' if args.task_action else 'ActivateHousehold' if args.page=='household' else 'ActivateSearch' if args.search else 'ActivateTask' if args.task else 'ActivatePage' if args.page else 'Activate')
             request.setArguments([] if args.toggle else [args.task, args.task_action] if args.task_action else [json.dumps(household_request)] if args.page=='household' else [args.voice] if args.search else [args.task] if args.task else [page_index[args.page]] if args.page else [])
@@ -518,7 +636,7 @@ def main():
     args.page = args.page or 'chat'
     directory = Path(args.directory or os.environ.get('LUMEN_WORKDIR') or
                      QSettings('Lumen', 'Assistant').value('workdir', str(Path.home() / 'Documents/work'))).expanduser()
-    window = LumenWindow(str(directory if directory.is_dir() else Path.home()))
+    window = LumenWindow(str(directory if directory.is_dir() else Path.home()), defer_studio=args.search)
     activation.window = window
     if household_request: activation.ActivateHousehold(json.dumps(household_request))
     if args.action in window.chat.action_titles:
@@ -527,6 +645,9 @@ def main():
     if activation.pending:
         activation.Activate()
     def start():
+        if args.prepare_search:
+            window.prepare_search(standby=True)
+            return
         if args.restore_state:
             from lumen_crash import read_json
             window.restore_recovery(read_json(args.restore_state))
@@ -595,15 +716,25 @@ def main():
     def started():
         start()
         activation.starting = False
+        if activation.pending_search is not None:
+            voice, platform_data = activation.pending_search
+            activation.pending_search = None
+            activation.request_search(voice, platform_data)
         if activation.pending_toggle:
             activation.pending_toggle = False
             activation.Toggle()
     QTimer.singleShot(0, started)
     from lumen_crash import attach
-    attach(app, window, 'lumen', offer_recovery=plain_launch and args.restore_state is None)
-    if plain_launch:
-        from setup_dialog import offer_setup
-        QTimer.singleShot(250, lambda: offer_setup(window))
+    def user_session():
+        if args.prepare_search: migrate_user()
+        attach(app, window, 'lumen', offer_recovery=plain_launch and args.restore_state is None)
+        if plain_launch:
+            from setup_dialog import offer_setup
+            QTimer.singleShot(250, lambda: offer_setup(window))
+    if args.prepare_search:
+        window.on_first_use = user_session
+    else:
+        user_session()
     app.aboutToQuit.connect(window.chat.backend.shutdown)
     return app.exec()
 

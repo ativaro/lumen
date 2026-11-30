@@ -2,8 +2,9 @@
 
 from pathlib import Path
 from uuid import uuid4
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QIcon, QDesktopServices
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -13,7 +14,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QTreeWidget,
     QTreeWidgetItem,
-    QFileDialog,
     QMessageBox,
     QInputDialog,
     QMenu,
@@ -231,7 +231,7 @@ class Drive(QDialog):
         if not item or item.data(0, Qt.UserRole)[0] != "file":
             return
         row = self.cache["files"][item.data(0, Qt.UserRole)[1]]
-        folder = QFileDialog.getExistingDirectory(self, tr("Downloadordner"))
+        folder = choose_local_path(self, tr("Downloadordner"), mode='directory')
         if not folder:
             return
         root = self.local_root(folder)
@@ -257,7 +257,7 @@ class Drive(QDialog):
 
     def upload(self):
         if not self.can_write(): return
-        filename, _ = QFileDialog.getOpenFileName(
+        filename = choose_local_path(
             self, tr("Datei in Lumen Drive ablegen")
         )
         if not filename:
@@ -319,8 +319,8 @@ class Drive(QDialog):
             if choice.clickedButton() == default:
                 folder = str(Path.home() / "Lumen Drive")
             elif choice.clickedButton() == other:
-                folder = QFileDialog.getExistingDirectory(
-                    self, tr("Lokalen Drive-Ordner auswählen"), str(Path.home())
+                folder = choose_local_path(
+                    self, tr("Lokalen Drive-Ordner auswählen"), str(Path.home()), mode='directory'
                 )
         if not folder:
             return
@@ -413,7 +413,11 @@ class Drive(QDialog):
     def open_local(self):
         root = self.current_root()
         if root:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(root["path"]))
+            from lumen_detail_routes import open_folder
+            try:
+                open_folder(root["path"])
+            except (ValueError, OSError) as error:
+                self.status.setText(str(error))
 
     def conflicts(self):
         root = self.current_root()

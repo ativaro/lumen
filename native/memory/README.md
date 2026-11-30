@@ -29,7 +29,8 @@ assembly stay with each side.
 - `Ranking<K>`: `new(query)`, `push(key, title, text, updated, correction)` per row, then
   `ordered(semantic, first, browse)`: word scores (rarity, title terms ×3, term counts, share of query
   terms, +4 when the title contains the query), optionally fused by reciprocal rank with meaning
-  scores by `key`; ties go to corrections, then newer rows, then the smaller key. Equal folded texts
+  scores by `key` (a row scored below 0.35 then stays only if it contains the query or at least two
+  thirds of its terms; a row without a score keeps its word rank); ties go to corrections, then newer rows, then the smaller key. Equal folded texts
   appear once. `first` places rows before the ranking (the desktop's reserved preferences);
   `browse` makes an empty query list every row, newest first (the server). `rows[i].literal_body`
   says whether the text contains the query (`mentions`).
@@ -50,6 +51,11 @@ The dependencies (caseless, unicode-normalization with tinyvec, serde, sha2; ser
 tests) are frozen in `../service/vendor`; the build never reaches the network. A test compares word,
 digit, case folding, NFC and NFKC of every Unicode scalar with the digest Python wrote into the data
 file.
+`tests/retrieval.rs` measures the word search over an invented set (`tests/retrieval/`: two halves of
+100 German and English entries with near-duplicates and 170 queries each, exact, paraphrase,
+cross-language, detail and questions no entry answers) against floors measured on it. The ranking is
+tuned only on `tuned.json`; `held-out.json` shows whether a change holds beyond it; the server includes `tests/retrieval/` from its
+pinned copy and measures the same set with the model (`rust/src/worker/encoder.rs`).
 `tests/golden.json` holds outputs recorded from the code the crate replaces, for the same inputs
 (German, English, CJK, Hangul, emoji, combining marks, numbers, separators, empty and long texts,
 ties, duplicates, meaning scores, random rows; valid and invalid entries, replacements): the server's
@@ -59,3 +65,6 @@ gave the same entry checks, eligibility, terms, folding, fingerprints and rankin
 they differ only where the desktop's `search` has options the server lacks (reserved preferences,
 an empty query without `browse`, fusion with an empty score map), which `first`, `browse` and
 `Some`/`None` for `semantic` express.
+Since 25.11.2026 four fused rankings there come from this crate (`recorded.fusion`): a row the
+meaning search scored below 0.35 keeps its word rank only with the whole query or two thirds of
+its terms.

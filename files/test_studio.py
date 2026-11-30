@@ -32,10 +32,10 @@ class StudioTest(unittest.TestCase):
         self.settings = QSettings(self.tmp + '/prefs.ini', QSettings.IniFormat)
         if not self.conversation_focus:
             from studio_preview import StudioSurface
-            self.enterContext(patch.object(self.desktop, 'StudioSurface', side_effect=lambda chat, **_: StudioSurface(chat)))
+            self.enterContext(patch('studio_preview.StudioSurface', side_effect=lambda chat, **_: StudioSurface(chat)))
         with patch.object(self.desktop, 'QSettings', return_value=self.settings):
             self.window = self.desktop.LumenWindow(self.tmp)
-        self.window.chat.backend.refresh_sessions = lambda: None
+        self.window.chat.backend.refresh_sessions = lambda *, overview=False: None
         self.window.resize(1480, 900); self.window.show(); self.app.processEvents()
 
     def tearDown(self):
@@ -425,7 +425,7 @@ class StudioTest(unittest.TestCase):
         self.assertFalse(space.task_buttons['pause'].isVisible())
         self.assertIn('notiz.md', space.task_result.toPlainText())
         result = space.store.task(task)['result']
-        with patch('task_controller.QFileDialog.getSaveFileName', return_value=(self.tmp + '/export.md', '')):
+        with patch('task_controller.choose_local_path', return_value=self.tmp + '/export.md'):
             space.export_task()
         self.assertEqual(Path(self.tmp + '/export.md').read_text(), result)
         space.task_search.setText('Rückfrage'); self.assertEqual(selected(space.tasks), waiting)
@@ -483,7 +483,7 @@ class StudioTest(unittest.TestCase):
         self.assertEqual(chat.answer_task()['id'], first)
         with patch('file_actions.save_action') as save:
             chat.save_as_file_action(); self.assertEqual(save.call_args.args[2]['id'], first)
-        with patch('task_controller.QFileDialog.getSaveFileName', return_value=(self.tmp + '/antwort.md', '')):
+        with patch('task_controller.choose_local_path', return_value=self.tmp + '/antwort.md'):
             surface.export_answer.trigger()
         self.assertEqual(Path(self.tmp + '/antwort.md').read_text(), 'Antwort eins')
         surface.task_link.click(); self.assertEqual(self.launch.call_args.args, ('lumen-system', ['--task',first]))

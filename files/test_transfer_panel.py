@@ -16,6 +16,76 @@ class TransferPanelTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or create_app()
 
+    def test_closing_files_stops_a_pending_device_scan(self):
+        from PySide6.QtCore import QProcess
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LUMEN_DATA": tmp + "/state"}):
+            helper = Path(tmp) / "enumerate-devices"
+            helper.write_text("#!/bin/sh\nexec sleep 10\n")
+            helper.chmod(0o700)
+            with patch("files_devices.executable", return_value=str(helper)):
+                window = Window(tmp, QSettings(tmp + "/settings.ini", QSettings.IniFormat))
+                window.show()
+                try:
+                    devices = window.devices
+                    devices.refresh_timer.stop()
+                    devices.refresh()
+                    scan = devices.scan
+                    self.assertTrue(scan.waitForStarted(2000))
+                    self.assertTrue(window.close())
+                    self.assertTrue(scan.waitForFinished(2000) or scan.state() == QProcess.NotRunning)
+                    devices.schedule()
+                    self.assertIsNone(devices.scan)
+                    self.assertFalse(devices.refresh_timer.isActive())
+                finally:
+                    window.close()
+                    window.deleteLater()
+                    QTest.qWait(20)
+
+    def test_open_target_uses_files_and_selects_only_finished_file_targets(self):
+        from PySide6.QtGui import QDesktopServices
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LUMEN_DATA": tmp + "/state"}):
+            root = Path(tmp)
+            target = root / "Ziel mit Leerzeichen"
+            target.mkdir()
+            document = target / "Prüfung.txt"
+            document.write_text("Transfer fixture")
+            window = Window(tmp, QSettings(tmp + "/settings.ini", QSettings.IniFormat))
+            window.show()
+            panel = window.transfer_panel
+            panel.show()
+            try:
+                with patch.object(QDesktopServices, "openUrl") as external:
+                    for action, status, destination, source in (
+                        ("copy", "completed", target, root / "Quelle"),
+                        ("download", "paused", target / "fehlt.txt", "https://example.test/item"),
+                        ("download", "completed", document, "https://example.test/item"),
+                        ("rename", "failed", target / "fehlt.txt", root / "früher.txt"),
+                        ("rename", "completed", document, root / "früher.txt"),
+                    ):
+                        with self.subTest(action=action, status=status):
+                            window.navigate(tmp)
+                            ticket = transfers.create(panel.store, action, [str(source)], str(destination))
+                            transfers.update(panel.store, ticket["id"], status=status)
+                            panel.refresh(ticket["id"])
+                            QTest.mouseClick(panel.open, Qt.LeftButton)
+                            self.assertEqual(window.current_path, str(target))
+                            if status == "completed" and destination == document:
+                                deadline = time.monotonic() + 2
+                                while str(document) not in window.selected_paths() and time.monotonic() < deadline:
+                                    QTest.qWait(20)
+                                self.assertEqual(window.selected_paths(), [str(document)])
+                    ticket = transfers.create(panel.store, "drive-copy", ["lumen-drive:///folder/source"],
+                                              "lumen-drive:///", drive={"scope": "fixture"})
+                    panel.refresh(ticket["id"])
+                    with patch.object(window, "navigate") as navigate:
+                        QTest.mouseClick(panel.open, Qt.LeftButton)
+                        navigate.assert_called_once_with("lumen-drive:///")
+                    external.assert_not_called()
+            finally:
+                window.close()
+                window.deleteLater()
+                QTest.qWait(20)
+
     def test_many_sources_stay_compact_resizable_and_scrollable(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LUMEN_DATA": tmp + "/state"}):
             window = Window(tmp, QSettings(tmp + "/settings.ini", QSettings.IniFormat))

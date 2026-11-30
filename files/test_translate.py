@@ -139,7 +139,7 @@ class NativeTest(unittest.TestCase):
             w.run_translation()
             self.wait(lambda:bool(w.library.get(w.current).get('pdf_result')) and not w.job and not w.pdf_result.pixmap().isNull())
             target=self.root/'export.pdf'
-            with patch('tools_translate.QFileDialog.getSaveFileName',return_value=(str(target),'PDF')):
+            with patch('tools_translate.choose_local_path',return_value=str(target)):
                 w.export_pdf();self.wait(lambda:not w.job)
             self.assertEqual(source.read_bytes(),before)
             self.assertIn('Hello world',text(target))

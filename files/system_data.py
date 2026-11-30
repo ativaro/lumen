@@ -62,7 +62,7 @@ class Sampler:
             except (OSError, ValueError): continue
         return dict(cpu=cpu, memory=memory, network=network, processes=processes, clock=time.monotonic())
 
-    def sample(self):
+    def sample(self, *, activity=False):
         raw = self.counters(); old = self.previous; self.previous = raw
         elapsed = raw['clock'] - old['clock'] if old else 0
         cpu = cpu_usage(old['cpu'], raw['cpu']) if old else None
@@ -73,7 +73,9 @@ class Sampler:
             prior = old['processes'].get(key) if old else None
             ticks = item['ticks'] - prior['ticks'] if prior else -1
             percent = round(100 * ticks / self.hz / elapsed, 1) if elapsed > 0 and ticks >= 0 else None
-            processes.append(dict(pid=item['pid'], name=item['name'], cpu=percent, memory=item['rss']))
+            row = dict(pid=item['pid'], name=item['name'], cpu=percent, memory=item['rss'])
+            if activity: row['start'] = str(item['start'])
+            processes.append(row)
         processes.sort(key=lambda p: (p['cpu'] or 0, p['memory']), reverse=True)
         rates = []
         if old and elapsed > 0:
@@ -99,7 +101,7 @@ class Sampler:
         return dict(measured=time.time(), cpu=cpu, cpuName=self.cpu_name,
                     cores=os.cpu_count() or 1, memory=dict(total=total, used=used,
                     percent=round(100 * used / total, 1) if used is not None else None),
-                    disk=disk, network=network, processes=list({p['pid']: p for p in processes[:80] + sorted(processes, key=lambda p: p['memory'], reverse=True)[:80]}.values()), gpus=gpus)
+                    disk=disk, network=network, processes=processes if activity else list({p['pid']: p for p in processes[:80] + sorted(processes, key=lambda p: p['memory'], reverse=True)[:80]}.values()), gpus=gpus)
 
 
 class History:
@@ -162,7 +164,7 @@ def worker():
             pending = None
         if pending is None and start >= next_sensor:
             pending = executor.submit(snapshot, include_activity=False); next_sensor = start + 10
-        sample = sampler.sample(); sample['hardware'] = sensors
+        sample = sampler.sample(activity=True); sample['hardware'] = sensors
         add_gpu_sensors(sample)
         print(json.dumps(sample, allow_nan=False), flush=True)
         time.sleep(max(.1, 2 - (time.monotonic() - start)))

@@ -8,6 +8,158 @@ import unittest
 
 
 class Qt6SearchTest(unittest.TestCase):
+    def test_persona_menu_returns_keyboard_to_the_conversation(self):
+        self.run_qt6('''
+import tempfile
+from PySide6.QtCore import QObject, QPointF, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem, QQuickWindow
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import Activation, create_window
+
+app = QGuiApplication([])
+app.setQuitOnLastWindowClosed(False)
+QQuickStyle.setStyle('Basic')
+with tempfile.TemporaryDirectory() as root:
+    c = SearchController(root, applications=[])
+    engine, w = create_window(app, c)
+    composer = w.findChild(QQuickItem, 'composer')
+    button = w.findChild(QQuickItem, 'conversationOptionsButton')
+    options = w.findChild(QObject, 'conversationOptions')
+    persona = w.findChild(QQuickItem, 'personaChoice')
+    other = QQuickWindow()
+    other.setTitle('Settings')
+    def click(item):
+        center = item.mapToScene(QPointF(item.width()/2, item.height()/2)).toPoint()
+        QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, center)
+        QTest.qWait(30)
+    try:
+        c.show_conversation()
+        Activation(w, c).Activate()
+        QTest.qWait(40)
+        assert composer.hasActiveFocus()
+        click(button)
+        click(persona)
+        assert options.property('opened') and persona.property('down')
+        QTest.keyClick(w, Qt.Key_Escape)
+        assert options.property('opened') and not persona.property('down')
+        click(persona)
+        QTest.keyClick(w, Qt.Key_Down)
+        QTest.keyClick(w, Qt.Key_Return)
+        assert options.property('opened') and c.persona and persona.property('currentIndex') > 0
+        QTest.keyClick(w, Qt.Key_Escape)
+        QTest.keyClick(w, Qt.Key_X)
+        assert c.query == 'x' and composer.hasActiveFocus()
+        click(button)
+        other.show()
+        other.requestActivate()
+        QTest.qWait(40)
+        assert other.isActive() and not w.isVisible() and not composer.hasActiveFocus()
+    finally:
+        other.close()
+        w.hide()
+        c.shutdown()
+''')
+
+    def test_changed_server_accounts_require_a_stable_target_or_a_new_selection(self):
+        self.run_qt6('''
+import tempfile,time
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtCore import Qt,QSettings,QPointF
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import create_window
+app=QGuiApplication([]);app.setQuitOnLastWindowClosed(False)
+cfg=QSettings('Lumen','Files')
+def servers(*urls):
+    cfg.setValue('network_servers',list(urls));cfg.sync()
+def wait_for(check):
+    deadline=time.monotonic()+3
+    while not check() and time.monotonic()<deadline:QTest.qWait(20)
+    assert check(), (c.selectedIndex,c.results)
+def walk(item):
+    yield item
+    for child in item.childItems():yield from walk(child)
+def click_current_place():
+    row=next(item for item in walk(w.contentItem()) if item.property('index')==0 and
+             item.metaObject().indexOfProperty('modelData')>=0 and item.isVisible() and item.width()>100)
+    point=row.mapToScene(QPointF(row.width()/2,row.height()/2)).toPoint()
+    QTest.mouseClick(w,Qt.LeftButton,Qt.NoModifier,point)
+one='sftp://beta@archive.invalid/reports'
+two='sftp://alpha@archive.invalid/reports'
+default='sftp://archive.invalid/reports'
+servers(one)
+with tempfile.TemporaryDirectory() as tmp:
+    c=SearchController(Path(tmp),applications=[]);engine,w=create_window(app,c)
+    try:
+        w.show();w.requestActivate();QTest.qWait(80);c.set_query('reports')
+        identity=c.results[0]['value']
+        with patch('search_saved_places.open_folder') as opened, patch.object(c.backend,'send') as send:
+            servers(one,two)
+            wait_for(lambda: c.selectedIndex==1 and c.results[1]['value']==identity)
+            assert 'beta' in c.results[1]['title'] and 'alpha' in c.results[0]['title']
+            servers(two)
+            wait_for(lambda: c.selectedIndex<0)
+            assert 'Select a result' in w.property('resultHint')
+            QTest.keyClick(w,Qt.Key_Return);opened.assert_not_called();send.assert_not_called()
+            c.settings.setValue('search/files',False);c.reload_settings()
+            assert c.selectedIndex<0
+            c.activate_result(0,'place',identity)
+            QTest.keyClick(w,Qt.Key_Return);opened.assert_not_called()
+            click_current_place();opened.assert_called_once_with(two)
+            opened.reset_mock()
+            c.activate_search();w.show();w.requestActivate();c.focusRequested.emit();QTest.qWait(40)
+            servers(default)
+            wait_for(lambda: c.selectedIndex<0 and c.results[0]['kind']=='place')
+            QTest.keyClick(w,Qt.Key_Return);opened.assert_not_called()
+            QTest.keyClick(w,Qt.Key_Down);QTest.keyClick(w,Qt.Key_Return)
+            opened.assert_called_once_with(default);send.assert_not_called()
+    finally:
+        c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
+''')
+
+    def test_saved_places_open_from_keyboard_and_do_not_repeat_a_folder(self):
+        self.run_qt6('''
+import tempfile,time
+from pathlib import Path
+from unittest.mock import patch
+from PySide6.QtCore import Qt,QSettings
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import create_window
+a=QGuiApplication([])
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp); folder=root/'Travel Archive'; folder.mkdir()
+    cfg=QSettings('Lumen','Files')
+    cfg.setValue('favorites',[str(folder)])
+    cfg.setValue('network_servers',['smb://archive.invalid/Archive'])
+    cfg.sync()
+    c=SearchController(root,applications=[])
+    engine,w=create_window(a,c)
+    try:
+        w.resize(800,600); w.show(); w.requestActivate(); c.focusRequested.emit(); QTest.qWait(60)
+        with patch('search_saved_places.open_folder') as opened:
+            for ch in 'archive':
+                QTest.keyClick(w,ord(ch.upper()))
+            assert c.query.casefold()=='archive', (c.query,w.activeFocusItem())
+            QTest.keyClick(w,Qt.Key_Down)
+            deadline=time.monotonic()+4
+            while (c.debounce.isActive() or c.scan_jobs) and time.monotonic()<deadline:
+                QTest.qWait(20)
+            assert [r['kind'] for r in c.results]==['place','place','question']
+            assert c.results[c.selectedIndex]['title']==folder.name
+            opened.assert_not_called()
+            QTest.keyClick(w,Qt.Key_Return)
+            opened.assert_called_once_with(str(folder))
+    finally:
+        c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
+''')
+
     def test_fine_window_controls_keep_native_actions_and_accessible_names(self):
         self.run_qt6('''
 from PySide6.QtCore import Qt,QPointF,QEvent,QCoreApplication
@@ -290,13 +442,18 @@ warnings=[]
 qInstallMessageHandler(lambda kind, context, message: warnings.append(message) if 'file:' in message or 'Binding loop' in message or 'TypeError' in message else None)
 with tempfile.TemporaryDirectory() as tmp:
  c=SearchController(tmp,applications=[('Calculator','calculator.desktop')])
- engine,w=create_window(app,c);w.show();w.requestActivate();QTest.qWait(50)
+ with patch.object(c,'persona_options',wraps=c.persona_options) as catalogue:
+  engine,w=create_window(app,c);w.show();w.requestActivate();QTest.qWait(50)
+  catalogue.assert_not_called()
  try:
   composer=w.findChild(QObject,'composer')
   assert composer is not None
   persona=w.findChild(QObject,'personaChoice'); assert persona is not None
+  options=w.findChild(QObject,'conversationOptions')
+  QMetaObject.invokeMethod(options,'open');QTest.qWait(10)
   c.set_persona('challenger');QTest.qWait(10)
   assert persona.property('currentIndex')==4
+  QMetaObject.invokeMethod(options,'close');QTest.qWait(50)
   saved=c.recovery_state();c.reset();assert c.persona==''
   c.restore_recovery(saved);assert c.persona=='challenger'
   c.reset()

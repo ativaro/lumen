@@ -7,30 +7,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QLineEdit, QPushButton, QFrame, QScrollArea, QMessageBox)
 from lumen_i18n import tr
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
-
-
-def catalogue(*, include_utilities=False):
-    apps = [
-        ('lumen', 'Lumen', tr('Suchen, sprechen und in der Detailansicht weiterarbeiten'), 'lumen'),
-        ('files', 'Lumen Files', tr('Dateien, Netzwerkorte und Vorschauen'), 'system-file-manager'),
-        ('search', tr('Lumen Suche'), tr('Apps und Dateien finden, mit Lumen sprechen'), 'system-search'),
-        ('companion', 'Lumen Companion', tr('Hilfe im gewählten Fenster · Schritt für Schritt'), 'video-display'),
-        ('translate', 'Lumen Compose', tr('Übersetzen, umformulieren und korrigieren'), 'preferences-desktop-locale'),
-        ('wissen', tr('Lumen Notes'), tr('Deine Notizen, Sammlungen und Quellen'), 'accessories-text-editor'),
-        ('photos', 'Lumen Photos', tr('Deine Fotos, Sammlungen und Entdecken'), 'lumen-photos'),
-        ('inbox', 'Lumen Inbox', tr('Nachrichten und Kalender an einem Ort'), 'mail-unread'),
-        ('notification', 'Lumen Notification', tr('Meldungen, Ergebnisse und Erinnerungen'), 'notifications'),
-        ('vault', 'Lumen Vault', tr('Passwörter und geschützte Einträge'), 'document-encrypt'),
-        ('reader', 'Lumen Reader', tr('Lesen, markieren und vorlesen lassen'), 'application-pdf'),
-        ('updater', 'Lumen Updater', tr('Lumen, Apps und Erweiterungen aktualisieren'), 'system-software-update'),
-        ('system', 'Lumen System', tr('Geräte, Sound, Updates und Diagnose'), 'utilities-system-monitor'),
-        ('meetings', tr('Lumen Audio Studio'), tr('Aufnahmen, Transkripte und dein persönliches Hörprogramm'), 'audio-input-microphone'),
-        ('household', tr('Lumen Digitaler Haushalt'), tr('Dokumente und Fristen im Blick behalten'), 'view-calendar'),
-        ('workbench', tr('Lumen Projekte'), tr('Projekte und ihre nächsten Schritte organisieren'), 'folder-development'),
-        ('code', tr('Lumen Code & Automation'), tr('Werkzeuge, Automationen, Zeitpläne und Code-Projekte'), 'code-context'),
-    ]
-
-    return apps if include_utilities else [row for row in apps if row[0] not in ('search', 'updater', 'notification', 'companion', 'household', 'reader', 'translate')]
+from lumen_app_catalogue import catalogue
 
 
 COMPANIONS = ('translate', 'wissen', 'inbox', 'photos', 'vault', 'reader', 'meetings', 'household', 'workbench', 'radio', 'code')
@@ -51,7 +28,7 @@ def launch(app, *, area=None, page=None):
         raise ValueError(tr('Unbekannter Bereich.'))
     if app == 'sound': app, page = 'system', 'sound'
     if app == 'updater': app, page = 'system', 'updates'
-    if page is not None and (app != 'system' or page not in ('system', 'sound', 'server', 'updates', 'diagnostics')):
+    if page is not None and (app != 'system' or page not in ('system', 'activity', 'devices', 'sound', 'server', 'updates', 'diagnostics')):
         raise ValueError(tr('Unbekannter Systembereich.'))
     folder = Path(__file__).resolve().parent
     if app == 'notification':

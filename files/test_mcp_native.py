@@ -32,6 +32,24 @@ class NativeMCPTest(unittest.TestCase):
         self.store = Store()
         cwd=patch('lumen_mcp_tools.os.getcwd',return_value=str(self.root));cwd.start();self.addCleanup(cwd.stop)
 
+    def test_desktop_information_reads_launcher_and_respects_grants(self):
+        from lumen_apps import catalogue
+        with patch('server_availability.capabilities', return_value={'projects'}):
+            facts = invoke('lumen_desktop_info', {'topic':'apps'})
+        apps = {r['id']:r for r in facts['apps']}
+        self.assertEqual(set(apps), {r[0] for r in catalogue(include_utilities=True)})
+        self.assertEqual(apps['reader']['access'], 'native')
+        self.assertEqual(apps['inbox']['access'], 'server_grant_unverified')
+        self.assertEqual(apps['workbench']['access'], 'granted')
+        self.assertEqual(facts['areas']['conversations'], 'lumen')
+        paths = invoke('lumen_desktop_info', {'topic':'settings'})['paths']
+        self.assertTrue({'persona','local_memory','devices_and_pairing','file_accounts','routines'} <= paths.keys())
+        with patch.dict(os.environ, LUMEN_MCP_ACTIONS='0'):
+            caps = invoke('lumen_desktop_info', {'topic':'capabilities'})
+        self.assertIn('lumen_task_get', caps['read_tools'])
+        self.assertEqual(caps['available_write_tools'], [])
+        self.assertFalse(DEFINITIONS['lumen_provider_limits']['action'])
+
     def test_notification_options_share_ui_settings_and_validate_before_changes(self):
         settings = QSettings('Lumen', 'Assistant')
         settings.setValue('untouched', 'keep'); settings.sync()
@@ -154,6 +172,19 @@ class NativeMCPTest(unittest.TestCase):
         result = invoke('lumen_task_get',dict(id=ids[1]))
         self.assertFalse(result['approved']);self.assertEqual(result['status'],'draft')
         self.assertEqual(result['events']['items'][0]['detail'],'Visible draft')
+
+    def test_task_diagnosis_reads_the_failed_ticket_and_recorded_reason(self):
+        a, b = [self.store.create_task('Copy',directory=str(self.root),roots=[str(self.root)],
+                    steps=[dict(action='diagnose')]) for _ in range(2)]
+        self.store.update_task(a,status='failed',error='Target disconnected')
+        self.store.event(a, 'failed', 'Target disconnected')
+        self.store.update_task(b,status='failed',error='Not enough space')
+        rows = invoke('lumen_tasks_list',{'status':'failed'})['items']
+        self.assertEqual({r['id'] for r in rows}, {a,b})
+        failure = invoke('lumen_task_get', {'id':a})
+        self.assertEqual(failure['error'],'Target disconnected')
+        self.assertEqual(failure['events']['items'][0]['detail'],failure['error'])
+        self.assertFalse(failure['approved'])
 
     def test_projects_retirement_never_reads_or_mutates_the_local_library(self):
         from tools_data import Library

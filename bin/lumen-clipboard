@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+owner=$(busctl --user --timeout=2s call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.lumen.Topbar)
+if [[ $owner != 'b true' ]]; then
+    systemctl --user start lumen-topbar.service
+fi
+exec busctl --user --auto-start=no --timeout=2s call org.lumen.Topbar /Topbar org.lumen.Topbar ShowClipboard

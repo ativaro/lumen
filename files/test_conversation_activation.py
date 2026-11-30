@@ -20,11 +20,15 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtQuickControls2 import QQuickStyle
 spec=importlib.util.spec_from_file_location('desktop',sys.argv[1]);d=importlib.util.module_from_spec(spec);spec.loader.exec_module(d)
 QQuickStyle.setStyle('Basic')
-from app import create_app
-app=create_app();app.setQuitOnLastWindowClosed(False)
+app=d.create_app('graphite');app.setQuitOnLastWindowClosed(False)
 from PySide6.QtDBus import QDBusConnection
 with patch('desktop_backend.DesktopBackend.refresh_sessions'):
- w=d.LumenWindow(sys.argv[2]);activation=d.DesktopActivation();activation.window=w
+ unused=d.LumenWindow(sys.argv[2],defer_studio=True)
+ assert unused.recovery_state()['page']==0 and unused.close()
+ assert unused._task_controller is None and unused.studio is None
+ w=d.LumenWindow(sys.argv[2],defer_studio=True);activation=d.DesktopActivation();activation.window=w
+ assert w.studio is None and w._task_controller is None
+ assert w.centralWidget() is None and 'app' not in sys.modules
  bus=QDBusConnection.sessionBus();assert bus.registerService('org.lumen.Desktop');assert bus.registerObject('/Lumen',activation,QDBusConnection.ExportAllSlots)
  w.chat.composer.setPlainText('Persistent draft');w.chat.backend.session='single';w.chat.backend.busy=True
  with patch('lumen_detail_routes.launch') as launch:
@@ -40,9 +44,27 @@ with patch('desktop_backend.DesktopBackend.refresh_sessions'):
   assert launch.call_args.args==('lumen-workbench',['--section','household','--ref',ref])
   assert not activation.ActivateHousehold('{"path":"invalid"}')
  assert w.chat.backend.busy and w.chat.composer.toPlainText()=='Persistent draft'
- w.show_page(0)
  w.open_search();assert w.search_controller.backend is w.chat.backend
+ engine=w.chat.backend;voice=w.search_controller.voice
+ assert voice is w.chat.context_tools.conversation
+ assert w.search_controller.tracker is w.chat.tracker and w.search_controller.rich is w.chat.rich
+ assert w.recovery_state()['chat']['draft']=='Persistent draft'
+ assert w.studio is None and w._task_controller is None
+ assert w.centralWidget() is None and 'studio_preview' not in sys.modules
+ engine.sessionsChanged.emit([dict(id='single',title='An existing conversation',time=dict(updated=7))])
+ engine.permissions=[dict(id='pending',permission='read',patterns=['report.txt'])]
+ with patch.object(engine,'permission_reply') as respond:
+  engine.requestsChanged.emit(engine.permissions,[])
+  assert [item['id'] for item in w.search_controller.permissions]==['pending']
+  assert w.chat.request_ids==('pending',)
+  respond.assert_not_called()
+ with patch.object(voice,'toggle') as toggle:
+  activation.ActivateSearch(True);toggle.assert_called_once()
  w.search_controller.expand();assert w.isVisible() and not w.search_window.isVisible()
+ assert w.studio is not None and w._task_controller is not None and w.chat.backend is engine
+ assert w.navigation.recent.item(0).text()=='An existing conversation'
+ assert w.chat.composer.toPlainText()=='Persistent draft' and w.search_controller.voice is voice
+ assert w.chat.requests.isVisible() and w.chat.request_ids==('pending',)
  child=QProcess();failures=[]
  def done(code,*args):
   try:

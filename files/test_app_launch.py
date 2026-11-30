@@ -40,6 +40,31 @@ QApplication.exec = observed_exec
 
 
 class AppLaunchTest(unittest.TestCase):
+    def test_clipboard_starts_topbar_only_when_needed_and_sends_once(self):
+        launcher = Path(__file__).resolve().parents[1]/'bin/lumen-clipboard'
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            bus = fixture/'busctl'
+            bus.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOG"\n'
+                           'case "$*" in *NameHasOwner*) echo "b $OWNER";; *) exit "$RESULT";; esac\n')
+            service = fixture/'systemctl'
+            service.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOG"\nexit "$START"\n')
+            for script in (bus, service):
+                script.chmod(0o755)
+            for owner, start, reply in [('true', 0, 0), ('false', 0, 0), ('false', 1, 0), ('true', 0, 1)]:
+                with self.subTest(owner=owner, start=start, reply=reply):
+                    log = fixture/'calls'
+                    log.write_text('')
+                    result = subprocess.run([launcher], env=dict(os.environ, PATH=f'{fixture}:/usr/bin',
+                        LOG=str(log), OWNER=owner, START=str(start), RESULT=str(reply)), timeout=3)
+                    calls = log.read_text().splitlines()
+                    self.assertIn('NameHasOwner s org.lumen.Topbar', calls.pop(0))
+                    if owner == 'false':
+                        self.assertEqual(calls.pop(0), '--user start lumen-topbar.service')
+                    self.assertEqual(calls, [] if start else [
+                        '--user --auto-start=no --timeout=2s call org.lumen.Topbar /Topbar org.lumen.Topbar ShowClipboard'])
+                    self.assertEqual(result.returncode, start or reply)
+
     def launch(self, name, kind):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix='lumen-app-start-') as tmp:

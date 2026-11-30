@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from appearance import COLORS, DESIGNS
+from lumen_launch import executable
 
 ARTWORK = Path(__file__).resolve().parent.parent / 'desktop'
 DECORATION_GROUP = ['--file', 'kwinrc', '--group', 'org.kde.kdecoration2']
@@ -95,7 +96,7 @@ def prepare(name, destination=None, source=None):
                 'BackgroundNormal': background, 'BackgroundAlternate': alternate,
                 'ForegroundNormal': foreground, 'ForegroundInactive': muted,
                 'ForegroundActive': accent, 'ForegroundLink': accent, 'ForegroundVisited': accent,
-                'ForegroundNegative': '#ab3539' if name == 'atelier' else '#ffb9b4',
+                'ForegroundNegative': '#ab3539' if name in ('atelier', 'frosted') else '#ffb9b4',
                 'ForegroundNeutral': accent, 'ForegroundPositive': accent,
                 'DecorationFocus': accent, 'DecorationHover': accent}.items()}
         config['Colors:Header][Inactive'] = dict(config['Colors:Header'])
@@ -110,11 +111,32 @@ def prepare(name, destination=None, source=None):
                              '#61c8c1': accent, '#60d4cb': accent}.items():
                 data = data.replace(old, new)
             if path.name == 'panel-background.svgz' or path.name == 'background.svgz' and path.parent.name == 'dialogs':
-                opacity = '0.91' if name == 'glass' and 'solid' not in path.parts else '1'
+                opacity = '1' if 'solid' in path.parts else {'glass': '0.91', 'frosted': '0.88', 'frosted-dark': '0.88'}.get(name, '1')
                 data = data.replace('opacity="0.94"', 'opacity="' + opacity + '"').replace('opacity:0.94;', 'opacity:' + opacity + ';')
             path.write_bytes(gzip.compress(data.encode()) if path.suffix == '.svgz' else data.encode())
         stage.rename(target)
     return target
+
+
+def enable_desktop_blur():
+    """Enable the shared KWin effect only after the desktop user opts in."""
+    from desktop_settings import run
+    effects = ['qdbus6', 'org.kde.KWin', '/Effects']
+    loaded = effects + ['org.kde.kwin.Effects.isEffectLoaded', 'blur']
+    was_loaded = run(loaded) == 'true'
+    if not was_loaded:
+        run(effects + ['org.kde.kwin.Effects.loadEffect', 'blur'])
+        if run(loaded) != 'true':
+            raise ValueError(tr('Die Hintergrundunschärfe ist auf diesem Desktop nicht verfügbar.'))
+    setting = ['--file', 'kwinrc', '--group', 'Plugins', '--key', 'blurEnabled']
+    try:
+        run(['kwriteconfig6', *setting, '--type', 'bool', 'true'])
+        if run(['kreadconfig6', *setting]) != 'true':
+            raise ValueError(tr('Die Einstellung für Hintergrundunschärfe konnte nicht gespeichert werden.'))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        if not was_loaded:
+            run(effects + ['org.kde.kwin.Effects.unloadEffect', 'blur'])
+        raise
 
 
 def apply(data):
@@ -137,11 +159,19 @@ def apply(data):
         backup('appearance', {'before': previous, 'after': target.name,
                               'decoration_before': previous_decoration, 'decoration_after': selected_decoration})
     if previous != target.name:
-        subprocess.run(['plasma-apply-desktoptheme', target.name], check=True, capture_output=True, text=True, timeout=15)
-        current = run(['kreadconfig6', '--file', 'plasmarc', '--group', 'Theme', '--key', 'name'])
-        if current != target.name: raise ValueError(tr('Plasma hat das Theme nicht übernommen.'))
+        result = subprocess.run([executable('lumen-plasma-style'), '--apply-generated'],
+                                input=json.dumps({'theme': target.name, 'previous': previous}),
+                                capture_output=True, text=True, check=True, timeout=15)
+        reply = json.loads(result.stdout)
+        if reply.get('state', {}).get('theme') != target.name:
+            reasons = {'locked': 'Diese Einstellung wird zentral verwaltet.',
+                       'changed': 'Die Auswahl hat sich geändert. Wähle das Design erneut aus.',
+                       'busy': 'Ein anderes Fenster speichert gerade. Versuche es gleich erneut.'}
+            raise ValueError(tr(reasons.get(reply.get('error'), 'Plasma hat das Theme nicht übernommen.')))
     if previous_decoration != selected_decoration:
         set_decoration(selected_decoration, previous_decoration)
+    if name in ('frosted', 'frosted-dark') and data.get('enableBlur') is True:
+        enable_desktop_blur()
     return {'desktop': True, 'theme': target.name, 'decoration': decoration.name}
 
 
@@ -185,7 +215,7 @@ def prepare_decoration(name, destination=None, source=None):
         for button in ('minimize', 'maximize', 'restore', 'close'):
             path = stage / (button + '.svg')
             artwork = path.read_text().replace('#72c9b1', text).replace('#aebcb8', muted).replace('#9be5d8', accent)
-            if name == 'atelier': artwork = artwork.replace('#ffb9b4', '#ab3539')
+            if name in ('atelier', 'frosted'): artwork = artwork.replace('#ffb9b4', '#ab3539')
             path.write_text(artwork)
         config = configparser.ConfigParser(); config.optionxform = str
         original_rc = stage / (source.name + 'rc'); config.read(original_rc)

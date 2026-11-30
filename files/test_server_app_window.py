@@ -444,7 +444,7 @@ class WindowTest(PrivateHostFixture):
         self.theme_property('glass');window=self.window();window.timer.stop()
         self.js(window,"window.themeEvents=0;addEventListener('lumen-desktop-theme',()=>window.themeEvents++)")
         before=len(self.calls)
-        for value,expected in [('atelier','atelier'),('clear',None),('midnight','midnight'),
+        for value,expected in [('atelier','atelier'),('clear',None),('frosted','atelier'),('frosted-dark','graphite'),('midnight','midnight'),
                                ('system',None),('graphite','graphite'),(['glass'],None),('<style>',None)]:
             with self.subTest(value=value):
                 events=self.js(window,'window.themeEvents')
@@ -885,12 +885,12 @@ class WindowTest(PrivateHostFixture):
         with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):permission(window,value)
         self.assertEqual((value.granted,value.denied),(1,0))
         path=self.import_root/'explicit.wav';path.write_bytes(b'RIFFown-fixture')
-        with patch.object(QFileDialog,'getOpenFileName',return_value=(str(path),'')):
+        with patch('server_audio_permissions.choose_local_path',return_value=str(path)):
             self.assertEqual(choose(window,QWebEnginePage.FileSelectionMode.FileSelectOpen),[str(path)])
-        def changed(*args):window._generation+=1;return str(path),''
-        with patch.object(QFileDialog,'getOpenFileName',side_effect=changed):
+        def changed(*args):window._generation+=1;return str(path)
+        with patch('server_audio_permissions.choose_local_path',side_effect=changed):
             self.assertEqual(choose(window,QWebEnginePage.FileSelectionMode.FileSelectOpen),[])
-        with patch.object(QFileDialog,'getOpenFileName',side_effect=AssertionError('No directory or multiple file chooser')):
+        with patch('server_audio_permissions.choose_local_path',side_effect=AssertionError('No directory or multiple file chooser')):
             self.assertEqual(choose(window,QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple),[])
 
     def test_profile_is_offrecord_with_memory_only_storage_policies(self):

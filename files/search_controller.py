@@ -14,6 +14,10 @@ from lumen_tracking import TaskTracker
 from lumen_jobs import Job
 from voice_session import VoiceSession
 from search_document import message_rows
+from search_paths import PathSearch, local_path
+from search_calculator import SearchCalculator, calculation
+from search_saved_places import SavedPlaces
+from search_applications import ApplicationCatalogue
 
 
 class SearchController(QObject):
@@ -31,7 +35,7 @@ class SearchController(QObject):
     focusRequested = Signal()
     expandRequested = Signal()
 
-    def __init__(self, directory=None, backend=None, applications=None, parent=None, panel=None):
+    def __init__(self, directory=None, backend=None, applications=None, parent=None, panel=None, *, prepared=False):
         super().__init__(parent)
         self.panel = panel
         self.directory = str(directory or Path.home())
@@ -50,6 +54,8 @@ class SearchController(QObject):
         self._attachments = list(panel.paths) if panel else []
         self._query = ''; self._results = []; self._selection = 0
         self._answer_checks = {}
+        self._history_error = ''
+        self._error_source = ''
         self._conversation = False; self._messages = []; self._permissions = []; self._questions = []
         self._sessions = [dict(id='', title=tr('Neues Gespräch'))]; self._theme = {}; self._hint = ''; self._error = ''; self._status = tr('Bereit')
         self._mode = self.settings.value('defaultMode', 'build')
@@ -58,8 +64,17 @@ class SearchController(QObject):
         self.process = None; self.scan_jobs = []; self.generation = 0; self.last_query = ''
         self.navigated = False; self.memory_job = None; self._voice_level = 0.
         self._voice_setup_required = False
-        self.debounce = QTimer(self); self.debounce.setSingleShot(True); self.debounce.setInterval(220)
-        self.debounce.timeout.connect(self.search)
+        self.debounce = QTimer(self); self.debounce.setSingleShot(True); self.debounce.setInterval(100)
+        self.pending_file_search = None
+        self.paths = PathSearch(self)
+        self.places = SavedPlaces()
+        self.places_dirty = True
+        self.place_query = None
+        self.place_rows = []
+        self.place_paths = {}
+        self.file_results = []
+        self.calculator = SearchCalculator(self)
+        self.debounce.timeout.connect(self.start_file_search)
         self.voice = panel.context_tools.conversation if panel else VoiceSession(self.backend, self.settings, self)
         self.voice.started.connect(self.start_voice)
         if not panel: self.voice.transcribedText.connect(self.voice_submit)
@@ -70,6 +85,7 @@ class SearchController(QObject):
         self.backend.messagesChanged.connect(self.update_messages)
         self.backend.requestsChanged.connect(self.update_requests)
         self.backend.sessionsChanged.connect(self.update_sessions)
+        self.backend.overviewHistoryFailed.connect(self.history_failed)
         self._server_models=[dict(id="",name=tr("Serverstandard"))]
         self.backend.serverModelsChanged.connect(self.update_server_models)
         self.backend.sessionChanged.connect(lambda _: self.sessionsChanged.emit())
@@ -83,11 +99,15 @@ class SearchController(QObject):
         self.theme_timer.timeout.connect(self.reload_settings)
         self.watcher.fileChanged.connect(lambda _: self.theme_timer.start(60))
         self.watcher.directoryChanged.connect(lambda _: self.theme_timer.start(60))
-        self.reload_settings()
-        if applications is None:
-            from gi.repository import Gio
-            applications = [(a.get_display_name(), a.get_id()) for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()]
-        self.applications = sorted(applications, key=lambda item: item[0].casefold())
+        self.applications = ApplicationCatalogue(applications, self, lambda: self._search_apps and
+                                                 not self._hidden and not self._conversation)
+        self.applications.changed.connect(self.applications_changed)
+        self.pending_app_submit = None
+        self.waiting_for_apps = False
+        self._search_apps = self._search_files = self._search_settings = self._search_math = True
+        self._search_places = True
+        self._hidden = prepared
+        self.reload_settings(refresh_search=False)
         self.search()
         if panel:
             panel.composer.textChanged.connect(lambda: self.set_query(panel.composer.toPlainText()))
@@ -136,6 +156,7 @@ class SearchController(QObject):
         if not self.backend.busy:self.backend.server_model=model
 
     sessions = Property('QVariantList', lambda self: self._sessions, notify=sessionsChanged)
+    historyError = Property(str, lambda self: self._history_error, notify=sessionsChanged)
     persona = Property(str, lambda self: self.backend.persona_choice(), notify=sessionsChanged)
     personaOptions = Property('QVariantList', lambda self: self.persona_options(), constant=True)
     session = Property(str, lambda self: self.backend.session, notify=sessionsChanged)
@@ -188,8 +209,31 @@ class SearchController(QObject):
         self.backend.set_persona(choice)
 
     @Slot()
-    def reload_settings(self):
+    def reload_settings(self, *, refresh_search=True):
         self.settings.sync()
+        search_apps = self.settings.value('search/apps', True, type=bool)
+        search_files = self.settings.value('search/files', True, type=bool)
+        search_settings = self.settings.value('search/settings', True, type=bool)
+        search_math = self.settings.value('search/calculator', True, type=bool)
+        sources = (search_apps, search_files, search_settings, search_math)
+        sources_changed = sources != (self._search_apps, self._search_files, self._search_settings, self._search_math)
+        self._search_apps, self._search_files, self._search_settings, self._search_math = sources
+        if not search_apps:
+            self.pending_app_submit = None
+        self.applications.start()
+        places_enabled = self.settings.value('search/places', True, type=bool)
+        places_changed = places_enabled != self._search_places
+        self._search_places = places_enabled
+        self.places_dirty = True
+        if refresh_search and self.place_query and places_enabled and not self._hidden and not self._conversation:
+            places_changed = self.places.refresh() or places_changed
+            self.places_dirty = False
+        self.home.set_recent_enabled(self.settings.value('search/recent', True, type=bool))
+        if sources_changed and refresh_search and not self._hidden and not self._conversation:
+            self.debounce.stop()
+            self.search()
+        elif places_changed and refresh_search and not self._hidden and not self._conversation and self.place_query:
+            self.merge_locations()
         name = normalize_design(self.settings.value('appearance', DEFAULT_DESIGN))
         values = COLORS.get(name)
         if values is None:
@@ -206,14 +250,17 @@ class SearchController(QObject):
         self._auto_approve = self.settings.value('autoApproveTools', False, type=bool)
         self.backend.set_auto_approve(self._auto_approve); self.stateChanged.emit()
         file = Path(self.settings.fileName()); file.parent.mkdir(parents=True, exist_ok=True)
-        for path in (file, file.parent):
+        for path in (file, file.parent, *self.places.watch_paths()):
             if path.exists() and str(path) not in self.watcher.files()+self.watcher.directories(): self.watcher.addPath(str(path))
 
     @Slot(str)
     def set_query(self, text):
         if text == self._query: return
+        self.pending_app_submit = None
+        self.clear_place_error()
         self._query = text[:100000]; self.queryChanged.emit()
-        if not self._conversation: self.debounce.start()
+        if not self._conversation and not self._hidden:
+            self.search(delay_files=True)
 
     def set_hint(self, text):
         self._hint = text; self.stateChanged.emit()
@@ -221,14 +268,23 @@ class SearchController(QObject):
     def set_status(self, text):
         self._status = text; self.stateChanged.emit()
 
-    def show_error(self, text):
+    def show_error(self, text, *, source=''):
+        self._error_source = source
         self._error = text; self.stateChanged.emit()
+
+    def clear_place_error(self):
+        if self._error_source == 'places':
+            self.show_error('')
 
     def failed(self, text):
         if not self._query: self.set_query(self.last_prompt)
         self.show_error(text)
 
     def cancel_scan(self):
+        self.paths.cancel()
+        self.calculator.cancel()
+        self.debounce.stop()
+        self.pending_file_search = None
         self.generation += 1
         if self.process: self.process.kill(); self.process = None
 
@@ -237,34 +293,166 @@ class SearchController(QObject):
         return dict(title=title, detail=detail, kind=kind, value=value, icon=icon)
 
     def publish_results(self):
+        if self._error_source == 'apps' and (not self._search_apps or not self.applications.failed):
+            self.show_error('')
         self.resultsChanged.emit(); self.selectionChanged.emit()
 
+    def matching_apps(self, query, limit):
+        rows = []
+        if not self._search_apps or limit < 1:
+            return rows
+        terms = query.casefold().split()
+        for title, identity, icon in self.applications.rows:
+            name = title.casefold()
+            if all(term in name for term in terms):
+                rows.append(self.result(title, tr('Anwendung'), 'app', identity, icon))
+                if len(rows) == limit:
+                    break
+        return rows
+
     @Slot()
-    def search(self):
+    def applications_changed(self):
+        if self._hidden or self._conversation or not self._search_apps:
+            return
+        if self.place_query:
+            if self.waiting_for_apps:
+                self._selection = 0
+                self.waiting_for_apps = False
+            self.merge_locations(refresh_places=False, refresh_apps=True)
+        elif not self._query.strip():
+            self._results = self.matching_apps('', 6)
+            self.publish_results()
+        if self.pending_app_submit == self._query:
+            self.pending_app_submit = None
+            if self.applications.failed:
+                self.show_error(tr('App-Liste nicht verfügbar.'), source='apps')
+            elif 0 <= self._selection < len(self._results):
+                self.submit()
+
+    def activate_search(self):
+        self._hidden = False
+        self.reload_settings(refresh_search=False)
+        if not self._conversation:
+            self.debounce.stop()
+            self.search()
+
+    @Slot()
+    def search(self, *, delay_files=False):
         if self._conversation: return
-        self.cancel_scan(); self._results = []; self._selection = 0; self.navigated = False
-        query = self._query.strip(); self.last_query = query
+        query = self._query.strip()
+        same_search = self.place_query is not None and query == self.last_query
+        server = self.selected_server() if same_search else None
+        needs_selection = same_search and self._selection < 0 and not self.waiting_for_apps
+        self.cancel_scan(); self._results = []; self._selection = -1 if needs_selection else 0; self.navigated = False
+        self.waiting_for_apps = False
+        self.place_query = None
+        self.file_results = []
+        self.place_paths = {}
+        self.last_query = query
         if not query:
-            self._results = [self.result(title, tr('Anwendung'), 'app', identity, identity.removesuffix('.desktop')) for title, identity in self.applications[:6]]
-            self.set_hint(tr('Apps und Dateien finden. Fragen werden im selben Fenster beantwortet.'))
+            self._results = self.matching_apps('', 6)
+            self.set_hint(tr('Suchbegriff eingeben oder eine Frage stellen.'))
             self.publish_results(); return
+        path = local_path(self._query, self.directory)
+        if path is not None:
+            self.paths.start(path, delay_files, self._search_files)
+            return
+        expression = calculation(query) if self._search_math else None
+        if expression is not None:
+            self._results.append(self.calculator.pending(expression))
+            if query.startswith('='):
+                self.set_hint('')
+                self.publish_results()
+                return
         query = query[:300]
         self.set_hint(tr('Enter startet · Umschalt+Enter für eine neue Zeile'))
         question = '?' in query or query.lower().split()[0] in ('wie', 'warum', 'was', 'welche', 'welcher', 'wieso', 'kannst', 'erkläre', 'how', 'why', 'what', 'which', 'who', 'where', 'when', 'can', 'could', 'explain')
         ask = self.result(query, tr('Hier mit Lumen besprechen'), 'question', query, 'lumen')
-        if question: self._results.append(ask)
-        for title, identity in self.applications:
-            if all(term in title.casefold() for term in query.casefold().split()):
-                self._results.append(self.result(title, tr('Anwendung'), 'app', identity, identity.removesuffix('.desktop')))
-            if len(self._results) >= 20: break
+        if question:
+            self._results.append(ask)
+        elif self._search_settings:
+            from settings_destinations import matching_pages
+            for name, flag in matching_pages(query):
+                self._results.append(self.result(name, tr('In den Lumen-Einstellungen öffnen'), 'setting', flag, 'configure'))
+        self._results.extend(self.matching_apps(query, 20 - len(self._results)))
         if not question: self._results.append(ask)
+        self.place_query = (query, question)
+        self.merge_locations(previous_server=server)
+        if not self._search_files: return
+        self.pending_file_search = query
+        if delay_files:
+            self.debounce.start()
+        else:
+            self.start_file_search()
+
+    def selected_server(self):
+        if 0 <= self._selection < len(self._results):
+            row = self._results[self._selection]
+            if row['kind'] == 'place' and not self.result_folder(row):
+                return row['value']
+        return None
+
+    def merge_locations(self, *, refresh_places=True, previous_server=None, refresh_apps=False):
+        """Add saved places and streamed files while keeping the keyboard target stable."""
+        if not self.place_query:
+            return
+        query, question_first = self.place_query
+        server = previous_server or (self.selected_server() if not refresh_apps or self.navigated else None)
+        selected = self._results[self._selection] if 0 <= self._selection < len(self._results) else None
+        if not self.navigated and not (refresh_apps and selected and selected['kind'] == 'app'):
+            selected = None
+        selected_path = self.result_folder(selected) if selected else ''
+        if refresh_places:
+            if self._search_places and self.places_dirty:
+                self.places.refresh()
+                self.places_dirty = False
+            self.place_rows = self.places.matches(query) if self._search_places else []
+            self.place_paths = {row['value']: self.places.local_path(row['value']) for row in self.place_rows}
+        saved_paths = set(self.place_paths.values())
+        locations = self.place_rows + [row for row in self.file_results if row['value'] not in saved_paths]
+        rows = [row for row in self._results if row['kind'] not in ('place', 'file', 'folder')]
+        if refresh_apps:
+            rows = [row for row in rows if row['kind'] != 'app']
+            app_index = len(rows) if question_first else len(rows) - 1
+            rows[app_index:app_index] = self.matching_apps(query, 20 - app_index)
+        index = len(rows) if question_first else len(rows) - 1
+        rows[index:index] = locations
+        self._results = rows
+        if server:
+            # An index can now identify another login on exactly the same server.
+            self._selection = next((i for i, row in enumerate(rows)
+                                    if row['kind'] == 'place' and row['value'] == server), -1)
+        elif selected in rows:
+            self._selection = rows.index(selected)
+        elif selected and selected['kind'] == 'app':
+            self._selection = next((i for i, row in enumerate(rows)
+                                    if row['kind'] == 'app' and row['value'] == selected['value']), -1)
+        elif selected:
+            self._selection = next((i for i, row in enumerate(rows) if selected_path and
+                                    self.result_folder(row) == selected_path), min(self._selection, len(rows) - 1))
+        elif self._selection >= 0:
+            self._selection = 0
+        if (self._search_apps and (not self.applications.ready or self.applications.failed) and not self.navigated
+                and not question_first and rows and rows[0]['kind'] in ('place', 'file', 'folder', 'question')):
+            # A not-yet-loaded app can rank above these rows. Don't highlight a provisional default.
+            self._selection = -1
+            self.waiting_for_apps = True
         self.publish_results()
+
+    def result_folder(self, row):
+        if row['kind'] == 'place':
+            return self.place_paths.get(row['value'], '')
+        return row['value'] if row['kind'] == 'folder' else ''
+
+    def start_file_search(self):
+        query = self.pending_file_search
+        self.pending_file_search = None
+        if query is None or self._hidden or self._conversation: return
         generation = self.generation; process = worker_process(self); self.process = process
         self.scan_jobs.append(process); buffer = bytearray(); finished = False
         timer = QTimer(process); timer.setSingleShot(True); timer.timeout.connect(process.kill)
         def read():
             buffer.extend(bytes(process.readAllStandardOutput()))
-            selected = self._results[self._selection] if 0 <= self._selection < len(self._results) else None
             changed = False
             while b'\n' in buffer:
                 line, _, rest = buffer.partition(b'\n'); buffer[:] = rest
@@ -272,11 +460,11 @@ class SearchController(QObject):
                 try: value = json.loads(line)
                 except ValueError: continue
                 if isinstance(value, dict) and 'path' in value:
-                    row = self.result(value['name'], str(Path(value['path']).parent), 'file', value['path'], 'folder' if value['directory'] else 'text-x-generic')
-                    self._results.insert(len(self._results) if question else len(self._results)-1, row); changed = True
+                    folder = value['directory']
+                    row = self.result(value['name'], str(Path(value['path']).parent), 'folder' if folder else 'file', value['path'], 'folder' if folder else 'text-x-generic')
+                    self.file_results.append(row); changed = True
             if changed:
-                self._selection = self._results.index(selected) if self.navigated and selected in self._results else 0
-                self.publish_results()
+                self.merge_locations(refresh_places=False)
         def done(code=0, *_):
             nonlocal finished
             if finished: return
@@ -284,22 +472,33 @@ class SearchController(QObject):
             if process in self.scan_jobs: self.scan_jobs.remove(process)
             if self.process is process:
                 self.process = None
-                self.set_hint(tr('Dateisuche unterbrochen. Apps und Gespräch sind weiterhin verfügbar.') if code else tr('Enter startet · Umschalt+Enter für eine neue Zeile · Dateisuche im persönlichen Ordner'))
+                self.set_hint(tr('Dateisuche unterbrochen.') if code else tr('Enter startet · Umschalt+Enter für eine neue Zeile'))
             process.deleteLater()
         process.readyReadStandardOutput.connect(read); process.finished.connect(done)
         process.errorOccurred.connect(lambda error: done(-1) if error == QProcess.FailedToStart else None)
-        process.start(sys.executable, [str(Path(__file__).with_name('file_spaces.py'))])
-        process.write((json.dumps(dict(root=self.directory, query=query, hidden=False, limit=100))+'\n').encode())
+        process.start(sys.executable, [str(Path(__file__).with_name('file_listing_worker.py'))])
+        process.write((json.dumps(dict(root=self.directory, query=query, hidden=False, limit=100, classify_links=True))+'\n').encode())
         process.closeWriteChannel(); timer.start(8000)
 
     @Slot(int)
     def move_selection(self, offset):
+        self.pending_app_submit = None
+        self.waiting_for_apps = False
+        self.calculator.copy_when_ready = False
         self.navigated = True
         self._selection = max(0, min(len(self._results)-1, self._selection+offset)); self.selectionChanged.emit()
 
     @Slot(int)
-    def activate_result(self, index):
-        if 0 <= index < len(self._results): self._selection = index; self.submit(False)
+    @Slot(int, str, str)
+    def activate_result(self, index, kind=None, value=None):
+        if 0 <= index < len(self._results):
+            row = self._results[index]
+            if kind is None or (row['kind'], row['value']) == (kind, value):
+                self.pending_app_submit = None
+                self.waiting_for_apps = False
+                self.navigated = True
+                self._selection = index
+                self.submit(False)
 
     @Slot('QVariantList')
     def add_attachments(self, urls):
@@ -332,12 +531,13 @@ class SearchController(QObject):
     @Slot(bool)
     def submit(self, ask=False):
         if self.backend.busy: return
-        self.debounce.stop()
         if not self._conversation and self.last_query != self._query.strip(): self.search()
         query = self._query.strip()
         if self._conversation or ask:
+            self.pending_app_submit = None
             if not query: return
             if self.panel:
+                self.cancel_scan()
                 self._conversation = True; self.panel.submit(query)
                 self.stateChanged.emit(); self.focusRequested.emit(); return
             if self.note_context and not self.backend.set_execution('server'): return
@@ -361,25 +561,68 @@ class SearchController(QObject):
                 self.set_query(query)
             else:self.note_context={}
             self.focusRequested.emit(); return
+        if self.waiting_for_apps:
+            self.pending_app_submit = self._query
+            if self.applications.failed:
+                self.applications.start()
+            return
+        if self._selection < 0:
+            return
         if not self._results: self.submit(True); return
         row = self._results[self._selection]
+        if row['kind'] in ('math', 'math-wait', 'math-info'):
+            self.calculator.activate(row)
+            return
+        if row['kind'] == 'path-wait':
+            self.paths.open_when_ready()
+            return
+        if row['kind'] == 'path-info':
+            return
         if row['kind'] == 'question': self.submit(True); return
         try:
-            if row['kind'] == 'app':
+            if row['kind'] == 'setting':
+                if self.open_setup(row['value']):
+                    self.clear_place_error()
+                    self.hideRequested.emit()
+                return
+            if row['kind'] in ('folder', 'reveal'):
+                from lumen_detail_routes import launch
+                action = '--open-folders' if row['kind'] == 'folder' else '--reveal-items'
+                launch('lumen-files', [action, row['value']])
+            elif row['kind'] == 'place':
+                self.settings.sync()
+                if not self.settings.value('search/places', True, type=bool):
+                    self._search_places = False
+                    self.merge_locations()
+                    return
+                try:
+                    self.places.activate(row['value'])
+                except (OSError, ValueError) as error:
+                    self.merge_locations()
+                    self.show_error(str(error), source='places')
+                    return
+            elif row['kind'] == 'app':
                 from lumen_actions import desktop_file
                 subprocess.Popen(['gio', 'launch', str(desktop_file(row['value']))], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             elif not QDesktopServices.openUrl(QUrl.fromLocalFile(row['value'])):
                 raise ValueError(tr('Der Treffer konnte nicht geöffnet werden.'))
+            self.clear_place_error()
             self.hideRequested.emit()
         except (OSError, ValueError) as error: self.show_error(str(error))
 
     @Slot()
     def browse(self):
+        returning = self._conversation
         self._conversation = False; self.stateChanged.emit()
+        if returning and not self._hidden:
+            self.reload_settings(refresh_search=False)
+            self.search(delay_files=True)
         self.home.start()
 
     @Slot()
     def show_conversation(self):
+        self.pending_app_submit = None
+        self.cancel_scan()
         self._conversation = True; self.stateChanged.emit()
 
     def update_messages(self, messages):
@@ -405,7 +648,12 @@ class SearchController(QObject):
         if self._permissions == permissions and self._questions == questions: return
         self._permissions = permissions; self._questions = questions; self.requestsChanged.emit()
 
+    def history_failed(self, message):
+        self._history_error = message
+        self.sessionsChanged.emit()
+
     def update_sessions(self, sessions):
+        self._history_error = ''
         self._sessions = [dict(id='', title=tr('Neues Gespräch'))] + [dict(id=s['id'], title=s.get('title') or tr('Gespräch'), updated=s.get('time', {}).get('updated', 0)) for s in sorted(sessions, key=lambda s: s.get('time', {}).get('updated', 0), reverse=True)]
         if self.backend.session and not any(s['id'] == self.backend.session for s in self._sessions):
             self._sessions.append(dict(id=self.backend.session, title=tr('Aktuelles Gespräch')))
@@ -466,6 +714,7 @@ class SearchController(QObject):
         if self.panel: self.panel.new_conversation();self.panel.paths=[];self.panel.update_context()
         else: self.backend.new_conversation()
         self._conversation = False
+        self.reload_settings(refresh_search=False)
         self.note_context={}
         self._error = ''; self.last_prompt = ''; self._attachments=[]; self.set_query(''); self.search(); self.stateChanged.emit(); self.focusRequested.emit()
 
@@ -491,12 +740,15 @@ class SearchController(QObject):
     def set_voice_level(self, level): self._voice_level = level; self.voiceChanged.emit()
 
     def start_voice(self):
-        self.cancel_scan(); self._conversation = True; self.stateChanged.emit()
+        self.show_conversation()
 
     def voice_submit(self, text): self.set_query(text); self.submit(True)
 
     @Slot()
-    def hidden(self): self.home.stop(); self.debounce.stop(); self.voice.stop(); self.cancel_scan()
+    def hidden(self):
+        self._hidden = True
+        self.pending_app_submit = None
+        self.home.stop(); self.debounce.stop(); self.voice.stop(); self.cancel_scan()
 
     @Slot(str, str, bool)
     def check_answer_item(self, message, key, checked):
@@ -530,8 +782,14 @@ class SearchController(QObject):
     @Slot()
     def open_setup(self, section=None):
         from lumen_launch import executable
-        try: subprocess.Popen([executable('lumen-settings')] + ([section] if section else []), start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as error: self.show_error(str(error))
+        if section is None and not self._conversation: section = '--search-settings'
+        try:
+            subprocess.Popen([executable('lumen-settings')] + ([section] if section else []), start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError as error:
+            self.show_error(str(error))
+            return False
 
     @Slot(bool)
     def capture_knowledge(self, remember):
@@ -568,6 +826,7 @@ class SearchController(QObject):
         if not self._conversation: self.search()
 
     def shutdown(self):
+        self.applications.close()
         self.home.shutdown()
         self.debounce.stop(); self.theme_timer.stop(); self.cancel_scan(); self.voice.stop()
         for process in self.scan_jobs[:]: process.kill(); process.waitForFinished(1000)

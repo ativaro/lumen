@@ -2,7 +2,8 @@
 from lumen_i18n import tr
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPlainTextEdit, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 from lumen_actions import ACTIONS
@@ -112,7 +113,7 @@ class PlanDialog(QDialog):
         row.accepted.connect(self.save); row.rejected.connect(self.reject); box.addWidget(row)
 
     def add_root(self):
-        path = QFileDialog.getExistingDirectory(self, tr('Ordner freigeben'))
+        path = choose_local_path(self, tr('Ordner freigeben'), mode='directory')
         if path: add_item(self.roots, path, path)
 
     def reject(self):

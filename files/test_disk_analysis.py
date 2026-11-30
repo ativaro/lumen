@@ -19,6 +19,36 @@ class DiskAnalysisTest(unittest.TestCase):
             QTest.qWait(10)
         self.assertTrue(condition(), 'Disk scan timed out')
 
+    def test_external_analysis_rejects_invalid_targets_and_honors_cancel(self):
+        from unittest.mock import patch
+        from disk_analysis import standalone
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            file = root / 'regular'
+            file.touch()
+            with patch('disk_analysis.DiskAnalysis') as scan, patch('disk_analysis.QMessageBox.warning') as warning:
+                for target in (str(file), str(root / 'missing'), 'smb://example.test/share',
+                               'file://example.test' + tmp, root.as_uri() + '#fragment'):
+                    self.assertEqual(standalone(target), 1)
+                self.assertEqual(warning.call_count, 5)
+                with patch('disk_analysis.choose_local_path', return_value=''):
+                    self.assertEqual(standalone(None), 0)
+                scan.assert_not_called()
+
+    def test_external_analysis_scans_the_chosen_folder_and_opens_its_result(self):
+        from unittest.mock import patch
+        from disk_analysis import standalone
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / '-Angebote 100% #1'
+            folder.mkdir()
+            child = folder / 'Ergebnis'
+            child.mkdir()
+            with patch('disk_analysis.DiskAnalysis') as scan, patch('disk_analysis.QProcess.startDetached', return_value=(True, 1)) as launch:
+                scan.return_value.openPath.connect.side_effect = lambda receive: receive(str(child))
+                self.assertEqual(standalone(folder.as_uri()), 0)
+                scan.assert_called_once_with(str(folder))
+                self.assertEqual(launch.call_args.args[1], ['--', str(child)])
+
     def test_sizes_sparse_hardlinks_symlinks_and_lazy_tree(self):
         from disk_analysis import DiskAnalysis
         from PySide6.QtCore import Qt

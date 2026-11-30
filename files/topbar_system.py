@@ -34,6 +34,9 @@ def nm(*args):
 def _parallel(jobs):
     def read(command):
         try:
+            if command[0].startswith('lumen-'):
+                from lumen_launch import executable
+                command = [executable(command[0]), *command[1:]]
             return run(command, timeout=4), ''
         except (OSError, subprocess.SubprocessError):
             return '', tr('Nicht verfügbar')
@@ -75,10 +78,17 @@ def network_snapshot():
         if len(values) == 5:
             name, uuid, kind, device, auto = values
             profiles.append(dict(id=uuid, name=name, type=kind, device=device, active=bool(device and device != '--'), autoconnect=auto == 'yes'))
-    modes = _parallel({p['id']: ['nmcli', '-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', p['id']]
-                       for p in profiles if p['type'] in ('wifi', '802-11-wireless')})
+    wifi_ids = [p['id'] for p in profiles if p['type'] in ('wifi', '802-11-wireless')]
+    hotspots = set()
+    if wifi_ids:
+        from lumen_launch import executable
+        try:
+            reply = json.loads(run([executable('lumen-network-profiles'), '--hotspot-ids', *wifi_ids], timeout=5))
+            hotspots = set(reply['ids'])
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            read['hotspots'] = ('', tr('Nicht verfügbar'))
     for profile in profiles:
-        profile['hotspot'] = modes.get(profile['id'], ('', ''))[0] == 'ap'
+        profile['hotspot'] = profile['id'] in hotspots
     networks, seen = [], set()
     for line in read['networks'][0].splitlines():
         values = fields(line)
@@ -98,36 +108,29 @@ def network_snapshot():
                 errors=[dict(area=key, message=error) for key, (_, error) in read.items() if error])
 
 
-def _volume(item):
+def _volume(item, peak=False):
     values = list(item.get('volume', {}).values())
-    return round(sum(float(v.get('value', 0)) for v in values) * 100 / (65536 * len(values))) if values else None
+    if not values: return None
+    levels = [float(v.get('value', 0)) for v in values]
+    return round((max(levels) if peak else sum(levels) / len(levels)) * 100 / 65536)
 
 
 def _bluez():
     try:
-        objects = json.loads(run(['busctl', '--system', '--auto-start=no', '--json=short', 'call', 'org.bluez', '/',
-                                  'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects']))['data'][0]
-        adapters, devices = [], []
-        for path, interfaces in objects.items():
-            def props(interface):
-                return {key: value.get('data') for key, value in interfaces.get(interface, {}).items()}
-            adapter = props('org.bluez.Adapter1')
-            if adapter:
-                adapters.append(dict(id=path, name=adapter.get('Alias', ''), powered=adapter.get('Powered', False)))
-            device = props('org.bluez.Device1')
-            if device and (str(device.get('Icon', '')).startswith('audio') or any(
-                    str(uuid).startswith(('0000110a-', '0000110b-', '0000111e-', '00001108-')) for uuid in device.get('UUIDs', []))):
-                devices.append(dict(id=device.get('Address', ''), name=device.get('Alias', ''),
-                                    connected=device.get('Connected', False), paired=device.get('Paired', False),
-                                    battery=props('org.bluez.Battery1').get('Percentage')))
-        return dict(available=True, adapters=adapters, devices=devices)
+        from lumen_launch import executable
+        state = json.loads(run([executable('lumen-bluetooth'), '--list']))
+        adapters = [dict(row, id=row['path']) for row in state['adapters']]
+        devices = [dict(row, id=row['path']) for row in state['devices'] if row['audio'] and (row['paired'] or row['connected'])]
+        return dict(available=True, owner=state['owner'], adapters=adapters, devices=devices)
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
         return dict(available=False, adapters=[], devices=[])
 
 
-def audio_snapshot():
-    jobs = {key: ['pactl', '--format=json', 'list', key] for key in ('sinks', 'sources', 'sink-inputs', 'source-outputs', 'cards')}
+def audio_snapshot(card_state=None):
+    jobs = {key: ['pactl', '--format=json', 'list', key] for key in ('sinks', 'sources', 'sink-inputs', 'source-outputs')}
     jobs['info'] = ['pactl', '--format=json', 'info']
+    if card_state is None:
+        jobs['cards'] = ['lumen-audio-devices', '--cards']
     read = _parallel(jobs)
     def parsed(key, fallback):
         try:
@@ -140,11 +143,13 @@ def audio_snapshot():
                 read[key] = ('', tr('Ungültige Systemdaten.'))
             return fallback
     info = parsed('info', {})
+    monitor_names = {d['monitor_source'] for d in parsed('sinks', []) if isinstance(d.get('monitor_source'), str)}
     def devices(key):
         return [dict(id=str(item['index']), name=item.get('description', item.get('name', '')), address=item.get('name', ''),
-                     muted=bool(item.get('mute')), volume=_volume(item), state=item.get('state', ''),
+                     muted=bool(item.get('mute')), volume=_volume(item, peak=True), state=item.get('state', ''),
                      default=item.get('name') == info.get('default_sink_name' if key == 'sinks' else 'default_source_name'),
-                     monitor=item.get('monitor_of_sink') not in (None, 4294967295),
+                     monitor=(item.get('monitor_of_sink') not in (None, 4294967295) or (item.get('properties') or {}).get('device.class') == 'monitor'
+                              or item.get('name') in monitor_names),
                      ports=[dict(id=p['name'], name=p.get('description', p['name']), available=p.get('availability', '')) for p in item.get('ports', [])],
                      activePort=item.get('active_port', ''), format=item.get('sample_specification', '')) for item in parsed(key, []) if 'index' in item]
     def streams(key):
@@ -152,14 +157,17 @@ def audio_snapshot():
                      media=item.get('properties', {}).get('media.name', ''), volume=_volume(item), muted=bool(item.get('mute')),
                      device=str(item.get('sink' if key == 'sink-inputs' else 'source', '')))
                 for item in parsed(key, []) if 'index' in item]
-    cards = []
-    for item in parsed('cards', []):
-        profiles = item.get('profiles', [])
-        if isinstance(profiles, dict):
-            profiles = [dict(value, name=key) for key, value in profiles.items()]
-        cards.append(dict(id=str(item['index']), name=item.get('properties', {}).get('device.description', item.get('name', '')),
-                          active=item.get('active_profile', ''),
-                          profiles=[dict(id=p['name'], name=p.get('description', p['name'])) for p in profiles if p.get('available') != 'no']))
+    if card_state is None:
+        card_state = parsed('cards', {})
+    card_rows = card_state.get('cards')
+    if not isinstance(card_rows, list):
+        card_rows = []
+        read['cards'] = ('', tr('Audiogeräte konnten nicht gelesen werden. Prüfe den Audioserver.'))
+    # The running bar treats id as opaque and appends the selected profile after a slash.
+    cards = [dict(id=card['key'] + '/' + card['stamp'], name=card['name'], active=card['active'],
+                  profiles=[dict(id=p['id'], name=tr('Aus') if p['id'] == 'off' else p['name'])
+                            for p in card['profiles'] if p['available']])
+             for card in card_rows]
     return dict(available=bool(info), outputs=devices('sinks'), inputs=[d for d in devices('sources') if not d['monitor']],
                 playback=streams('sink-inputs'), recording=streams('source-outputs'), cards=cards,
                 server=info.get('server_name', ''), bluetooth=_bluez(),
@@ -186,8 +194,23 @@ def act(topic, request):
     if not isinstance(request, dict) or set(request) - {'action', 'target', 'value'}:
         raise ValueError(tr('Ungültige Systemaktion.'))
     action, target, value = request.get('action'), request.get('target', ''), request.get('value', 0)
-    if not isinstance(action, str) or not isinstance(target, str) or len(target) > 1024 or '\0' in target or type(value) is not int:
+    # Profile IDs allow 1024 characters in addition to the two SHA-256 fields and separators.
+    target_limit = 1024 + 2 * 65 if topic == 'audio' and action == 'profile' else 1024
+    if not isinstance(action, str) or not isinstance(target, str) or len(target) > target_limit or '\0' in target or type(value) is not int:
         raise ValueError(tr('Ungültige Systemaktion.'))
+    if topic == 'audio' and action == 'profile':
+        from lumen_launch import executable
+        parts = target.split('/', 2)
+        if len(parts) != 3 or not all(parts):
+            raise ValueError(tr('Das Audiogerät hat sich geändert. Prüfe die aktuelle Auswahl.'))
+        result = json.loads(run([executable('lumen-audio-devices'), '--set-card-profile', *parts], timeout=12))
+        if result.get('error') == 'changed':
+            raise ValueError(tr('Das Audiogerät hat sich geändert. Prüfe die aktuelle Auswahl.'))
+        if result.get('error') == 'busy':
+            raise ValueError(tr('Eine Audioeinstellung wird bereits geändert.'))
+        if not isinstance(result.get('cards'), list):
+            raise ValueError(tr('Der Audioserver hat die Änderung nicht bestätigt.'))
+        return audio_snapshot(result)
     current = snapshot(topic)
     if topic == 'network':
         if action == 'wifi':
@@ -214,7 +237,13 @@ def act(topic, request):
             collection, pulse = kinds[kind]
             item = _member(current[collection], target)
             if command == 'volume' and 0 <= value <= 100 and item['volume'] is not None:
-                run(['pactl', 'set-' + pulse + '-volume', item['id'], f'{value}%'])
+                if kind in ('output', 'input'):
+                    from lumen_launch import executable
+                    reply = json.loads(run([executable('lumen-audio-devices'), '--'+kind+'-level',
+                                            item['id'], item['address'], str(value)], timeout=8))
+                    if 'devices' not in reply: raise ValueError(tr('Der Audioserver hat die Änderung nicht bestätigt.'))
+                else:
+                    run(['pactl', 'set-' + pulse + '-volume', item['id'], f'{value}%'])
             elif command == 'mute':
                 run(['pactl', 'set-' + pulse + '-mute', item['id'], 'toggle'])
             elif command == 'default' and kind in ('output', 'input'):
@@ -224,21 +253,23 @@ def act(topic, request):
                 run(['pactl', 'move-' + pulse, item['id'], destination['id']])
             else:
                 raise ValueError(tr('Ungültige Audioaktion.'))
-        elif action == 'profile':
-            card_id, _, profile_id = target.partition('/')
-            card = _member(current['cards'], card_id)
-            profile = _member(card['profiles'], profile_id)
-            run(['pactl', 'set-card-profile', card['id'], profile['id']])
-        elif action in ('bt-connect', 'bt-disconnect'):
-            device = _member(current['bluetooth']['devices'], target)
-            if not re.fullmatch(r'(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', device['id']):
-                raise ValueError(tr('Ungültiges Bluetooth-Gerät.'))
-            run(['bluetoothctl', '--timeout', '8', 'connect' if action == 'bt-connect' else 'disconnect', device['id']], timeout=10)
-        elif action == 'bt-power':
-            adapter = _member(current['bluetooth']['adapters'], target)
-            if value not in (0, 1):
-                raise ValueError(tr('Ungültiger Schalterwert.'))
-            run(['busctl', '--system', 'set-property', 'org.bluez', adapter['id'], 'org.bluez.Adapter1', 'Powered', 'b', 'true' if value else 'false'])
+        elif action in ('bt-connect', 'bt-disconnect', 'bt-power'):
+            from lumen_launch import executable
+            bluetooth = current['bluetooth']
+            if action == 'bt-power':
+                adapter = _member(bluetooth['adapters'], target)
+                if value not in (0, 1):
+                    raise ValueError(tr('Ungültiger Schalterwert.'))
+                operation, device_args = ('on' if value else 'off'), []
+            else:
+                device = _member(bluetooth['devices'], target)
+                adapter = _member(bluetooth['adapters'], device['adapter'])
+                operation = 'connect' if action == 'bt-connect' else 'disconnect'
+                device_args = [device['path'], device['address']]
+            result = json.loads(run([executable('lumen-bluetooth'), operation, bluetooth['owner'], adapter['path'],
+                                     adapter['address'], *device_args], timeout=30))
+            if 'adapters' not in result:
+                raise ValueError(tr('Bluetooth-Aktion fehlgeschlagen. Prüfe den Zustand des Geräts.'))
         else:
             raise ValueError(tr('Unbekannte Audioaktion.'))
     return snapshot(topic)

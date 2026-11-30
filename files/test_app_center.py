@@ -6,6 +6,7 @@ from unittest.mock import patch, Mock
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QApplication, QPushButton
 from lumen_apps import AppCenter, catalogue, launch, startup_preference
+from lumen_i18n import tr
 from plan_dialog import PlanDialog, StepDialog
 
 
@@ -48,7 +49,7 @@ class AppCenterTest(unittest.TestCase):
             files = QSettings(tmp+'/files.ini', QSettings.IniFormat)
             dialog = SettingsDialog(assistant_settings=prefs, files_settings=files, application='inbox', load_system=False)
             self.assertEqual(set(dialog.app_pages), {item[0] for item in catalogue(include_utilities=True)})
-            self.assertEqual(dialog.app_pages['search'], dialog.app_pages['lumen'])
+            self.assertEqual(dialog.page_info[dialog.app_pages['search']]['title'], tr('Lumen-Suche'))
             self.assertEqual(dialog.stack.currentIndex(), dialog.app_pages['inbox'])
             self.assertEqual(dialog.nav.currentRow(), 3)
             self.assertTrue(startup_preference('inbox', 'restoreSelection', prefs))

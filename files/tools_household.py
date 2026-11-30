@@ -3,8 +3,9 @@ from lumen_i18n import tr
 from datetime import date
 from pathlib import Path
 from PySide6.QtCore import Qt, QDate
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QLineEdit, QComboBox, QDateEdit, QFormLayout, QPlainTextEdit,
-    QListWidget, QListWidgetItem, QFileDialog, QInputDialog, QScrollArea, QWidget,
+    QListWidget, QListWidgetItem, QInputDialog, QScrollArea, QWidget,
     QVBoxLayout, QMessageBox)
 from tools_data import document_text, Cancelled
 from tools_ui import ToolWindow, button, label, row, open_path
@@ -77,7 +78,7 @@ class Household(ToolWindow):
         self.due.setText(deadlines(values)); self.status.setText(tr('Lokal gespeichert')); self.refresh()
 
     def attach(self):
-        path,_=QFileDialog.getOpenFileName(self,tr('Beleg oder Handbuch hinzufügen'),str(Path.home()),tr('Dokumente (*.pdf *.txt *.md *.png *.jpg *.jpeg *.webp);;Alle Dateien (*)'))
+        path=choose_local_path(self,tr('Beleg oder Handbuch hinzufügen'),str(Path.home()),tr('Dokumente (*.pdf *.txt *.md *.png *.jpg *.jpeg *.webp);;Alle Dateien (*)'))
         if not path: return
         key=self.current
         def run(job):

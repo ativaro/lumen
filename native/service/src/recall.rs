@@ -3139,6 +3139,8 @@ pub struct TurnMemory {
     pub payload: Py,
     /// The memory was on: the turn may be learned from.
     pub enabled: bool,
+    /// Verified account preference for this turn, if the paired server supplied it.
+    pub account_enabled: Option<bool>,
 }
 
 /// `assistant_backend.session_memory_changed`: a conversation continues unless memory it already
@@ -3369,7 +3371,12 @@ pub fn for_turn(
         row.set("notes", session_notes(saved.as_ref(), &current));
         let mut fresh = current.clone();
         fresh.set("notes", session_notes(None, &current));
+        let account_enabled = match get(&remote, "preferences").and_then(|p| get(p, "enabled")) {
+            Some(Py::Bool(value)) => Some(*value),
+            _ => None,
+        };
         return Ok(TurnMemory {
+            account_enabled,
             block,
             renew,
             row,

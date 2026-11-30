@@ -11,6 +11,9 @@ import time
 CONFIG = Path(os.environ.get('XDG_CONFIG_HOME', str(Path.home() / '.config')))
 SHORTCUTS = {
     'lumen-apps.desktop': tr('Lumen Startmenü'),
+    'lumen-search.desktop': tr('Lumen Suche'),
+    'org.lumen.Desktop.desktop': tr('Lumen Suche'),
+    'lumen-files.desktop': 'Lumen Files',
     'lumen-ask.desktop': tr('Lumen öffnen'),
     'lumen-toggle.desktop': tr('Lumen ein-/ausblenden'),
     'lumen-ask-sel.desktop': tr('Zwischenablage erklären'),
@@ -134,6 +137,10 @@ def set_shortcut(data, journal=True):
     if key and key not in previous and not accel.isGlobalShortcutAvailable(key, data['component']):
         raise ValueError(tr('Dieses Tastenkürzel ist bereits belegt. Bitte ein anderes wählen.'))
     keys = [key] if key else []
+    # This legacy command accepts a single key. Preserve newer multi-stroke
+    # assignments when a caller only has the old first-stroke snapshot.
+    if any(len([key for key in sequence[0] if key]) > 1 for sequence in accel.shortcutKeys(action)):
+        raise ValueError(tr('Mehrteilige Kürzel bitte in den Tastenkürzel-Einstellungen bearbeiten.'))
     result = list(map(int, accel.setShortcut(dbus.Array(action, signature='s'), dbus.Array(keys, signature='i'), dbus.UInt32(4))))
     if result != keys:
         raise RuntimeError(tr('KDE hat das Tastenkürzel nicht übernommen. Bitte neu laden.'))
@@ -164,18 +171,39 @@ def restore_launch_shortcuts(saved):
     run(command + ([saved['meta']] if saved['meta'] else ['--delete']))
 
 
+def file_launch_shortcut_plan(accel):
+    """Take over Dolphin's standard launch key only when it is its sole current owner."""
+    from PySide6.QtGui import QKeySequence
+    key = QKeySequence('Meta+E')[0].toCombined()
+    owners = accel.getGlobalShortcutsByKey(key)
+    if len(owners) != 1 or (str(owners[0][2]), str(owners[0][0])) != ('org.kde.dolphin.desktop', '_launch'):
+        return [], []
+    previous = ['org.kde.dolphin.desktop', '_launch', str(owners[0][3]), str(owners[0][1])]
+    target = ['lumen-files.desktop', '_launch', 'Lumen Files', 'Lumen Files']
+    before = [dict(action=action, keys=list(map(int, accel.shortcut(action)))) for action in (previous, target)]
+    after = [dict(action=previous, keys=[k for k in before[0]['keys'] if k != key]),
+             dict(action=target, keys=list(dict.fromkeys([*before[1]['keys'], key])))]
+    return before, after
+
+
 def launch_shortcuts_plan():
     from PySide6.QtGui import QKeySequence
     accel = accelerator()
     targets = {'Meta': ('lumen-apps.desktop', tr('Lumen Startmenü')),
+               'Meta+Space': ('lumen-search.desktop', tr('Lumen Suche')),
                'Alt+Space': ('lumen-ask.desktop', tr('Lumen öffnen'))}
     keys = {text: QKeySequence(text)[0].toCombined() for text in targets}
     rows = {}
     for text, (component, title) in targets.items():
         owners = accel.getGlobalShortcutsByKey(keys[text])
-        allowed = {(component, '_launch'), ('lumen-toggle.desktop', '_launch') if text == 'Meta'
-                   else ('org.kde.krunner.desktop', '_launch')}
-        if text == 'Meta': allowed.add(('plasmashell', 'activate application launcher'))
+        if text == 'Meta+Space' and any((str(owner[2]), str(owner[0])) == ('org.lumen.Desktop.desktop', '_launch') for owner in owners):
+            component = 'org.lumen.Desktop.desktop'
+            targets[text] = (component, title)
+        allowed = {(component, '_launch')}
+        if text == 'Meta':
+            allowed.update({('lumen-toggle.desktop', '_launch'), ('plasmashell', 'activate application launcher')})
+        elif text == 'Alt+Space':
+            allowed.add(('org.kde.krunner.desktop', '_launch'))
         for owner in owners:
             identity = (str(owner[2]), str(owner[0]))
             if identity not in allowed:
@@ -188,7 +216,9 @@ def launch_shortcuts_plan():
                  'ModifierOnlyShortcuts', '--key', 'Meta', '--default', '']))
     desired = {identity: dict(action=row['action'], keys=[k for k in row['keys'] if k not in keys.values()]) for identity, row in rows.items()}
     for text, (component, _) in targets.items(): desired[(component, '_launch')]['keys'].append(keys[text])
-    return {'before': saved, 'actions': list(desired.values())}
+    file_before, file_after = file_launch_shortcut_plan(accel)
+    saved['actions'].extend(file_before)
+    return {'before': saved, 'actions': [*desired.values(), *file_after]}
 
 
 def configure_launch_shortcuts():
@@ -275,9 +305,11 @@ def themes():
                 ('Kvantum', 'Kvantum/kvantum.kvconfig', 'General', 'theme')]}
 
 
-def snapshot(_data):
+def snapshot(data):
     result = {}
     for name, reader in [('panels', panels), ('shortcuts', shortcuts), ('services', services), ('analysis', analysis), ('themes', themes)]:
+        if name == 'shortcuts' and data.get('skip_shortcuts'):
+            continue
         try:
             result[name] = reader()
         except Exception as error:

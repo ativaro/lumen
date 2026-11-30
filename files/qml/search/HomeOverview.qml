@@ -24,6 +24,6 @@ ColumnLayout {
     GridLayout {
         Layout.fillWidth: true; columns: root.width > 680 ? 2 : 1; columnSpacing: 34; rowSpacing: 28
         HomeList { Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; Layout.preferredWidth: 520; controller: root.controller; kind: "sessions"; limit: 5; onShowAll: limit += 5 }
-        HomeList { id: recent; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; Layout.preferredWidth: 445; controller: root.controller; kind: "recent"; limit: 4; onShowAll: limit = 20 }
+        HomeList { id: recent; visible: root.controller.homeView.recentEnabled; Layout.fillWidth: true; Layout.alignment: Qt.AlignTop; Layout.preferredWidth: 445; controller: root.controller; kind: "recent"; limit: 4; onShowAll: limit = 20 }
     }
 }

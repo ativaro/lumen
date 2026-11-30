@@ -12,3 +12,4 @@ X-Plasma-API=DBus
 X-Plasma-DBusRunner-Service=org.lumen.runner
 X-Plasma-DBusRunner-Path=/runner
 X-Plasma-Runner-Min-Letter-Count=2
+X-Plasma-Runner-Match-Regex=(*UCP)^[\\s\\x1c-\\x1f]*(?i:lumen|ai|oc|opencode|[?]) [\\s\\x1c-\\x1f]*[^\\s\\x1c-\\x1f]

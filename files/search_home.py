@@ -1,63 +1,36 @@
 """Search overview using native tasks, app routes and desktop recent documents."""
-import configparser
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 from lumen_i18n import tr, worker_process
 
 
-def recent_documents(data=None):
-    data=Path(data or os.environ.get('XDG_DATA_HOME',Path.home()/'.local/share'))
-    entries={}
-    def add(url,title,updated,icon='text-x-generic'):
-        value=QUrl(url)
-        if not value.isLocalFile() or not value.toLocalFile().startswith('/'):return
-        path=value.toLocalFile()
-        entries[path]=dict(path=path,title=title or Path(path).name,detail=str(Path(path).parent),updated=updated,icon=icon)
-    recent=data/'recently-used.xbel'
-    try:
-        if recent.stat().st_size<=2*1024**2:
-            from datetime import datetime
-            for bookmark in ET.parse(recent).getroot().findall('bookmark')[-200:]:
-                try:stamp=datetime.fromisoformat(bookmark.get('modified','').replace('Z','+00:00')).timestamp()
-                except ValueError:stamp=0
-                add(bookmark.get('href',''),bookmark.findtext('title',''),stamp)
-    except (OSError,ET.ParseError):pass
-    try:
-        paths=sorted((data/'RecentDocuments').glob('*.desktop'),key=lambda p:p.stat().st_mtime,reverse=True)[:100]
-        for path in paths:
-            try:
-                if path.stat().st_size>65536:continue
-                config=configparser.ConfigParser(interpolation=None);config.read(path,encoding='utf-8')
-                row=config['Desktop Entry'];add(row.get('URL',''),row.get('Name',''),path.stat().st_mtime,row.get('Icon','text-x-generic'))
-            except (OSError,configparser.Error,KeyError,UnicodeError):continue
-    except OSError:pass
-    return sorted(entries.values(),key=lambda r:r['updated'],reverse=True)[:20]
+from recent_documents import recent_documents
 
 
-def snapshot():
+def snapshot(include_recent=True):
     from lumen_panel import snapshot as task_snapshot
     result=task_snapshot(task_limit=40)
-    return dict(tasks=result['active']+result['recent'],recent=recent_documents(),error=result['error'])
+    return dict(tasks=result['active']+result['recent'],recent=recent_documents() if include_recent else [],error=result['error'])
 
 
 class SearchHome(QObject):
     changed=Signal(); failed=Signal(str)
     def __init__(self,parent=None):
         super().__init__(parent);self._tasks=[];self._recent=[];self._error='';self.process=None
+        self._recent_enabled = True
         self.timer=QTimer(self);self.timer.setInterval(5000);self.timer.timeout.connect(self.refresh)
         self.timeout=QTimer(self);self.timeout.setSingleShot(True);self.timeout.timeout.connect(self.cancel)
-        from lumen_apps import catalogue
+        from lumen_app_catalogue import catalogue
         rows={key:dict(id=key,title=title.removeprefix('Lumen '),icon='lumen-'+key) for key,title,detail,icon in catalogue()}
         self.all_apps = [value for key,value in rows.items() if key != 'lumen']; self.expanded_apps = False
         self._apps=[rows[key] for key in ('files','wissen','workbench','vault','inbox')]+[dict(id='apps',title=tr('Alle Apps'),icon='view-grid')]
     tasks=Property('QVariantList',lambda s:s._tasks,notify=changed)
     recent=Property('QVariantList',lambda s:s._recent,notify=changed)
+    recentEnabled=Property(bool,lambda s:s._recent_enabled,notify=changed)
     apps=Property('QVariantList',lambda s:s._apps,notify=changed)
 
     @Slot()
@@ -76,10 +49,27 @@ class SearchHome(QObject):
     def cancel(self):
         if self.process:self.process.kill()
 
+    def set_recent_enabled(self, enabled):
+        if enabled == self._recent_enabled: return
+        self._recent_enabled = enabled
+        self._recent = []
+        self.changed.emit()
+        if self.process:
+            self.process.setProperty('sourcesChanged', True)
+            self.cancel()
+        elif self.timer.isActive(): self.refresh()
+
     def shutdown(self):
-        self.timer.stop()
-        proc=self.process
-        if proc:proc.kill();proc.waitForFinished(1000)
+        self.timer.stop(); self.timeout.stop()
+        proc, self.process = self.process, None
+        if proc:
+            # No result may schedule another refresh or delete this child while
+            # its owner is synchronously stopping the last process.
+            proc.finished.disconnect()
+            proc.readyReadStandardOutput.disconnect()
+            proc.errorOccurred.disconnect()
+            proc.kill()
+            proc.waitForFinished(1000)
     @Slot()
     def refresh(self):
         if self.process:return
@@ -90,6 +80,10 @@ class SearchHome(QObject):
         def done(code=0,*_):
             if self.process is not proc:return
             read();self.timeout.stop();self.process=None
+            if proc.property('sourcesChanged'):
+                proc.deleteLater()
+                if self.timer.isActive(): self.refresh()
+                return
             try:
                 if code:raise ValueError(tr('Übersicht konnte nicht aktualisiert werden.'))
                 data=json.loads(buffer);self._tasks=data['tasks'];self._recent=data['recent'];self._error=data['error']
@@ -97,7 +91,9 @@ class SearchHome(QObject):
             self.changed.emit();proc.deleteLater()
         proc.readyReadStandardOutput.connect(read);proc.finished.connect(done)
         proc.errorOccurred.connect(lambda error:done(-1) if error==QProcess.FailedToStart else None)
-        proc.start(sys.executable,[str(Path(__file__).resolve()),'--snapshot']);self.timeout.start(4000)
+        args = [str(Path(__file__).resolve()), '--snapshot']
+        if not self._recent_enabled: args.append('--without-recent')
+        proc.start(sys.executable,args);self.timeout.start(4000)
 
     @Slot(str)
     def launch_app(self,key):
@@ -138,4 +134,4 @@ class SearchHome(QObject):
 
 
 if __name__=='__main__':
-    print(json.dumps(snapshot(),ensure_ascii=False))
+    print(json.dumps(snapshot('--without-recent' not in sys.argv),ensure_ascii=False))

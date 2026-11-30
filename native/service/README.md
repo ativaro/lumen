@@ -379,3 +379,13 @@ The crate denies `unsafe`; the notebook uses rustix for its directory-relative f
 never compiled on Linux (Windows, WebAssembly) keep only their `Cargo.toml` and an empty
 `src/lib.rs`, so the lockfile still resolves while the sources stay small. Only freely usable
 licences are accepted.
+
+### Desktop runtime facts
+
+A local conversation gets its resolved provider and model ID and the local memory preference for that turn. Account memory is reported when the server supplied a verified preference. Restricted project and proposal prompts retain their own formats.
+
+The Desktop MCP tool `lumen_provider_limits` looks up the selected model in that turn's own engine through `engine.provider_limits`. The opaque reference expires when the turn ends. It returns advertised context, input and output token counts. If one of the last six messages in the same conversation contains an HTTP 429 for that model, Lumen can also report the recorded time and numeric request, token or retry limits. Current account quota and reset time remain unknown.
+
+`lumen_desktop_info` reads the launch catalogue, UI settings paths, registered native tool permissions or the running installation's version and release notes. Task errors and events come from `lumen_task_get` after identifying a specific visible task.
+
+The copy supervisor calls `transfer.claim_resume` under its existing lease. The service consumes the exact one-shot grant using a conditional SQLite update. The copy worker verifies the original destination, staged contents and source again before writing.

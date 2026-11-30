@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Settings
+Name[de]=Lumen-Einstellungen
+Exec=%INSTALL_BIN%/lumen-settings
+Icon=configure
+StartupNotify=true

@@ -35,20 +35,26 @@ class SystemWindow(QMainWindow):
         self.updates = UpdaterPage()
         self.diagnostics = DiagnosticsPage(self, store)
         self.pages = {'updates': self.updates, 'diagnostics': self.diagnostics, 'server': self.server_devices, 'system': self.system, 'sound': self.sound}
+        self.pages.update(activity=self.system, devices=self.system)
         for key, title in (('system', tr('System')), ('sound', tr('Sound')), ('server', tr('Server & Geräte')), ('updates', tr('Updates')), ('diagnostics', tr('Diagnose'))):
             self.tabs.addTab(self.pages[key], title.replace('&', '&&'))
         self.select(initial)
         self.state = QSettings('Lumen', 'System')
         from lumen_apps import startup_preference
-        if startup_preference('sound' if initial == 'sound' else 'system', 'restoreGeometry'):
+        if startup_preference('sound' if initial in ('sound','sound-devices') else 'system', 'restoreGeometry'):
             geometry = self.state.value('geometry')
             if geometry: self.restoreGeometry(geometry)
 
     def select(self, page):
+        if page == 'sound-devices':
+            self.sound.tabs.setCurrentWidget(self.sound.devices)
+            page = 'sound'
         if page == 'tasks':
             self.diagnostics.open_tasks(); page = 'diagnostics'
         if page not in self.pages: raise ValueError(tr('Unbekannter Systembereich.'))
         self.tabs.setCurrentWidget(self.pages[page])
+        if page in ('activity', 'devices'):
+            self.system.rootObject().setProperty('page', 1 if page == 'activity' else 2)
 
     def activate(self, page=None):
         from lumen_activation import present

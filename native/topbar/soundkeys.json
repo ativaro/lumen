@@ -1,0 +1,10 @@
+[
+  {"id":"volume-up",        "keys":[16777330], "source":"increase_volume",            "en":"Increase Volume",             "de":"Lauter"},
+  {"id":"volume-down",      "keys":[16777328], "source":"decrease_volume",            "en":"Decrease Volume",             "de":"Leiser"},
+  {"id":"volume-fine-up",   "keys":[50331762], "source":"increase_volume_small",      "en":"Increase Volume by 1%",       "de":"Lautstärke um 1 % erhöhen"},
+  {"id":"volume-fine-down", "keys":[50331760], "source":"decrease_volume_small",      "en":"Decrease Volume by 1%",       "de":"Lautstärke um 1 % verringern"},
+  {"id":"volume-mic-up",    "keys":[16777501], "source":"increase_microphone_volume", "en":"Increase Microphone Level",   "de":"Mikrofonpegel erhöhen"},
+  {"id":"volume-mic-down",  "keys":[16777502], "source":"decrease_microphone_volume", "en":"Decrease Microphone Level",   "de":"Mikrofonpegel verringern"},
+  {"id":"volume-mute",      "keys":[16777329], "source":"mute", "en":"Mute or Unmute Outputs", "de":"Ausgänge stummschalten oder freigeben"},
+  {"id":"volume-mic-mute",  "keys":[16777491,285212785], "source":"mic_mute", "en":"Mute or Unmute Microphones", "de":"Mikrofone stummschalten oder freigeben"}
+]

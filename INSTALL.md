@@ -18,7 +18,7 @@ From a directory that does not already contain a `lumen` folder, run as your reg
 git clone --branch main --single-branch https://github.com/ativaro/lumen.git && bash lumen/bootstrap.sh
 ```
 
-If you already have the checkout, run `bash bootstrap.sh` from its root. The installer asks for administrator access to install missing dependencies, including CMake, Make, the C++ compiler and the Qt development libraries. It can use an existing Rust toolchain (1.92 or newer) or install Arch's Rust package. The first installation compiles the native components, writes the user bundle under `$XDG_DATA_HOME/lumen` (usually `~/.local/share/lumen`) and then opens the setup wizard.
+If you already have the checkout, run `bash bootstrap.sh` from its root. The installer asks for administrator access to install missing dependencies, including CMake, Make, the C++ compiler and the Qt development libraries. It can use an existing Rust toolchain (1.92 or newer) or install Arch's Rust package. The first installation compiles the native components, writes the user bundle under `$XDG_DATA_HOME/lumen` (usually `~/.local/share/lumen`) and then opens the welcome screen. **Open file** takes you straight to Reader. For the remaining options, select **Set up Lumen**.
 
 1. **Choose a language.** English and German are available. The system-language option uses German for German locales and English otherwise.
 2. **Set up a model** if you want assistant answers. Select an available provider and model. File browsing, reading and system monitoring are ready independently.
@@ -54,6 +54,12 @@ Local microphone recognition uses whisper.cpp. Spoken replies and Reader use an 
 Open **Lumen Updater** from the application menu, the topbar or Settings, or run `lumen-updater`. Check for updates, review the selected components, then choose **Update all**. Linux package and Flatpak updates are separate choices. Reopen applications after the update. Plasma panel components may need a fresh login.
 
 Each installation retains its recorded repository. GitHub is the fallback for installations without a recorded source. A system install and a user install with conflicting sources must be updated separately. If the installed updater launcher is missing, use a checkout of **your installation's source** and run `bash bin/lumen-updater` as your desktop user. This opens the updater using the existing desktop runtime.
+
+### Optional desktop integrations
+
+Changing the default folder app to Lumen Files can also enable its file picker in compatible apps. A separate picker choice takes precedence. To reverse the automatic choice, select the previous folder app and start a fresh desktop portal session. [Picker setup and recovery](files/README.md#use-files-from-another-app)
+
+Use **Keyboard shortcuts** in Lumen Settings to review current assignments. With the matching Lumen integrations active, **Super+Space** opens Search, **Super+Esc** opens System activity, **Super+P** opens the display switcher and **Super+V** opens the clipboard view. Global keys depend on your existing assignments. You can return a group to Plasma independently. For example, run `lumen-desktop-setup --restore-system-shortcuts` to return the system-monitor shortcut. Run `lumen-desktop-setup --help` for the individual groups.
 
 ## Troubleshooting
 

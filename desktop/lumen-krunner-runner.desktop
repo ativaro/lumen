@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen KRunner
+Comment=KRunner starts Lumen when you enter a Lumen question
+Comment[de]=KRunner startet Lumen, wenn du eine Lumen-Frage eingibst
+Exec=/usr/bin/gdbus wait --session --activate org.lumen.runner
+Icon=lumen
+Terminal=false
+NoDisplay=true
+Hidden=true

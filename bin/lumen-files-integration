@@ -1,0 +1,171 @@
+#!/usr/bin/python3
+"""Select or restore the Lumen Files integration for the current KDE user."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+KEY = 'org.freedesktop.impl.portal.FileChooser'
+CHOOSER = 'org.freedesktop.impl.portal.desktop.lumen.service'
+MANAGER = 'org.freedesktop.FileManager1.service'
+VALUE = 'lumen;kde;'
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / 'entry'
+        with staged.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(text)
+        staged.replace(path)
+
+
+def preferred(text, value):
+    """Edit just one key in the preferred section, retaining comments and unrelated choices."""
+    lines = text.splitlines(keepends=True)
+    section = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith('['):
+            if section is not None:
+                break
+            if stripped == '[preferred]':
+                section = i + 1
+        elif section is not None and line.partition('=')[0].strip() == KEY:
+            before = line.partition('=')[2].strip()
+            lines[i:i+1] = [KEY + '=' + value + '\n'] if value is not None else []
+            return ''.join(lines), before
+    if value is not None:
+        if section is None:
+            lines.extend(['\n[preferred]\n', KEY + '=' + value + '\n'])
+        else:
+            if section and not lines[section-1].endswith('\n'):
+                lines[section-1] += '\n'
+            lines.insert(section, KEY + '=' + value + '\n')
+    return ''.join(lines), None
+
+
+def configure(action, binary, data, config, state):
+    if action == 'sync':
+        # KService can cache the previous default in the process that set it.
+        # Read the effective association afresh while holding the registration lock.
+        result = subprocess.run([binary/'lumen-default-apps', '--list', 'inode/directory'],
+                                check=True, capture_output=True, text=True, timeout=3)
+        current = json.loads(result.stdout).get('current', [])
+        if len(current) != 1 or not current[0].get('id'):
+            raise ValueError('Cannot determine the current folder manager.')
+        action = 'auto' if current[0]['id'] == 'lumen-files.desktop' else 'release-auto'
+    templates = next((p for p in (binary.parent/'desktop/file-integration',
+                                  binary.parent/'share/lumen/desktop/file-integration') if p.is_dir()), None)
+    receipt = state/'file-integration.json'
+    paths = {'chooser': data/'dbus-1/services'/CHOOSER, 'manager': data/'dbus-1/services'/MANAGER,
+             'descriptor': data/'xdg-desktop-portal/portals/lumen.portal'}
+    conf = config/'xdg-desktop-portal/kde-portals.conf'
+    if receipt.is_symlink():
+        if action in ('auto', 'release-auto'):
+            return
+        raise ValueError('A custom symlink is present. Keeping the current configuration.')
+    saved = json.loads(receipt.read_text()) if receipt.exists() else {}
+    # Older receipts did not say whether the user enabled the chooser explicitly.
+    if action == 'release-auto' and not saved.get('followFolderDefault'):
+        return
+    installed = saved.get('payload', {})
+    interrupted = saved.get('replacing', {}) if saved.get('installing') else {}
+    disabled = state/'file-integration.disabled'
+    automatic = action == 'auto'
+    if automatic and disabled.exists():
+        return
+    if action == 'disable':
+        write(disabled, 'disabled\n')
+    if action in ('disable','remove') and not saved:
+        return
+    if action != 'release-auto' and any(p.is_symlink() for p in [*paths.values(), conf]):
+        if automatic:
+            return
+        raise ValueError('A custom symlink is present. Keeping the current configuration.')
+    if action in ('enable','auto'):
+        if not templates or not (binary/'lumen-file-integration').is_file():
+            raise ValueError('Install the Lumen Files executable and templates first.')
+        if any(c in str(binary) for c in '"\\\n\r'):
+            raise ValueError('Unsupported installation path')
+        payload = {name:(templates/path.name).read_text().replace('%INSTALL_BIN%', str(binary))
+                   for name,path in paths.items()}
+        original = {name:path.read_text() if path.exists() else None for name,path in paths.items()}
+        for name, text in original.items():
+            if text not in (None, payload[name], installed.get(name), interrupted.get(name)):
+                if automatic:
+                    return
+                raise ValueError(f'Existing custom registration at {paths[name]}')
+        if conf.exists():
+            current = conf.read_text()
+        else:
+            roots = [config, *map(Path,os.environ.get('XDG_CONFIG_DIRS','/etc/xdg').split(':')),data,
+                     *map(Path,os.environ.get('XDG_DATA_DIRS','/usr/local/share:/usr/share').split(':'))]
+            candidates = [r/'xdg-desktop-portal'/n for r in roots for n in ('kde-portals.conf','portals.conf')]
+            base = next((p for p in candidates if p.is_file()),None)
+            current = base.read_text() if base else '[preferred]\ndefault=kde\n'
+        updated, prior = preferred(current, VALUE)
+        if automatic and not saved and prior is not None and prior.rstrip(';') not in ('kde', 'lumen;kde'):
+            return
+        if saved and prior != VALUE and not (saved.get('installing') and prior == saved['prior']):
+            if automatic:
+                return
+            raise ValueError('The file chooser preference changed. Keeping your choice.')
+        if saved and not saved.get('installing') and original == payload == installed and current == updated and conf.is_file():
+            if not automatic and saved.get('followFolderDefault'):
+                saved['followFolderDefault'] = False
+                write(receipt, json.dumps(saved))
+            disabled.unlink(missing_ok=True)
+            return
+        if not saved:
+            saved = dict(prior=prior, created=not conf.exists(), previous=original, baseline=current,
+                         followFolderDefault=automatic)
+        elif not automatic:
+            saved['followFolderDefault'] = False
+        # A relocation can stop between the two D-Bus service files. Remember
+        # exactly which registrations the replacement started from.
+        saved.update(payload=payload, replacing=original, installing=True)
+        write(receipt, json.dumps(saved))
+        for name,path in paths.items(): write(path,payload[name])
+        write(conf, updated)
+        saved['installing']=False
+        del saved['replacing']
+        write(receipt,json.dumps(saved))
+        disabled.unlink(missing_ok=True)
+    else:
+        if not conf.is_symlink() and conf.exists():
+            current=conf.read_text()
+            restored, active=preferred(current,saved['prior'])
+            if active==VALUE:
+                expected=preferred(saved['baseline'],VALUE)[0]
+                if saved['created'] and current==expected:conf.unlink()
+                elif current==expected:write(conf,saved['baseline'])
+                else:write(conf,restored)
+        for name,path in paths.items():
+            if not path.is_symlink() and path.is_file() and path.read_text() in (installed.get(name), interrupted.get(name)):
+                if saved['previous'][name] is None:path.unlink()
+                else:write(path,saved['previous'][name])
+        receipt.unlink()
+
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action',choices=('enable', 'disable', 'auto', 'sync', 'remove'))
+    args=parser.parse_args()
+    if args.action == 'sync' and 'kde' not in os.environ.get('XDG_CURRENT_DESKTOP', '').lower().split(':'):
+        parser.exit()
+    state=Path(os.environ.get('XDG_STATE_HOME',Path.home()/'.local/state'))/'lumen'
+    state.mkdir(parents=True,exist_ok=True)
+    try:
+        with (state/'file-integration.lock').open('a') as lock:
+            mode = fcntl.LOCK_EX | fcntl.LOCK_NB if args.action == 'sync' else fcntl.LOCK_EX
+            fcntl.flock(lock, mode)
+            configure(args.action,Path(__file__).resolve().parent,
+                      Path(os.environ.get('XDG_DATA_HOME',Path.home()/'.local/share')),
+                      Path(os.environ.get('XDG_CONFIG_HOME',Path.home()/'.config')),state)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1,str(error)+'\n')

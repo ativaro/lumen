@@ -86,6 +86,9 @@ NOTES_DRAFT_READ = "window.__lumenCaptureNotesDraft?.(); window.__lumenNotesDraf
 
 def _desktop_theme():
     value=QApplication.instance().property('lumenDesign')
+    from appearance_tokens import FROSTED_HOST_THEMES
+    if isinstance(value,str) and value in FROSTED_HOST_THEMES:
+        return FROSTED_HOST_THEMES[value]
     return value if type(value) is str and value in ('glass','graphite','atelier','midnight') else None
 
 

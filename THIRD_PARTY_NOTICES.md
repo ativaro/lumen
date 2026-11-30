@@ -8,6 +8,8 @@ inventory and original notices.
 | Material | Terms and source in this repository |
 |---|---|
 | Native document reader and desktop service | Each Cargo.lock pins the dependencies under `native/document-core/vendor` and `native/service/vendor`. The installed inventory names every vendored package, version and license expression, including build dependencies and empty placeholders for unused targets. For ring it includes the BoringSSL and other component notices. |
+| Calculator arithmetic and unit conversions | fend-core 1.5.9, MIT. [Original license](native/service/vendor/fend-core/LICENSE.md) |
+| Desktop service access to D-Bus | dbus 0.9.12 and libdbus-sys 0.2.7, available under MIT or Apache-2.0. The Rust bindings use the system libdbus library. [MIT notice](native/service/vendor/dbus/LICENSE-MIT) · [Apache license](native/service/vendor/dbus/LICENSE-APACHE) |
 | Adobe Glyph List data used in the PDF reader | BSD-3-Clause, © Adobe. [Notice](packaging/licenses/Adobe-Glyph-List.txt) |
 | Unicode character data used by memory, persona and notebook | Unicode License v3. [Notice](native/service/vendor/unicode-ident/LICENSE-UNICODE) |
 | DM Sans | SIL Open Font License 1.1. [Font authors and license](files/fonts/OFL.txt) |

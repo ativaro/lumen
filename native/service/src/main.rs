@@ -22,8 +22,10 @@ mod memory;
 mod notebook;
 mod persona;
 mod recall;
+mod self_info;
 mod store;
 mod texts;
+mod transfers;
 mod turn;
 
 use std::fs::{File, OpenOptions, Permissions};
@@ -411,7 +413,12 @@ async fn engine_request(
     if op == "memory.learn" {
         return learning::learn(engines, stream, request, leftover).await;
     }
-    let mut answer = if op == "engine.info" {
+    let mut answer = if op == "transfer.claim_resume" {
+        transfers::claim(&request, &texts::Texts::of(&request)).await.unwrap_or_else(engine::Failure::answer)
+    } else if op == "desktop.info" {
+        tokio::task::spawn_blocking(move || self_info::desktop_info(&request))
+            .await.unwrap_or_else(|_| json!({"error":"unavailable"}))
+    } else if op == "engine.info" {
         turn::info(&request)
     } else if op.starts_with("persona.") {
         persona::once(&op, &request, &texts::Texts::of(&request)).await
@@ -533,7 +540,7 @@ fn serve() -> Result<(), String> {
                 if let Some(request) = request.as_ref().filter(|r| {
                     r["v"] == json!(VERSION)
                         && r["op"].as_str().is_some_and(|op| {
-                            op == "memory.learn"
+                            matches!(op, "memory.learn" | "transfer.claim_resume" | "desktop.info")
                                 || ["engine.", "persona.", "bridge."]
                                     .iter()
                                     .any(|prefix| op.starts_with(prefix))

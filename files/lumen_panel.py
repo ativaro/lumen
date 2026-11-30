@@ -9,7 +9,7 @@ import re
 import sqlite3
 import subprocess
 
-from lumen_store import STATES, VISIBLE_TASKS, Store, state_path
+from lumen_paths import state_path
 
 
 def valid_task(value):
@@ -43,6 +43,7 @@ def applications():
 
 
 def snapshot(directory=None, task_limit=None):
+    from lumen_store import STATES, VISIBLE_TASKS
     if task_limit is not None and (type(task_limit) is not int or not 1 <= task_limit <= 1000):
         raise ValueError('Invalid task limit')
     directory = Path(directory) if directory is not None else state_path()
@@ -85,14 +86,21 @@ def snapshot(directory=None, task_limit=None):
 
 def main():
     import argparse
+    def app_id(value):
+        from lumen_apps import catalogue
+        if value not in {row[0] for row in catalogue(include_utilities=True)}:
+            raise argparse.ArgumentTypeError(tr('Unbekannte App'))
+        return value
     parser = argparse.ArgumentParser(description='Lumen-Panel')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--language', action='store_true')
     group.add_argument('--snapshot', action='store_true')
     group.add_argument('--bar-snapshot', action='store_true')
+    group.add_argument('--menu-reads', action='store_true')
     group.add_argument('--topbar-page')
     group.add_argument('--topbar-reader', type=int)
     group.add_argument('--topbar-note', type=int)
+    group.add_argument('--topbar-files-view', choices=('transfers','downloads'))
     group.add_argument('--topbar-transfer', type=valid_task)
     group.add_argument('--system-snapshot', action='store_true')
     group.add_argument('--system-topic', choices=['network', 'audio', 'activity', 'recent'])
@@ -103,11 +111,10 @@ def main():
     group.add_argument('--notification-own-popups', action='store_true')
     group.add_argument('--notification-action', choices=['open','discuss','read','unread','archive','restore','later','now','resolve','reopen'])
     parser.add_argument('--notification-id')
-    group.add_argument('--control', choices=['volume', 'brightness', 'mute', 'search', 'network', 'proxy', 'audio', 'bluetooth', 'firewall', 'display', 'appearance', 'hardware', 'desktop-settings', 'lock'])
+    group.add_argument('--control', choices=['volume', 'brightness', 'mute', 'search', 'network', 'network-profiles', 'network-editor', 'hotspot', 'hidden-wifi', 'wireguard-import', 'proxy', 'audio', 'bluetooth', 'firewall', 'display', 'appearance', 'hardware', 'desktop-settings', 'lock'])
     parser.add_argument('--value', type=int)
     parser.add_argument('--task-limit', type=int, choices=range(1,1001), metavar='1..1000')
-    from lumen_apps import catalogue
-    group.add_argument('--open-app', choices=[item[0] for item in catalogue(include_utilities=True)])
+    group.add_argument('--open-app', type=app_id, metavar='APP')
     group.add_argument('--open-task', type=valid_task)
     group.add_argument('--dismiss-task', type=valid_task)
     group.add_argument('--open-page', choices=['chat', 'files', 'system', 'tasks', 'settings', 'projects'])
@@ -116,6 +123,9 @@ def main():
     group.add_argument('--conversation', action='store_true')
     group.add_argument('--settings', action='store_true')
     args = parser.parse_args()
+    if args.menu_reads:
+        from topbar_menu_reads import serve
+        serve();return
     if args.conversation:
         from topbar_conversation import main
         main();return
@@ -134,6 +144,14 @@ def main():
         subprocess.Popen([sys.executable,str(Path(__file__).with_name('topbar_context.py')),
             'page' if args.topbar_page else 'reader',str(args.topbar_page or args.topbar_reader)],
             start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        return
+    if args.topbar_files_view:
+        from lumen_launch import executable
+        from PySide6.QtCore import QStandardPaths
+        target = '--transfers' if args.topbar_files_view == 'transfers' else QStandardPaths.writableLocation(QStandardPaths.DownloadLocation)
+        if target:
+            subprocess.Popen([executable('lumen-files'),target], start_new_session=True,
+                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         return
     if args.topbar_transfer:
         from lumen_launch import executable
@@ -159,6 +177,7 @@ def main():
     if args.language:
         print(json.dumps({'language': language()})); return
     if args.dismiss_task:
+        from lumen_store import Store
         error = ''
         try: Store().dismiss_task(args.dismiss_task)
         except (OSError, sqlite3.Error, ValueError) as exc: error = tr('Aufgabe konnte nicht geschlossen werden. ') + str(exc)[:200]

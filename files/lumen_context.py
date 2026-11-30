@@ -2,17 +2,24 @@
 from lumen_i18n import worker_process, tr
 from pathlib import Path
 import shutil
-from clipboard_image import protected_clipboard
+from clipboard_image import protected_clipboard, screen_attachment
 import tempfile
-from PySide6.QtCore import QObject, QProcess, QTimer
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QPushButton, QCheckBox, QMenu
+from PySide6.QtCore import QIODevice, QMimeData, QObject, QProcess, QSaveFile, QTimer
+from PySide6.QtGui import QImage
+from lumen_file_picker import choose_local_files, choose_local_path
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QCheckBox, QMenu
 from lumen_setup import executable
+from lumen_launch import executable as lumen_executable
 
 
 class ContextTools(QObject):
     def __init__(self, panel, layout):
         super().__init__(panel); self.panel = panel; self.process = None; self.temp = None; self.recording = False
         panel.composer.image_handler = self.image
+        self.capture_dir = None
+        self.context_version = 0
+        if hasattr(panel.backend, 'sessionChanged'):
+            panel.backend.sessionChanged.connect(self.session_changed)
         row = QHBoxLayout(); layout.addLayout(row)
         for title, callback in [(tr('Dateien'), self.files), (tr('Bildschirm'), self.screenshot)]:
             button = QPushButton(title); button.clicked.connect(callback); row.addWidget(button)
@@ -20,6 +27,10 @@ class ContextTools(QObject):
         menu = QMenu(more)
         menu.addAction(tr('Lumen begleitet mich'), self.companion)
         menu.addAction(tr('Zwischenablage einfügen'), self.clipboard)
+        capture_actions = menu.addMenu(tr('Bildschirmaufnahme'))
+        capture_actions.addAction(tr('Bild kopieren'), lambda: self.use_capture(False))
+        capture_actions.addAction(tr('Bild speichern …'), lambda: self.use_capture(True))
+        menu.aboutToShow.connect(lambda: capture_actions.menuAction().setVisible(bool(self.last_capture())))
         self.voice = menu.addAction(tr('Diktieren'), self.dictate)
         menu.addSeparator()
         menu.addAction(tr('Kontext entfernen'), self.clear)
@@ -36,7 +47,7 @@ class ContextTools(QObject):
 
     def files(self):
         if self.panel.backend.busy: return
-        paths, _ = QFileDialog.getOpenFileNames(self.panel, tr('Kontext auswählen'), self.panel.backend.directory)
+        paths = choose_local_files(self.panel, tr('Kontext auswählen'), self.panel.backend.directory)
         if paths: self.panel.paths = list(dict.fromkeys(self.panel.paths + paths)); self.panel.update_context()
 
     def companion(self):
@@ -48,30 +59,87 @@ class ContextTools(QObject):
         try: launch('companion')
         except (OSError, ValueError) as error: self.panel.show_error(str(error))
 
+    def session_changed(self, *_):
+        self.context_version += 1
+
     def screenshot(self):
         if self.process is not None or self.panel.backend.busy: return
-        if not shutil.which('spectacle'):
-            self.panel.show_error(tr('Für die Bereichsauswahl wird Spectacle benötigt.')); return
-        path, _ = QFileDialog.getSaveFileName(self.panel, tr('Bildschirmkontext speichern'), self.panel.backend.directory + '/lumen-kontext.png', 'PNG (*.png)')
-        if not path: return
+        try:
+            capture = lumen_executable('lumen-region')
+        except FileNotFoundError:
+            self.panel.show_error(tr('Die Lumen-Bereichsauswahl fehlt. Bitte prüfe die Installation.'))
+            return
+        if len(self.panel.paths) >= 24:
+            self.panel.show_error(tr('Bitte höchstens 24 Anhänge hinzufügen.'))
+            return
+        try:
+            folder = tempfile.TemporaryDirectory(prefix='lumen-screen-')
+        except OSError as error:
+            self.panel.show_error(str(error))
+            return
+        self.capture_dir = folder
+        path = Path(folder.name) / 'capture.png'
+        version = self.context_version
         def captured(code, output):
-            if code == 0 and Path(path).is_file():
-                self.panel.paths = list(dict.fromkeys(self.panel.paths + [path])); self.panel.update_context()
-            elif code: self.panel.show_error(tr('Bildschirmaufnahme abgebrochen oder fehlgeschlagen.'))
-        self.start('spectacle', ['-b', '-r', '-n', '-o', path], captured)
+            try:
+                if version != self.context_version or self.panel.backend.busy:
+                    return
+                if code not in (0, 2):
+                    self.panel.show_error(tr('Der Bildschirmbereich konnte nicht aufgenommen werden.'))
+                    return
+                if code or not path.is_file() or not path.stat().st_size:
+                    self.panel.status.setText(tr('Keine Bildschirmaufnahme angehängt.'))
+                    return
+                if path.stat().st_size > 32 * 1024**2:
+                    raise ValueError(tr('Der Bildanhang darf höchstens 32 MiB groß sein.'))
+                mime = QMimeData()
+                mime.setData('image/png', path.read_bytes())
+                if self.image(mime, screen=True):
+                    self.panel.status.setText(tr('Bildschirmaufnahme angehängt.'))
+            except (ValueError, OSError) as error:
+                self.panel.show_error(str(error))
+            finally:
+                folder.cleanup()
+                self.capture_dir = None
+        self.start(capture, [str(path)], captured)
 
     def clear(self):
         if not self.panel.backend.busy: self.panel.paths = []; self.panel.drive_context = {}; self.panel.update_context()
 
-    def image(self, mime):
+    def last_capture(self):
+        return next((p for p in reversed(getattr(self.panel, 'paths', [])) if screen_attachment(p)), None)
+
+    def use_capture(self, save_as):
+        path = self.last_capture()
+        if not path:
+            return
+        try:
+            if save_as:
+                target = choose_local_path(self.panel, tr('Bild speichern …'), 'Bildschirmaufnahme.png', 'PNG (*.png)', mode='save')
+                if not target:
+                    return
+                data = Path(path).read_bytes()
+                output = QSaveFile(target)
+                if not output.open(QIODevice.WriteOnly) or output.write(data) != len(data) or not output.commit():
+                    raise OSError(output.errorString())
+            else:
+                image = QImage(path)
+                if image.isNull():
+                    raise ValueError(tr('Die Aufnahme konnte nicht gelesen werden.'))
+                QApplication.clipboard().setImage(image)
+        except (OSError, ValueError) as error:
+            self.panel.show_error(str(error))
+
+    def image(self, mime, *, screen=False):
         if self.panel.backend.busy: return
         if len(self.panel.paths)>=24:
             self.panel.show_error(tr('Bitte höchstens 24 Anhänge hinzufügen.')); return
         from clipboard_image import save
         try:
-            path=save(mime)
+            path=save(mime, screen=screen)
             if path and path not in self.panel.paths:
                 self.panel.paths.append(path); self.panel.update_context()
+            return path
         except (OSError,ValueError,TypeError) as error: self.panel.show_error(str(error))
 
     def clipboard(self):
@@ -144,4 +212,6 @@ class ContextTools(QObject):
         if self.conversation: self.conversation.stop()
         if self.process:
             proc = self.process; self.process = None; proc.kill(); proc.waitForFinished(1000); proc.deleteLater()
+        if self.capture_dir:
+            self.capture_dir.cleanup(); self.capture_dir = None
         self.recording = False; self.cleanup()

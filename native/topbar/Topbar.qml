@@ -47,6 +47,14 @@ Window {
     flags:Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     property var stateData:panelData.snapshot
     readonly property var colors:stateData.palette
+    readonly property bool wantsFrost: colors?.frosted === true
+    readonly property int frostRadius: (colors?.radius || 10) + 7
+    property bool frostedBackdrop: false
+    component PanelSurface: PanoramaSurface {
+        colors: bar.colors
+        frostedBackdrop: bar.frostedBackdrop
+    }
+    onWantsFrostChanged: if (ready) Qt.callLater(mask)
     property int visibleMenus:appMenu.entries.length
     property bool showContext:true
     property bool showStatus:true
@@ -78,7 +86,7 @@ Window {
             const remaining=Math.floor(focusSeconds/60).toString().padStart(2,"0")+":"+(focusSeconds%60).toString().padStart(2,"0")
             return {section:"focus",text:focusSeconds?t(activity.focus.state==="paused"?"Fokus pausiert":"Fokus")+" · "+remaining:t("Fokuszeit beendet"),icon:"chronometer"}
         }
-        if(stateData.operations?.transfer)return {section:"operations",text:t("Übertragungen"),icon:"folder-upload"}
+        if(stateData.operations?.transfer || panelData.applicationProgress.entries.length)return {section:"operations",text:t("Übertragungen"),icon:"folder-upload"}
         const player=panelData.players.find(p=>p.playing)
         if(player)return {section:"media",text:player.title||t("Wiedergabe"),icon:"media-playback-start"}
         if(activity.update?.pending)return {section:"update",text:t("Update bereit"),icon:"system-software-update"}
@@ -87,8 +95,10 @@ Window {
     }
     Notifications.Settings {id:notificationSettings;live:true}
     function showActivity(page){
-        const same=activityPopup.page===page
-        activityPopup.page=page;activityPopup.section=statusSection
+        const targetPage=page==="transfers"?"status":page
+        const section=page==="transfers"?"operations":statusSection
+        const same=activityPopup.page===targetPage && (page!=="transfers" || activityPopup.section===section)
+        activityPopup.page=targetPage;activityPopup.section=section
         toggleMenu(activityPopup,same)
     }
     function t(source){return stateData.labels?.[source] || source}
@@ -128,8 +138,7 @@ Window {
             const available=(twoRows?systemRow.x-12:systemRow.x-activityButton.width-300-24)-appRow.x-quickRow.implicitWidth-12
             appLabelWidth=Math.max(40,Math.min(appName.naturalWidth,180,available-total-8))
             const space=available-appLabelWidth-4
-            visibleMenus=menuButtons.count
-            if(total>space){let used=overflowButton.implicitWidth;visibleMenus=0;for(let i=0;i<menuButtons.count;i++){const b=menuButtons.itemAt(i);if(!b||used+b.implicitWidth>space)break;used+=b.implicitWidth;visibleMenus++}}
+            visibleMenus=menusThatFit(total,space)
             showContext=false
             Qt.callLater(mask);return
         }
@@ -149,10 +158,19 @@ Window {
         const menuSpace=rightEdge-appRow.x-14
         appLabelWidth=Math.max(40,Math.min(appName.naturalWidth,180,menuSpace-total-8))
         let availableMenus=menuSpace-(appName.visible?appLabelWidth+4:0)-quickRow.implicitWidth
-        visibleMenus=menuButtons.count
-        if(total>availableMenus){let used=overflowButton.implicitWidth;visibleMenus=0;for(let i=0;i<menuButtons.count;i++){const b=menuButtons.itemAt(i);if(!b || used+b.implicitWidth>availableMenus)break;used+=b.implicitWidth;visibleMenus++}}
+        visibleMenus=menusThatFit(total,availableMenus)
         showContext=total+appLabelWidth+quickRow.implicitWidth+160<menuSpace
         Qt.callLater(mask)
+    }
+    function menusThatFit(total,available){
+        if(total<=available)return menuButtons.count
+        let used=overflowButton.implicitWidth
+        for(let i=0;i<menuButtons.count;i++){
+            const button=menuButtons.itemAt(i)
+            if(!button || used+button.implicitWidth>available)return i
+            used+=button.implicitWidth
+        }
+        return menuButtons.count
     }
     readonly property var barMenus:[quickMenu,launcher,systemPopup,networkPopup,audioPopup,overflow,windowMenu,trayPopup,calendar,askPopup,contextDrawer,activityPopup]
     function closeOtherMenus(keep){
@@ -225,17 +243,19 @@ Window {
     Connections {target:appMenu;function onOpenedChanged(){if(appMenu.opened)restoreFocus.stop();else{overflow.close();restoreFocus.restart()}Qt.callLater(bar.dismissIfInactive)}}
     Connections {target:trayModel;function onChanged(){Qt.callLater(bar.fit)}function onOpenedChanged(){if(trayModel.opened)restoreFocus.stop();else restoreFocus.restart();Qt.callLater(bar.dismissIfInactive)}}
     Connections {target:panelData;function onChanged(){bar.now=Date.now();Qt.callLater(bar.fit)}function onShowAppsRequested(name){if(name===bar.screen.name){bar.showLauncher(false)}}
+        function onShowClipboardRequested(name){if(name===bar.screen.name)activityPopup.clipboardShortcut()}
         function onNoteAttached(action,note){if(action===bar.notePendingAction){questionState.note=note;bar.notePendingAction=""}}
         function onControlFailed(action){if(action===bar.notePendingAction)bar.notePendingAction=""}}
-    Rectangle {
-        visible:!bar.classic;width:bar.width;height:bar.barSize+(bar.conversationOpen?bar.conversationHeight:0);color:bar.colors.window
+    PanelSurface {
+        border.width:0
+        visible:!bar.classic;width:bar.width;height:bar.barSize+(bar.conversationOpen?bar.conversationHeight:0)
         Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:1;color:bar.colors.border}
         Rectangle {visible:bar.deck;x:16;y:64;width:parent.width-32;height:1;color:bar.colors.border}
     }
-    Rectangle {
+    PanelSurface {
         id:leftIsland;objectName:"leftIsland";visible:bar.classic
-        x:12;y:12;height:bar.conversationOpen?bar.barSize-24+bar.conversationHeight:activityPopup.visible?activityPopup.y+activityPopup.height-12:bar.barSize-24;width:bar.width-24
-        radius:(bar.colors.radius||10)+7;bottomLeftRadius:launcher.visible?0:radius;bottomRightRadius:(quickMenu.visible || systemPopup.visible || networkPopup.visible || audioPopup.visible)?0:radius;color:bar.colors.window;border.color:bar.colors.border
+        x:12;y:12;height:bar.conversationOpen?bar.barSize-24+bar.conversationHeight:activityPopup.visible && !activityPopup.clipboardOnly?activityPopup.y+activityPopup.height-12:bar.barSize-24;width:bar.width-24
+        radius:(bar.colors.radius||10)+7;bottomLeftRadius:launcher.visible?0:radius;bottomRightRadius:(quickMenu.visible || systemPopup.visible || networkPopup.visible || audioPopup.visible)?0:radius
     }
     MouseArea {
         x:bar.classic?12:0;y:bar.classic?12:0;width:bar.width-2*x;height:bar.barSize-2*y
@@ -367,7 +387,7 @@ Window {
             BarButton {id:trayMore;objectName:"trayMoreButton";colors:bar.colors;text:bar.t("Hintergrund-Apps");glyph:"arrow-down";iconOnly:true;visible:bar.shownTray<bar.activeTray.length || bar.hasPassiveTray;onClicked:bar.toggleMenu(trayPopup)}
             BarButton {key:!bar.classic;objectName:"askButton";colors:bar.colors;text:bar.t("Lumen fragen oder suchen");glyph:"search";iconOnly:true;visible:!bar.expandedComposer;onClicked:if(bar.toggleMenu(askPopup))popupComposer.focusInput()}
             BarButton {key:!bar.classic;objectName:"compactDictateButton";colors:bar.colors;text:bar.t("Mit Lumen sprechen");glyph:"microphone-sensitivity-high";iconOnly:true;visible:!bar.expandedComposer;onClicked:{bar.openConversation();panelData.conversation.call("voice")}}
-            BarButton {colors:bar.colors;text:bar.t("Übertragungen")+(bar.stateData.operations?.transfer?" · "+bar.stateData.operations.transfer.count:"");glyph:"folder-upload";iconOnly:true;visible:!bar.classic && !!bar.stateData.operations?.transfer;onClicked:panelData.launch("transfer",bar.stateData.operations.transfer.id)}
+            BarButton {colors:bar.colors;text:bar.t("Übertragungen")+(bar.stateData.operations?.transfer?" · "+bar.stateData.operations.transfer.count:"");glyph:"folder-upload";iconOnly:true;visible:!bar.classic && (!!bar.stateData.operations?.transfer || panelData.applicationProgress.entries.length>0);onClicked:bar.showActivity("transfers")}
             BarButton {colors:bar.colors;text:bar.t("Aufnahme in Audio Studio");glyph:"media-record";iconOnly:true;visible:!bar.classic && !!bar.stateData.operations?.audio;onClicked:panelData.launch("app","meetings")}
             BarButton {key:!bar.classic;objectName:"systemErrorButton";colors:bar.colors;text:bar.t(panelData.error);glyph:"dialog-warning";iconOnly:true;visible:!!panelData.error;onClicked:bar.toggleMenu(systemPopup)}
             BarButton {id:networkButton;objectName:"networkButton";key:!bar.classic;colors:bar.colors;text:bar.t("Netzwerk");glyph:"network-wireless";iconOnly:true;visible:bar.showStatus;current:quickMenu.visible && bar.quickTopic==="network";onClicked:bar.quick("network")}
@@ -415,11 +435,11 @@ Window {
         onVisibleChanged:Qt.callLater(bar.mask)
         onOpened:restoreFocus.stop()
         onClosed:{Qt.callLater(bar.mask);restoreFocus.restart()}
-        background:Rectangle {color:bar.colors.window;radius:bar.colors.radius||12;border.color:bar.colors.border}
+        background:PanelSurface {radius:bar.colors.radius||12}
     }
-    component DockedBackground:Rectangle {
-        color:bar.colors.window;radius:bar.colors.radius||10;topLeftRadius:0;topRightRadius:0;border.color:bar.colors.border
-        Rectangle {x:1;y:0;width:parent.width-2;height:2;color:parent.color}
+    component DockedBackground:PanelSurface {
+        radius:bar.colors.radius||10;topLeftRadius:0;topRightRadius:0
+        Rectangle {visible:!bar.frostedBackdrop;x:1;y:0;width:parent.width-2;height:2;color:parent.color}
     }
     component DockedPopup:BarPopup {
         followFocus:true
@@ -491,9 +511,13 @@ Window {
     }
     ActivityMenu {
         id:activityPopup;objectName:"activityPopup";parent:bar.contentItem
-        width:bar.classic?bar.width-24:Math.min(980,bar.width-24);x:(bar.width-width)/2;y:bar.classic?bar.barSize-12:bar.barSize+6;connected:bar.classic
+        width:clipboardOnly?Math.min(430,bar.width-24):bar.classic?bar.width-24:Math.min(980,bar.width-24);x:(bar.width-width)/2;y:clipboardOnly?bar.dockedMenuY:bar.classic?bar.barSize-12:bar.barSize+6;connected:bar.classic && !clipboardOnly
         heightLimit:Math.max(100,bar.screen.height-bar.barSize-24)
         colors:bar.colors;controller:panelData;windows:windowState;notifications:notificationSettings;translate:bar.t;now:bar.now
+        onClipboardHelpRequested:{
+            activityPopup.page="clipboard"
+            bar.toggleMenu(activityPopup,false)
+        }
         onGeometryUpdated:Qt.callLater(bar.mask)
         onOpened:restoreFocus.stop()
         onClosed:restoreFocus.restart()

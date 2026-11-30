@@ -174,6 +174,25 @@ class SetupDialogTest(unittest.TestCase):
         environment = patch.dict(os.environ, {'LUMEN_DATA': state.name})
         environment.start(); self.addCleanup(environment.stop)
 
+    def test_welcome_opens_selected_document_without_provider_setup(self):
+        from PySide6.QtCore import QSettings
+        from setup_dialog import WelcomeDialog
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(tmp+'/prefs.ini', QSettings.IniFormat)
+            dialog = WelcomeDialog(settings=settings)
+            self.assertTrue(dialog.open_button.isDefault())
+            filename = str(Path(tmp)/'A document.pdf')
+            with patch('tools_reader.document_path', side_effect=['', filename]), patch('setup_dialog.QProcess.startDetached', return_value=(True, 42)) as launch:
+                dialog.open_document()
+                launch.assert_not_called()
+                dialog.open_document()
+                program, arguments = launch.call_args.args
+                self.assertEqual(Path(program).name, 'lumen-reader')
+                self.assertEqual(arguments, [filename])
+            self.assertTrue(settings.value('setupSeen', type=bool))
+            self.assertFalse(settings.value('setupCompleted', False, type=bool))
+            dialog.deleteLater()
+
     @classmethod
     def setUpClass(cls):
         from app import create_app
@@ -232,7 +251,7 @@ class SetupDialogTest(unittest.TestCase):
             self.assertTrue(settings.value('setupSeen', type=bool))
             self.assertFalse(settings.value('setupCompleted', False, type=bool))
             from setup_dialog import offer_setup
-            with patch('setup_dialog.QSettings', return_value=settings), patch('setup_dialog.open_setup') as opened:
+            with patch('setup_dialog.QSettings', return_value=settings), patch('setup_dialog.WelcomeDialog') as opened:
                 offer_setup(None); opened.assert_not_called()
                 settings.setValue('setupSeen', False)
                 offer_setup(None); opened.assert_called_once()

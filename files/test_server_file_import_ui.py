@@ -174,7 +174,7 @@ class ImportUITest(unittest.TestCase):
 
     def test_missing_or_foreign_native_lease_never_opens_a_picker(self):
         from server_file_import_ui import start_import
-        with patch.object(QFileDialog, 'getOpenFileName', side_effect=AssertionError('No picker')):
+        with patch('server_file_import_ui.choose_local_path', side_effect=AssertionError('No picker')):
             for context in (None, SimpleNamespace(**dict(vars(self.context),window=QWidget()))):
                 with self.subTest(context=context),self.assertRaises(ValueError):
                     start_import(self.window,context,root=self.base/'tools')
@@ -183,7 +183,7 @@ class ImportUITest(unittest.TestCase):
     def test_denied_native_guard_never_enters_file_selection(self):
         for value in (False,0,'not ready'):
             self.context.check=lambda:value
-            with self.subTest(value=value),patch.object(QFileDialog,'getOpenFileName',side_effect=AssertionError('Guard must deny before picker')):
+            with self.subTest(value=value),patch('server_file_import_ui.choose_local_path',side_effect=AssertionError('Guard must deny before picker')):
                 with self.assertRaises(ValueError):self.start()
         self.assertEqual(self.calls,[]);self.assertEqual(len(self.registry.history()),1)
 

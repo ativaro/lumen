@@ -49,6 +49,41 @@ class SystemUITest(unittest.TestCase):
         self.assertEqual(self.controller.data['metrics'][0]['value'],'—')
         self.assertEqual(self.controller.data['devices'],[])
 
+    def test_process_filter_and_confirmation_survive_reordering_and_pid_reuse(self):
+        data = sample()
+        data['processes'] = [dict(pid=100000+i, name='worker '+str(i), start=str(i+1),
+                                  cpu=100-i, memory=1200) for i in range(100)]
+        self.controller.accept(data)
+        self.controller.page_processes(True)
+        self.assertEqual(self.controller.processList['rows'][0]['pid'],100008)
+        self.controller.search_processes('WORKER 99')
+        row, = self.controller.processList['rows']
+        self.assertTrue(self.controller.select_process(row['pid'],row['start']))
+        self.controller.confirm_force()
+        self.assertEqual(self.controller.processAction['phase'],'confirm')
+        self.controller.search_processes(str(row['pid']))
+        data['processes'][-1].update(start='140',name='replacement')
+        self.controller.accept(data)
+        with patch.object(self.controller.process_worker,'run') as run:
+            self.controller.execute_process_action()
+            args, finished = run.call_args.args
+            self.assertEqual(args, ['--terminate','100099','100'])
+            self.controller.execute_process_action()
+            run.assert_called_once()
+            finished({'status':'pending'})
+            self.assertEqual(self.controller.processAction['phase'],'pending')
+            self.controller.execute_process_action()
+            run.assert_called_once()
+            self.controller.confirm_force()
+            self.assertIn('worker 99', self.controller.processAction['title'])
+            self.controller.execute_process_action()
+            self.assertEqual(run.call_args.args[0], ['--force','100099','100'])
+            run.call_args.args[1]({'status':'gone'})
+            self.assertEqual(self.controller.processAction['phase'],'done')
+        self.assertFalse(self.controller.select_process(100099,'100'))
+        self.controller.search_processes('absent')
+        self.assertFalse(self.controller.processList['rows'])
+
     def test_stale_and_paused_are_explicit(self):
         self.controller.last_received=time.monotonic()-10; self.controller.refresh()
         self.assertTrue(self.controller.data['stale'])

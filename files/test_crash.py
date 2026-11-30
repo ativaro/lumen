@@ -123,6 +123,38 @@ time.sleep(.05)
             self.assertEqual(crash.recoveries('search'), [])
             self.assertTrue(any('File' in (p/'stderr.log').read_text() for p in crash.directory().iterdir()))
 
+    def test_prepared_search_only_monitors_after_first_use(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA':tmp}), patch.object(crash, 'notify', return_value=None) as notice:
+            script = Path(tmp)/'desktop.py'
+            command = [sys.executable, str(script), '--prepare-search']
+            idle = "import os, signal, time\ntime.sleep(.2)\n"
+            script.write_text(idle + "os.kill(os.getpid(), signal.SIGKILL)")
+            self.assertEqual(crash.monitor(command, 'lumen', hang_after=.05, poll=.01), -signal.SIGKILL)
+            notice.assert_not_called()
+            self.assertEqual(list(crash.directory().iterdir()), [])
+            script.write_text(idle + "os.write(int(os.environ['LUMEN_HEARTBEAT_FD']), b'1')\nos.kill(os.getpid(), signal.SIGKILL)")
+            self.assertEqual(crash.monitor(command, 'lumen', hang_after=.05, poll=.01), -signal.SIGKILL)
+            notice.assert_called_once()
+            self.assertEqual(crash.recoveries('lumen')[0][1]['status'], 'crashed')
+
+    def test_unused_search_preparations_preserve_older_recoveries(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA':tmp}):
+            previous = {}
+            for index in range(21):
+                entry = crash.directory()/f'run-old-{index:02}'
+                entry.mkdir()
+                crash.write_json(entry/'report.json', {'app':'lumen', 'status':'interrupted'})
+                crash.write_json(entry/'state.json', {'draft':f'recover {index}'})
+                previous[entry] = (entry/'state.json').read_bytes()
+            script = Path(tmp)/'desktop.py'
+            script.write_text('pass')
+            command = [sys.executable, str(script), '--prepare-search']
+            for _ in range(2): self.assertEqual(crash.monitor(command, 'lumen', poll=.01), 0)
+            self.assertEqual({p:(p/'state.json').read_bytes() for p in crash.directory().iterdir()}, previous)
+            script.write_text("import os\nos.write(int(os.environ['LUMEN_HEARTBEAT_FD']), b'1')")
+            self.assertEqual(crash.monitor(command, 'lumen', poll=.01), 0)
+            self.assertEqual(len(list(crash.directory().iterdir())), 19)
+
     def test_logging_out_is_a_close_and_offers_no_recovery(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp}), patch.object(crash, 'notify') as notify:
             script = "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"

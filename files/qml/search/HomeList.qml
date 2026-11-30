@@ -18,7 +18,13 @@ ColumnLayout {
         LumenButton { theme: root.theme; quiet: true; implicitHeight: 30; leftPadding: 6; rightPadding: 6; font.pixelSize: Math.max(11,root.theme.fontSize-6); text: root.controller.text("Alle anzeigen") + " →"; visible: root.rows.length > root.limit; onClicked: root.showAll() }
     }
     Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Qt.alpha(root.theme.border,0.6) }
-    Label { Layout.fillWidth: true; visible: root.rows.length === 0; text: root.controller.text(root.kind === "tasks" ? "Noch keine Aufträge." : root.kind === "recent" ? "Hier erscheinen zuletzt geöffnete Dateien." : "Hier erscheinen deine Gespräche."); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.theme.muted; font.pixelSize: root.theme.fontSize-1; Layout.topMargin: 18; Layout.bottomMargin: 18 }
+    Label {
+        readonly property string historyError: root.kind === "sessions" ? root.controller.historyError : ""
+        Layout.fillWidth: true; visible: root.rows.length === 0 || historyError.length > 0
+        text: historyError || root.controller.text(root.kind === "tasks" ? "Noch keine Aufträge." : root.kind === "recent" ? "Hier erscheinen zuletzt geöffnete Dateien." : "Hier erscheinen deine Gespräche.")
+        textFormat: Text.PlainText; wrapMode: Text.Wrap; color: root.theme.muted; font.pixelSize: root.theme.fontSize-1
+        Layout.topMargin: 18; Layout.bottomMargin: 18
+    }
     Repeater {
         model: root.rows.slice(0,root.limit)
         ColumnLayout {

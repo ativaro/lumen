@@ -48,8 +48,8 @@ from desktop_backend import DesktopBackend
 DesktopBackend.refresh_sessions = lambda *_: None
 
 class Probe(desktop.LumenWindow):
-    def __init__(self, path):
-        super().__init__(path)
+    def __init__(self, path, **options):
+        super().__init__(path, **options)
         from system_app import SystemController, Activation
         from system_window import SystemWindow
         from tools_sound import Sound

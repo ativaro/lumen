@@ -1,5 +1,6 @@
 """Explicit topbar handoffs and read-only summaries of current operations."""
 import base64
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -12,27 +13,51 @@ from urllib.parse import urlsplit
 
 
 def transfer_snapshot(directory, now=None):
-    path = Path(directory) / 'lumen.sqlite3'
+    root = Path(directory)
+    path = root / 'lumen.sqlite3'
+    if not path.is_file():
+        return None
     now = time.time() if now is None else now
-    if not path.is_file(): return None
-    with sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.1) as db:
-        rows = db.execute("""SELECT json_extract(value,'$.id'),json_extract(value,'$.action'),
-            json_extract(value,'$.status'),json_extract(value,'$.updated'),json_extract(value,'$.bytes'),json_extract(value,'$.total')
-            FROM settings WHERE key >= 'transfer/' AND key < 'transfer0' AND json_valid(value)""")
-        active = []
-        for row in rows:
-            value = dict(zip(('id','action','status','updated','bytes','total'),row))
-            if (value.get('action') not in ('drive-upload','drive-download','drive-copy')
-                    or value.get('status') not in ('queued','running','cancelling')
-                    or not re.fullmatch(r'[a-f0-9]{32}', str(value.get('id','')))
-                    or type(value.get('updated')) not in (int,float) or not 0 <= now-value['updated'] <= 10
-                    or any(type(value[k]) is not int or value[k]<0 for k in ('bytes','total'))): continue
-            active.append(value)
-    if not active: return None
-    total = sum(v.get('total',0) for v in active if type(v.get('total')) is int and v['total'] > 0)
-    done = sum(min(v.get('bytes',0),v.get('total',0)) for v in active
-               if type(v.get('total')) is int and v['total'] > 0 and type(v.get('bytes')) is int and v['bytes'] >= 0)
-    return dict(id=active[0]['id'], count=len(active), percent=min(100,done*100//total) if total and all(v.get('total',0)>0 for v in active) else None)
+    items = []
+    count = completed_bytes = total_bytes = 0
+    all_sizes_known = True
+    held_leases = None
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=.1)) as db:
+        rows = db.execute("""SELECT key,json_extract(value,'$.id'),json_extract(value,'$.action'),
+            json_extract(value,'$.updated'),json_extract(value,'$.bytes'),json_extract(value,'$.total')
+            FROM settings WHERE key >= 'transfer/' AND key < 'transfer0' AND
+            CASE WHEN json_valid(value) THEN json_extract(value,'$.status') IN ('queued','running','cancelling') ELSE 0 END
+            ORDER BY 4 DESC,key""")
+        for key, identity, action, updated, done, total in rows:
+            if (action not in ('copy','move','download','drive-upload','drive-download','drive-copy')
+                    or not isinstance(identity,str) or not re.fullmatch('[a-f0-9]{32}',identity)
+                    or key != 'transfer/' + identity or type(updated) not in (int,float) or updated > now
+                    or type(done) is not int or done < 0 or type(total) is not int or total < 0):
+                continue
+            # A blocked mount or a large move can keep a live worker quiet. Inspect Linux's
+            # existing flock records without taking a lock away from a newly starting worker.
+            if now - updated > 10:
+                lock = root / ('task-transfer-' + identity + '.lock')
+                try:
+                    info = lock.stat(follow_symlinks=False)
+                    if held_leases is None:
+                        held_leases = {parts[5] for line in Path('/proc/locks').read_text().splitlines()
+                                       if len(parts := line.split()) >= 6 and parts[1:4] == ['FLOCK','ADVISORY','WRITE']}
+                except OSError:
+                    continue
+                if f'{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}' not in held_leases:
+                    continue
+            done = min(done, total)
+            count += 1
+            completed_bytes += done
+            total_bytes += total
+            all_sizes_known = all_sizes_known and total > 0
+            if len(items) < 50:
+                items.append(dict(id=identity, action=action, percent=done*100//total if total else None))
+    if not items:
+        return None
+    return dict(id=items[0]['id'], count=count, items=items,
+                percent=completed_bytes*100//total_bytes if all_sizes_known else None)
 
 
 def recording(nodes, process_ids=()):

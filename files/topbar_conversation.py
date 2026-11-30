@@ -145,7 +145,10 @@ def main():
         nonlocal previous
         try:
             state=controller.recovery_state();state['topbar_note']=controller.note_context
-            if state!=previous:write_json(recovery,state);previous=copy.deepcopy(state)
+            if state != previous:
+                recovery.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                write_json(recovery, state)
+                previous = copy.deepcopy(state)
         except (OSError,ValueError,TypeError):controller.show_error(controller.text('Der Gesprächsentwurf konnte nicht gespeichert werden.'))
     timer=QTimer(app);timer.setInterval(1000);timer.timeout.connect(save);timer.start()
     app.aboutToQuit.connect(save);app.aboutToQuit.connect(controller.shutdown)

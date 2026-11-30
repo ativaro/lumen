@@ -41,6 +41,24 @@ class FilesLayoutTest(unittest.TestCase):
         QTest.qWait(60)
         return w
 
+    def test_removal_follows_the_current_folder_and_device_capabilities(self):
+        device = self.root/'Stick'
+        folder = device/'Fotos'
+        folder.mkdir(parents=True)
+        w = self.show(Window(str(self.root)), 960, 660)
+        row = {'id': '/device/test', 'token': 'test-only', 'name': 'Fotos',
+               'mounts': [str(device)], 'remove': 'PowerOff'}
+        w.devices.rows = {row['id']: row}
+        w.populate_places()
+        w.navigate(str(folder))
+        self.assertTrue(w.device_action.isVisible())
+        self.assertEqual(w.device_action.text(), tr('Sicher entfernen'))
+        row['remove'] = None
+        w.populate_places()
+        self.assertEqual(w.device_action.text(), tr('Aushängen'))
+        w.navigate(str(self.root))
+        self.assertFalse(w.device_action.isVisible())
+
     def test_compact_files_keeps_filter_and_transfer_names_visible(self):
         w = self.show(Window(str(self.root), QSettings(str(self.root/'files.ini'), QSettings.IniFormat),
                              Catalog(Store(self.root/'catalog'))), 1000, 640)

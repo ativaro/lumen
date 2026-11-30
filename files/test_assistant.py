@@ -66,6 +66,81 @@ class AssistantTest(unittest.TestCase):
             finally:
                 backend.shutdown(); backend.deleteLater()
 
+    def test_setup_from_pdf_conversation_preserves_attachment_and_question(self):
+        from assistant import ChatPanel
+        from PySide6.QtCore import QSettings
+        directory = self.state_directory
+        settings = QSettings(directory+'/prefs.ini', QSettings.IniFormat)
+        backend = OpenCodeBackend(directory)
+        panel = ChatPanel(directory, backend=backend, settings=settings)
+        path = Path(directory)/'reading.pdf'
+        path.touch()
+        try:
+            with patch.object(backend, 'refresh_sessions'), patch.object(backend, 'send') as send:
+                panel.begin_context('open', [str(path)])
+                panel.composer.setPlainText('Which page explains this?')
+                with patch('setup_dialog.open_setup') as setup:
+                    panel.model_setup.click()
+                    setup.assert_called_once_with(panel, settings, page=1)
+                self.assertEqual(panel.paths, [str(path)])
+                self.assertEqual(panel.composer.toPlainText(), 'Which page explains this?')
+                send.assert_not_called()
+                self.assertFalse(panel.model_setup.isHidden())
+                settings.setValue('model', 'example/chosen')
+                panel.update_attachment_setup()
+                self.assertTrue(panel.model_setup.isHidden())
+                backend.model_setup_required = True
+                panel.update_attachment_setup()
+                self.assertFalse(panel.model_setup.isHidden())
+        finally:
+            backend.shutdown()
+            panel.deleteLater()
+
+    def test_running_turn_reports_its_own_model_memory_and_limits(self):
+        from lumen_mcp_tools import invoke
+        state = {}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self): self.respond()
+            def do_POST(self): self.respond()
+            def respond(self):
+                path = self.path.split('?')[0]
+                body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))) or 'null')
+                data = {}
+                if path == '/event': self.send_error(404); return
+                if path == '/session': data = {'id':'ses_limits'} if self.command == 'POST' else []
+                elif path == '/provider':
+                    data = {'all':[{'id':'example', 'options':{'apiKey':'do-not-return'},
+                        'models':{'chosen':{'limit':{'context':32000,'output':2048}}}}]}
+                elif path.endswith('/prompt_async'):
+                    state['prompt'] = body
+                    facts = json.JSONDecoder().raw_decode(body['system'].split('this turn (data): ', 1)[1])[0]
+                    state['facts'] = facts
+                    state['limits'] = invoke('lumen_provider_limits', {'reference':facts['limits_reference']})
+                elif path in ('/permission', '/question'): data = []
+                elif path.endswith('/message') and 'prompt' in state:
+                    data = [{'info':{'role':'assistant','parentID':state['prompt']['messageID'],
+                            'finish':'stop','time':{'completed':1}},'parts':[{'type':'text','text':'OK'}]}]
+                raw = json.dumps(data).encode()
+                self.send_response(200); self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+        backend = OpenCodeBackend(self.state_directory, server_url=f'http://127.0.0.1:{server.server_port}')
+        self.addCleanup(backend.shutdown)
+        backend.selected_model = 'example/chosen'
+        backend.send('What model and limits apply here?')
+        self.wait(lambda: 'limits' in state and not backend.busy)
+        self.assertEqual(state['facts']['requested_model'], state['prompt']['model'])
+        self.assertIs(state['facts']['local_memory_enabled'], False)
+        self.assertIsNone(state['facts']['verified_account_memory_enabled'])
+        self.assertEqual(state['limits']['token_limits'], {'context':32000, 'output':2048})
+        self.assertIsNone(state['limits']['remaining_quota'])
+        self.assertNotIn('do-not-return', str(state['limits']))
+        ref = state['facts']['limits_reference']
+        self.assertEqual(invoke('lumen_provider_limits', {'reference':ref}), {'status':'no_active_turn'})
+
     def test_crash_diagnosis_uses_plan_mode_and_explicit_report_context(self):
         from assistant import ChatPanel
         from PySide6.QtCore import QSettings

@@ -149,10 +149,24 @@ class MCPArgumentBoundaryTest(unittest.TestCase):
                         mcp.screenshot_target(refused)
                 self.assertEqual(existing.read_bytes(), b"kept")
 
+    def test_screenshot_only_reports_a_completed_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            target = str(Path(tmp) / 'capture.png')
+            with patch.object(mcp, 'screenshot_target', return_value=target):
+                for code, message in ((0,'nicht gespeichert'), (1,'nicht gespeichert'), (124,'Zeitlimit'), (127,'Installation')):
+                    with self.subTest(code=code), patch.object(mcp, 'run', return_value={'rc':code}):
+                        with self.assertRaisesRegex(ValueError, message):
+                            mcp.tool_screenshot({})
+                with patch.object(mcp, 'run', return_value={'rc':2}):
+                    with self.assertRaisesRegex(ValueError, 'abgebrochen'):
+                        mcp.tool_screenshot({})
+
     def test_refused_screenshot_target_never_starts_a_capture(self):
         with patch.object(mcp, "screenshot_target", side_effect=ValueError("nein")), patch.object(mcp, "run") as run, \
                 patch.object(mcp, "lumen_modules") as modules:
-            self.assertEqual(mcp.tool_screenshot({"path": "/etc/passwd"}), [{"type": "text", "text": "nein"}])
+            with self.assertRaisesRegex(ValueError, "nein"):
+                mcp.tool_screenshot({"path": "/etc/passwd"})
             run.assert_not_called(); modules.assert_not_called()
 
 

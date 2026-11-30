@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Screen Recording
+Name[de]=Lumen-Bildschirmvideo
+Exec=%INSTALL_BIN%/lumen-screen-recording
+Icon=media-record
+Categories=AudioVideo;Recorder;
+Keywords=Screen recording;Screencast;Video;
+Keywords[de]=Bildschirmaufnahme;Bildschirmvideo;Fensteraufnahme;
+Terminal=false
+StartupNotify=true
+Actions=RecordScreen;RecordWindow;RecordRegion;
+
+[Desktop Action RecordScreen]
+Name=Start/Stop Screen Recording
+Name[de]=Bildschirmaufnahme starten oder stoppen
+Exec=%INSTALL_BIN%/lumen-screen-recording --screen
+
+[Desktop Action RecordWindow]
+Name=Start/Stop Window Recording
+Name[de]=Fensteraufnahme starten oder stoppen
+Exec=%INSTALL_BIN%/lumen-screen-recording --window
+
+[Desktop Action RecordRegion]
+Name=Start/Stop Region Recording
+Name[de]=Bereichsaufnahme starten oder stoppen
+Exec=%INSTALL_BIN%/lumen-screen-recording --region

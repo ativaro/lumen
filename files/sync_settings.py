@@ -32,10 +32,14 @@ def snapshot():
     store = Store()
     memory = store.setting('memory/sync-choice', {})
     memory_state = store.setting('memory/server-sync/'+memory.get('scope', ''), {})
+    connection_error = False
     try:
-        config = connector.read_config()
-        server = config['server']
-    except (OSError, ValueError): server = ''
+        server = connector.read_config()['server']
+    except FileNotFoundError:
+        server = ''
+    except (OSError, ValueError):
+        server = ''
+        connection_error = True
     rows = dict(
         memory=dict(enabled=bool(memory.get('enabled')), last_sync=memory_state.get('last_sync', 0),
                     conflicts=len(memory_state.get('conflicts', {}))),
@@ -51,6 +55,8 @@ def snapshot():
                           skipped=len(r.get('errors', [])), last_sync=r.get('last_sync', 0))
                      for r in drive_sync.read()['roots']]
     rows['server'] = server
+    if connection_error:
+        rows['connection_error'] = True
     return rows
 
 
@@ -146,11 +152,16 @@ if __name__ == '__main__':
     signal.alarm(180)
     try:
         request = json.load(sys.stdin)
+        results = {}
         if request['action'] == 'configure': configure(request['domain'], request['enabled'])
-        elif request['action'] == 'sync': sync_now(manual=request.get('manual',False))
+        elif request['action'] == 'sync': results = sync_now(manual=request.get('manual',False))
         elif request['action'] == 'prepare': prepare_connection()
-        else: raise ValueError('Unknown action')
-        print(json.dumps(snapshot()))
+        elif request['action'] != 'status': raise ValueError('Unknown action')
+        if request['action'] in ('configure', 'sync') and request.get('reply') == 'outcome':
+            failed = any(item.get('error') for item in results.values() if isinstance(item, dict))
+            print(json.dumps({'ok': not failed}))
+        else:
+            print(json.dumps(snapshot()))
     except Exception as error:
         print(json.dumps(dict(error=type(error).__name__)))
         sys.exit(1)

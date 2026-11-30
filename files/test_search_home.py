@@ -56,5 +56,21 @@ class HomeTest(unittest.TestCase):
             self.assertEqual(home.recent,[])
         finally:home.shutdown()
 
+    def test_recent_opt_out_skips_the_source_and_drops_cached_results(self):
+        from search_home import snapshot
+        with patch('search_home.recent_documents') as recent:
+            self.assertEqual(snapshot(include_recent=False)['recent'], [])
+            recent.assert_not_called()
+        home=SearchHome()
+        self.addCleanup(home.shutdown)
+        home._recent=[dict(path='/known')]
+        home.refresh()
+        home.set_recent_enabled(False)
+        self.assertFalse(home.recentEnabled)
+        self.assertEqual(home.recent, [])
+        with patch('search_home.QDesktopServices.openUrl') as opened:
+            home.open_recent('/known')
+            opened.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

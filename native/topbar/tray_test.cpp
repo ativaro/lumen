@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "tray.h"
 #include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -56,6 +58,31 @@ private slots:
         tray.activate("invalid; command",&anchor);QTest::qWait(50);QCOMPARE(item.activations,1);
         watcher.registered.clear();emit watcher.StatusNotifierItemUnregistered(identity);
         QTRY_VERIFY_WITH_TIMEOUT(tray.items().isEmpty(),3000);
+        bus.unregisterService("org.kde.StatusNotifierWatcher");
+        bus.unregisterService("org.lumen.TestTrayItem");
+    }
+    void recoverWithoutPlasmaWatcher(){
+        auto host=QDBusConnection::sessionBus();
+        auto client=QDBusConnection::connectToBus(QDBusConnection::SessionBus,"tray-item-test");
+        const QString watcher="org.kde.StatusNotifierWatcher";
+        const QString name="org.lumen.TestNotificationItem";
+        TestItem item;
+        QVERIFY(client.registerService(name));
+        QVERIFY(client.registerObject("/StatusNotifierItem",&item,QDBusConnection::ExportAllContents));
+        QVERIFY(client.registerObject("/org/ayatana/NotificationItem/test",&item,QDBusConnection::ExportAllContents));
+        Tray tray;
+        QTRY_COMPARE_WITH_TIMEOUT(host.interface()->serviceOwner(watcher).value(),host.baseService(),3000);
+        auto add=[&](const QString &value){
+            auto msg=QDBusMessage::createMethodCall(watcher,"/StatusNotifierWatcher",watcher,"RegisterStatusNotifierItem");
+            msg<<value;return client.send(msg);
+        };
+        QVERIFY(add(name));QVERIFY(add(name));QVERIFY(add("/org/ayatana/NotificationItem/test"));
+        QTRY_COMPARE_WITH_TIMEOUT(tray.items().size(),2,3000);
+        QVERIFY(add(host.baseService()));QTest::qWait(150);QCOMPARE(tray.items().size(),2);
+        client.unregisterService(name);
+        QTRY_COMPARE_WITH_TIMEOUT(tray.items().size(),1,3000);
+        QCOMPARE(tray.items().first().toMap()["identity"].toString(),client.baseService()+"/org/ayatana/NotificationItem/test");
+        QDBusConnection::disconnectFromBus("tray-item-test");
     }
 };
 QTEST_MAIN(TrayTest)

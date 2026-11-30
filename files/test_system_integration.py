@@ -36,7 +36,11 @@ class SystemIntegrationTest(unittest.TestCase):
 
     def test_tabs_retain_audio_controls_and_system_navigation(self):
         root = self.window.system.rootObject(); self.assertIsNotNone(root)
-        root.setProperty('page', 2)
+        self.window.select('activity')
+        self.assertIs(self.window.tabs.currentWidget(), self.window.system)
+        self.assertEqual(root.property('page'), 1)
+        self.window.select('devices')
+        self.assertEqual(root.property('page'), 2)
         self.window.select('sound'); self.window.sound.tabs.setCurrentIndex(1)
         self.window.sound.level.setValue(37); self.window.sound.duck.setChecked(True)
         self.window.select('diagnostics'); self.window.select('system'); self.window.select('sound')

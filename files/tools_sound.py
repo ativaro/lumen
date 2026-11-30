@@ -17,7 +17,7 @@ class Sound(ToolWindow):
         self.summary=label(tr('Audiogeräte werden gelesen …'),'heading');self.content.addWidget(self.summary)
         self.tabs=QTabWidget();self.content.addWidget(self.tabs,1)
         mixer=QWidget();ml=QVBoxLayout(mixer);ml.setContentsMargins(0,16,0,0)
-        self.empty=label(tr('Starte Musik oder ein Video. Aktive Anwendungen erscheinen hier automatisch.'),'muted');ml.addWidget(self.empty)
+        self.empty=label(tr('Spiele etwas ab oder öffne das Mikrofon in einer App. Ihre Audioregler erscheinen hier.'),'muted');ml.addWidget(self.empty)
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.NoFrame)
         self.streams=QWidget();self.stream_layout=QVBoxLayout(self.streams);self.stream_layout.setContentsMargins(0,0,8,0);self.stream_layout.setSpacing(12);self.stream_layout.addStretch()
         scroll.setWidget(self.streams);ml.addWidget(scroll,1);self.tabs.addTab(mixer,tr('Anwendungen'))
@@ -32,11 +32,12 @@ class Sound(ToolWindow):
         self.autostart=QComboBox();self.autostart.setAccessibleName(tr('Automatik und Start bei Anmeldung'))
         for title,value in [(tr('Automatik aus'),'off'),(tr('Für diese Anmeldung aktiv'),'session'),(tr('Bei jeder Anmeldung starten'),'login')]:self.autostart.addItem(title,value)
         al.addWidget(row(self.autostart,button(tr('Übernehmen'),lambda:self.safe(self.set_mode),'dialog-ok-apply',True)))
-        self.activity=label('','muted');al.addWidget(self.activity);self.tabs.addTab(automation,tr('Regeln & Gespräche'))
-        devices=QWidget();dl=QVBoxLayout(devices);dl.setContentsMargins(0,16,0,0)
-        dl.addWidget(label(tr('Verfügbare Ausgänge'),'heading'));dl.addWidget(label(tr('Die Ausgabe wird pro Anwendung gewählt. Standardgerät und Hardwareprofile bleiben in den Systemeinstellungen.'),'muted'))
-        self.outputs=QTreeWidget();self.outputs.setHeaderLabels([tr('Gerät'),tr('Status')]);self.outputs.setRootIsDecorated(False);self.outputs.setAccessibleName(tr('Verbundene Audioausgänge'));dl.addWidget(self.outputs,1);self.tabs.addTab(devices,tr('Geräte'))
-        self.content.addWidget(row(label(tr('Lokal · PipeWire / PulseAudio'),'muted'),button(tr('Aktualisieren'),self.poll,'view-refresh')))
+        self.activity=label('','muted');al.addWidget(self.activity);self.tabs.addTab(automation,tr('Regeln & Gespräche').replace('&','&&'))
+        from sound_devices import SoundDevices
+        self.devices = SoundDevices()
+        self.tabs.addTab(self.devices, tr('Geräte'))
+        self.tabs.currentChanged.connect(self.tab_changed)
+        self.content.addWidget(row(label(tr('Lokal · PipeWire / PulseAudio'),'muted'),button(tr('Aktualisieren'),self.refresh_tab,'view-refresh')))
         self.timer=QTimer(self);self.timer.setInterval(1500);self.timer.timeout.connect(self.poll);self.timer.start()
         self.load_rules();QTimer.singleShot(0,self.poll)
 
@@ -44,8 +45,21 @@ class Sound(ToolWindow):
     def create(self):pass
     def load(self,record):self.load_rules()
 
+    def refresh_tab(self):
+        if self.tabs.currentWidget() is self.devices:
+            self.devices.refresh()
+        else:
+            self.poll()
+
+    def tab_changed(self):
+        if self.tabs.currentWidget() is self.devices:
+            self.summary.setText(tr('Audiogeräte'))
+            self.status.setText('')
+        else:
+            self.poll()
+
     def poll(self):
-        if self.poller or self.job or self.closing:return
+        if self.poller or self.job or self.closing or self.tabs.currentWidget() is self.devices:return
         self.poller=Job(lambda _:sound.snapshot(),self);self.poller.result.connect(self.update_audio)
         self.poller.failed.connect(lambda _:self.status.setText(tr('Audioserver nicht erreichbar. PipeWire/PulseAudio und libpulse prüfen.')))
         self.poller.finished.connect(self.poll_finished);self.poller.start()
@@ -55,53 +69,113 @@ class Sound(ToolWindow):
         if self.closing:QTimer.singleShot(0,self.close)
 
     def update_audio(self,data):
-        self.data=data;tokens={s['token'] for s in data['streams']}
-        if any(card['slider'].isSliderDown() or card['sink'].view().isVisible() for card in self.cards.values()):return
-        for token in set(self.cards)-tokens:
-            card=self.cards.pop(token);self.stream_layout.removeWidget(card['frame']);card['frame'].deleteLater()
-        names={s['index']:s['name'] for s in data['sinks']}
-        for stream in data['streams']:
-            token=stream['token']
-            if token not in self.cards:self.cards[token]=self.make_card(stream)
-            card=self.cards[token];card['title'].setText(stream['title']);card['percent'].setText(str(stream['percent'])+' %')
-            card['slider'].blockSignals(True);card['slider'].setValue(min(100,stream['percent']));card['slider'].blockSignals(False)
-            card['mute'].blockSignals(True);card['mute'].setChecked(stream.get('mute',False));card['mute'].blockSignals(False)
-            choices=[(s.get('description',s['name']),s['name']) for s in data['sinks']]
-            if card['choices']!=choices:
-                card['sink'].blockSignals(True);card['sink'].clear()
-                for title,name in choices:card['sink'].addItem(title,name)
-                card['choices']=choices;card['sink'].blockSignals(False)
-            card['sink'].setCurrentIndex(card['sink'].findData(names.get(stream.get('sink'))))
-            card['detail'].setText(tr('Pausiert') if stream.get('corked',False) else tr('Wiedergabe verbunden'))
-        self.empty.setVisible(not tokens);self.summary.setText(tr('{0} Wiedergaben · {1} Ausgänge · {2} Aufnahmeverbindungen' , len(data['streams']), len(data['sinks']), len(data['recordings'])))
-        self.outputs.clear()
-        for sink in data['sinks']:self.outputs.addTopLevelItem(QTreeWidgetItem([sink.get('description',sink['name']),{'RUNNING':tr('Aktiv'),'IDLE':tr('Bereit'),'SUSPENDED':tr('Ruht')}.get(sink.get('state'),sink.get('state',''))]))
+        self.data = data
+        recordings = [r for r in data['recordings']
+                      if r.get('client') is not None or r.get('owner_module') is None]
+        active = {('playback', s['token']): s for s in data['streams']}
+        active.update({('recording', s['token']): s for s in recordings})
+        for key in self.cards.keys() - active.keys():
+            card = self.cards.pop(key)
+            self.stream_layout.removeWidget(card['frame'])
+            card['frame'].hide()
+            card['frame'].deleteLater()
+        for key, stream in active.items():
+            recording = key[0] == 'recording'
+            if key not in self.cards:
+                self.cards[key] = self.make_card(key, stream)
+            card = self.cards[key]
+            if card['slider'].isSliderDown() or card['debounce'].isActive() or card['sink'].view().isVisible():
+                continue
+            devices = data['sources' if recording else 'sinks']
+            address = 'token' if recording else 'name'
+            port = stream.get('source' if recording else 'sink')
+            selected = next((d[address] for d in devices if d['index'] == port), None)
+            choices = [(d.get('description') or d['name'], d[address]) for d in devices]
+            combo = card['sink']
+            if choices != card['choices']:
+                combo.clear()
+                for title, value in choices:
+                    combo.addItem(title, value)
+                card['choices'] = choices
+            combo.setCurrentIndex(combo.findData(selected))
+            combo.setEnabled(bool(choices))
+            adjustable = bool(stream['levels']) and stream.get('volume_writable', True)
+            card['slider'].setEnabled(adjustable)
+            card['slider'].setValue(min(100, stream['percent']))
+            card['percent'].setText(str(stream['percent']) + ' %' if adjustable else '—')
+            card['mute'].setEnabled(isinstance(stream.get('mute'), bool))
+            card['mute'].setChecked(stream.get('mute') is True)
+            if recording:
+                status = tr('Aufnahme pausiert') if stream.get('corked') else tr('Aufnahme')
+            else:
+                status = tr('Pausiert') if stream.get('corked') else tr('Wiedergabe verbunden')
+            card['detail'].setText(status)
+            card['title'].setText(stream['title'])
+            media = stream.get('properties', {}).get('media.name')
+            card['title'].setToolTip(media if isinstance(media, str) else '')
+        self.empty.setVisible(not active)
+        plays, captures, outputs = len(data['streams']), len(recordings), len(data['sinks'])
+        self.summary.setText(' · '.join((
+            tr('1 Wiedergabe') if plays == 1 else tr('{0} Wiedergaben', plays),
+            tr('1 Aufnahme') if captures == 1 else tr('{0} Aufnahmen', captures),
+            tr('1 Ausgang') if outputs == 1 else tr('{0} Ausgänge', outputs))))
+        if self.tabs.currentWidget() is self.devices:
+            self.tab_changed()
         config=sound.settings(self.library);self.activity.setText(config.get('last_error') or config.get('activity',tr('Automatik aus')))
         if config['mode']!='off' and time.time()-config.get('heartbeat',0)>10:self.activity.setText(tr('Automatik ist gespeichert, meldet sich aber gerade nicht. Erneut übernehmen oder Dienst prüfen.'))
-        if not self.job:self.status.setText(tr('Live-Ansicht · Änderungen betreffen nur den gewählten Audiostream'))
+        if not self.job and self.tabs.currentWidget() is not self.devices:self.status.setText(tr('Live-Ansicht · Änderungen betreffen nur den gewählten Audiostream'))
 
-    def make_card(self,stream):
-        token=stream['token'];frame=QFrame();frame.setObjectName('toolAudio');frame.setStyleSheet('QFrame#toolAudio { background: palette(base); border: 1px solid palette(mid); border-radius: 12px; }')
-        layout=QVBoxLayout(frame);layout.setContentsMargins(18,14,18,14);layout.setSpacing(10)
-        title=label(stream['title'],'heading');detail=label('','muted');layout.addWidget(row(title,detail))
-        slider=QSlider(Qt.Horizontal);slider.setRange(0,100);slider.setAccessibleName(tr('Lautstärke ')+stream['title']);percent=label('');percent.setMinimumWidth(60)
-        slider.valueChanged.connect(lambda value:percent.setText(str(value)+' %'))
-        slider.sliderReleased.connect(lambda:self.apply(token,'volume',slider.value()))
-        # Keyboard changes do not emit sliderReleased.
-        slider.actionTriggered.connect(lambda _:QTimer.singleShot(120,lambda:self.keyboard_volume(token,slider)))
-        mute=QCheckBox(tr('Stumm'));mute.setAccessibleName(tr('Stummschalten ')+stream['title']);mute.clicked.connect(lambda value:self.apply(token,'mute',value))
-        layout.addWidget(row(slider,percent,mute))
-        sink=QComboBox();sink.setAccessibleName(tr('Ausgabegerät ')+stream['title']);sink.activated.connect(lambda _:self.apply(token,'sink',sink.currentData()))
-        layout.addWidget(row(label(tr('Ausgabe')),sink,button(tr('Für App merken'),lambda:self.safe(self.rule_dialog,stream['app']),'document-save')))
-        self.stream_layout.insertWidget(self.stream_layout.count()-1,frame)
-        return dict(frame=frame,title=title,detail=detail,slider=slider,percent=percent,mute=mute,sink=sink,choices=[])
+    def make_card(self, key, stream):
+        recording = key[0] == 'recording'
+        frame = QFrame()
+        frame.setObjectName('toolAudio')
+        frame.setStyleSheet('QFrame#toolAudio { background: palette(base); border: 1px solid palette(mid); border-radius: 12px; }')
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
+        title = label(stream['title'], 'heading')
+        detail = label('', 'muted')
+        layout.addWidget(row(title, detail))
 
-    def keyboard_volume(self,token,slider):
-        if token in self.cards and not slider.isSliderDown() and slider.hasFocus():self.apply(token,'volume',slider.value())
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(0, 100)
+        slider.setAccessibleName(tr('Aufnahmepegel für {0}', stream['title']) if recording else tr('Lautstärke ') + stream['title'])
+        percent = label('')
+        percent.setMinimumWidth(60)
+        slider.valueChanged.connect(lambda value: percent.setText(str(value) + ' %'))
+        debounce = QTimer(slider, singleShot=True, interval=150)
+        debounce.timeout.connect(lambda: self.apply(key, 'volume', slider.value()))
+        slider.actionTriggered.connect(lambda _: debounce.start() if not slider.isSliderDown() else None)
+        slider.sliderPressed.connect(debounce.stop)
+        slider.sliderReleased.connect(lambda: self.apply(key, 'volume', slider.value()))
+        mute = QCheckBox(tr('Stumm'))
+        mute.setAccessibleName(tr('Aufnahme von {0} stummschalten', stream['title']) if recording else tr('Stummschalten ') + stream['title'])
+        mute.clicked.connect(lambda value: self.apply(key, 'mute', value))
+        layout.addWidget(row(slider, percent, mute))
 
-    def apply(self,token,action,value):
-        if value is None:return
-        self.work(tr('Audioeinstellung übernehmen …'),lambda _:sound.change(self.library,token,action,value),lambda _:self.status.setText(tr('Audioeinstellung übernommen.')))
+        device = QComboBox()
+        device.setAccessibleName(tr('Eingang für {0}', stream['title']) if recording else tr('Ausgabegerät ') + stream['title'])
+        device.activated.connect(lambda _: self.apply(key, 'source' if recording else 'sink', device.currentData()))
+        controls = QHBoxLayout()
+        controls.addWidget(label(tr('Eingang') if recording else tr('Ausgabe')))
+        controls.addWidget(device, 1)
+        if not recording:
+            controls.addWidget(button(tr('Für App merken'), lambda: self.safe(self.rule_dialog, stream['app']), 'document-save'))
+        layout.addLayout(controls)
+        self.stream_layout.insertWidget(self.stream_layout.count()-1, frame)
+        return dict(frame=frame, title=title, detail=detail, slider=slider, debounce=debounce,
+                    percent=percent, mute=mute, sink=device, choices=[])
+
+    def apply(self, key, action, value):
+        if value is None or key not in self.cards:
+            return
+        direction, token = key
+        def change(_):
+            if direction == 'recording':
+                return sound.change_recording(token, action, value)
+            return sound.change(self.library, token, action, value)
+        self.work(tr('Audioeinstellung übernehmen …'), change,
+                  lambda _: self.status.setText(tr('Audioeinstellung übernommen.')), finished=self.poll)
 
     def load_rules(self):
         config=sound.settings(self.library);self.rules.clear();names={s['name']:s.get('description',s['name']) for s in self.data['sinks']} if self.data else {}

@@ -6,7 +6,8 @@ accept_import(reference, resolved). Missing leases fail closed; no Web inputs.
 """
 from uuid import UUID
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QWidget
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QMessageBox, QWidget
 import drive_references as drive
 import server_file_import as imports
 from server_app_session import Binding, APPS
@@ -118,7 +119,7 @@ def start_import(window,context,token=None,*,root=None):
         if folders is None:return None
         _current(context,identity)
         if token is None:
-            path,_=QFileDialog.getOpenFileName(window,tr('Lumen Drive · Lokale Datei auswählen'))
+            path=choose_local_path(window,tr('Lumen Drive · Lokale Datei auswählen'))
             if not path:return None
             _current(context,identity);payload=from_paths([path])
             if payload['items'][0]['directory']:raise ValueError(tr('Genau eine reguläre lokale Datei auswählen.'))

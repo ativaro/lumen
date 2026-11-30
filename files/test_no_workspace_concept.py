@@ -70,19 +70,32 @@ def allow(path, pattern, reason, optional=False, limit=None):
 
 
 KWIN_API = (r'\bworkspace\.(?:windowList|clientArea|currentDesktop|activeWindow|desktops|createDesktop'
-            r'|activeScreen|screens|stackingOrder|raiseWindow|sendClientToScreen)\b')
+            r'|activeScreen|screens|stackingOrder|raiseWindow|sendClientToScreen|windowActivated)\b')
 KWIN_REASON = ('KWin scripting API: the global object of a KWin script is called "workspace"; '
                'the JavaScript is sent to KWin and the name is not ours to choose.')
 KWIN_FILES = ('files/lumen_actions.py', 'files/lumen_activation.py',
               'files/test_lumen_activation.py', 'tests/check-screen-companion.py',
-              'tests/desktop/session.py')
+              'tests/desktop/session.py', 'tests/desktop/display_shortcut.py',
+              'tests/desktop/files_shortcut.py', 'tests/desktop/shortcut_session.py')
 PLASMA_PKG = r'\bplasma-workspace\b'
 PLASMA_REASON = 'Name of the upstream KDE package and repository "plasma-workspace".'
-PLASMA_FILES = ('INSTALL.md', 'packaging/arch/PKGBUILD')
+PLASMA_FILES = ('INSTALL.md', 'packaging/arch/PKGBUILD', 'packaging/arch/native-build-deps.sh')
 
 ALLOWED = (
     *(allow(path, KWIN_API, KWIN_REASON) for path in KWIN_FILES),
+    allow('tests/desktop/clipboard_shortcut.py', r'\bworkspace\.windowList\b', KWIN_REASON),
+    allow('data/kwin/scripts/lumen-window-placement/contents/code/main.js',
+          r'\bworkspace\.(?:windowAdded|screens|sendClientToScreen)\b', KWIN_REASON),
+    allow('data/kwin/scripts/lumen-window-placement/contents/code/outputs.js',
+          r'\bworkspace\.screens\b', KWIN_REASON),
+    allow('tests/test_window_placement_script.py', r'\bvar workspace =|\bworkspace\.screens\b', KWIN_REASON),
+    allow('files/screenshot_app.py', r'\bworkspace\.(?:activeWindow|windowAt|cursorPos)\b',
+          KWIN_REASON, limit=3),
     *(allow(path, PLASMA_PKG, PLASMA_REASON) for path in PLASMA_FILES),
+    allow('native/topbar/CMakeLists.txt', r'\b(?:LibKWorkspace|PW::KWorkspace)\b',
+          'Upstream CMake package and target providing the Plasma output-order watcher.', limit=3),
+    *(allow(path, PLASMA_PKG, 'The Plasma session scripts directory uses the upstream plasma-workspace name.')
+      for path in ('tests/check-session-scripts.py', 'native/service/src/bin/lumen-session-scripts.rs')),
     *(allow(path, r'\borg\.kde\.plasma\.workspace\b',
             'QML import of the KDE module org.kde.plasma.workspace.dbus, an upstream name.')
       for path in ('plasmoid/contents/ui/NotificationHost.qml', 'plasmoid/contents/ui/NotificationToast.qml')),
@@ -148,6 +161,10 @@ def _in_scope_files():
 
 
 def _raw_matches(line):
+    # These identifiers name network locations, including listNetworkPlaces in KIO.
+    # Preserve offsets and keep matching any other term on the same line.
+    for name in ('NetworkPlaces', 'networkplaces'):
+        line = line.replace(name, ' ' * len(name))
     spans = [match.span() for match in TERMS_ANYCASE.finditer(line)]
     spans += [match.span() for match in TERMS_CAMEL.finditer(line)]
     return spans
@@ -268,6 +285,12 @@ class NoWorkspaceConceptTest(unittest.TestCase):
                  for index, entry in enumerate(ALLOWED)
                  if not entry.optional and not self.used.get(index)]
         self.assertFalse(stale, 'Ausnahmen ohne Treffer bitte aus ALLOWED entfernen:\n' + '\n'.join(stale))
+
+    def test_network_places_do_not_hide_retired_concepts(self):
+        for term in ('NetworkPlaces', 'listNetworkPlaces', 'networkplaces.cpp'):
+            self.assertFalse(_raw_matches(term), term)
+        for term in ('MyWorkplace', 'NetWorkplace', 'NetworkWorkspace', 'NetworkPlacesWorkspace', 'NetworkPlaces.workplace'):
+            self.assertTrue(_raw_matches(term), term)
 
     def test_exceptions_are_narrow_and_justified(self):
         for entry in ALLOWED:

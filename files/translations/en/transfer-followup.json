@@ -1,4 +1,6 @@
 {
+  "Alle Übertragungen anzeigen": "Show all transfers",
+  "Die Freigabe zum Fortsetzen konnte nicht geprüft werden.": "Could not verify permission to resume this transfer.",
   "Ungültige Übertragungskennung.": "Invalid transfer ID.",
   "Dranbleiben benötigt eine unterbrochene Kopie mit gespeichertem Kopierstand.": "Follow-up needs an interrupted copy with saved progress.",
   "Dein Kopierziel ist wieder erreichbar.": "Your copy destination is reachable again.",
@@ -16,5 +18,8 @@
   "Hintergrundprüfung nicht verfügbar. Dranbleiben bleibt ausgeschaltet.": "Background checks are unavailable. Follow-up remains off.",
   "Das laufende Lumen Files kann diesen Transfer nicht anzeigen. Bitte Lumen Files schließen und neu öffnen; die Meldung bleibt erhalten.": "The running Lumen Files cannot show this transfer. Please close and reopen Lumen Files; the notification is kept.",
   "Gespeicherte Übertragung anzeigen": "Show saved transfer",
-  "Lumen Dranbleiben konnte nicht prüfen. Die freigegebenen Aufträge werden weiter bearbeitet.": "Lumen could not run its follow-up check. Approved tasks will continue to be processed."
+  "Lumen Dranbleiben konnte nicht prüfen. Die freigegebenen Aufträge werden weiter bearbeitet.": "Lumen could not run its follow-up check. Approved tasks will continue to be processed.",
+  "Einmal automatisch fortsetzen": "Automatically resume once",
+  "Die vorhandenen Teile dieser Kopie prüfen und am ursprünglichen Ziel fortsetzen.": "Check the partial copy and resume at its original destination.",
+  "Diese Kopie wird einmal fortgesetzt, sobald Quelle und Ziel wieder erreichbar sind.": "This copy will resume once when its source and destination are reachable again."
 }

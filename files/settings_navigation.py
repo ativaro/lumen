@@ -50,6 +50,7 @@ class SettingsNavigation(QWidget):
         overview = QScrollArea(); overview.setWidgetResizable(True); overview.setFrameShape(QScrollArea.NoFrame)
         self.overview = QWidget(); self.overview_layout = QVBoxLayout(self.overview)
         self.overview_layout.setContentsMargins(0, 4, 0, 4); self.overview_layout.setSpacing(10)
+        overview.setObjectName('settingsSheet'); self.overview.setObjectName('settingsSheetBody')
         overview.setWidget(self.overview); self.content.addWidget(overview)
         detail = QWidget(); detail_layout = QVBoxLayout(detail); detail_layout.setContentsMargins(0, 0, 0, 0)
         self.back = QPushButton(); self.back.setAutoDefault(False); self.back.setObjectName('quiet'); self.back.clicked.connect(self.go_back)
@@ -191,6 +192,22 @@ class SettingsNavigation(QWidget):
         if item is not None: self.activate_page(*self.hits[item.data(Qt.UserRole)])
 
 
+def help_paths():
+    settings = tr('Einstellungen')
+    ai = [settings, tr('KI & Sprache')]
+    files = [settings, tr('Dateien & Speicher')]
+    return {
+        'persona': ai + [tr('Persönlichkeit')],
+        'local_memory': ai + [tr('Gedächtnis')],
+        'models': ai + [tr('Modelle & Ressourcen')],
+        'devices_and_pairing': files + [tr('Server & Verbindung'), tr('Serververbindung öffnen')],
+        'file_accounts': files + [tr('Online-Konten')],
+        'model_provider_access': [settings, tr('Wartung'), tr('Einrichtung'), tr('Einrichtungsassistent öffnen')],
+        'routines': [tr('Lumen Code & Automation'), tr('Routinen')],
+        'troubleshooting': [settings, tr('Wartung'), 'Lumen Troubleshooter'],
+    }
+
+
 def categories(dialog):
     def section(page, title=None, description=None, target=None, activate=None):
         info = dialog.page_info[page]
@@ -200,8 +217,37 @@ def categories(dialog):
         dict(title=tr('Darstellung & Desktop'), description=tr('Das Aussehen und die Bedienung deines Desktops.'), sections=[
             section(3, description=tr('Themes, Farben und Fensterdekorationen')),
             section(4, description=tr('Position, Größe und Elemente deiner Panels')),
-            section(2, description=tr('Lumen und seine Funktionen per Tastatur öffnen')),
-            section(6, tr('Systemintegration'), tr('Standardprogramme, Benachrichtigungen und KDE'))]),
+            section(dialog.shortcut_page_index),
+            section(dialog.colors_page),
+            section(dialog.keyboard_page),
+            section(dialog.keyboard_layouts_page),
+            section(dialog.pointer_page),
+            section(dialog.cursor_page),
+            section(dialog.icons_page),
+            section(dialog.plasma_style_page),
+            section(dialog.effects_page),
+            section(dialog.frames_page),
+            section(dialog.window_rules_page),
+            section(dialog.app_style_page),
+            section(dialog.gtk_style_page),
+            section(dialog.toolbars_page),
+            section(dialog.fonts_page),
+            section(dialog.smoothing_page),
+            section(dialog.default_apps_page),
+            section(dialog.autostart_page),
+            section(dialog.notice_rules_page),
+            section(dialog.event_sounds_page),
+            section(dialog.sound_theme_page),
+            section(dialog.app_pages['search']),
+            section(dialog.network_profiles_page),
+            section(dialog.hotspot_page),
+            section(dialog.proxy_page),
+            section(dialog.bluetooth_page),
+            section(dialog.displays_page),
+            section(dialog.night_light_page),
+            section(dialog.day_night_page),
+            section(dialog.wallpaper_page),
+            section(6, tr('Systemintegration'), tr('Netzwerk und Benachrichtigungen'))]),
         dict(title=tr('KI & Sprache'), description=tr('Wie Lumen arbeitet, zuhört und spricht.'), sections=[
             section(0, tr('Modell & Arbeitsweise'), tr('KI-Modell, Sprache und Vorgaben für Gespräche')),
             section(9, tr('Fähigkeiten & Erweiterungen'), tr('MCP-Verbindungen, Plugins und Skills'), activate=dialog.extensions.refresh),

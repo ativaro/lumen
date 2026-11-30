@@ -90,8 +90,8 @@ void AppMenu::attach(const QString &owner,const QString &service,const QString &
     m_ownerWatcher=new QDBusServiceWatcher(service,bus,QDBusServiceWatcher::WatchForOwnerChange,this);
     connect(m_ownerWatcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this,service,path,generation]{if(generation==m_generation){m_service.clear();setEndpoint(service,path);}});
     m_client=dbusmenu_client_new(owner.toUtf8().constData(),path.toUtf8().constData());
-    g_signal_connect(m_client,DBUSMENU_CLIENT_SIGNAL_ROOT_CHANGED,G_CALLBACK(+[](DbusmenuClient *,DbusmenuMenuitem *,gpointer p){static_cast<AppMenu*>(p)->refresh();}),this);
-    g_signal_connect(m_client,DBUSMENU_CLIENT_SIGNAL_LAYOUT_UPDATED,G_CALLBACK(+[](DbusmenuClient *,gpointer p){static_cast<AppMenu*>(p)->refresh();}),this);
+    g_signal_connect(m_client,DBUSMENU_CLIENT_SIGNAL_ROOT_CHANGED,G_CALLBACK(+[](DbusmenuClient *,DbusmenuMenuitem *,gpointer p){static_cast<AppMenu*>(p)->queueRefresh();}),this);
+    g_signal_connect(m_client,DBUSMENU_CLIENT_SIGNAL_LAYOUT_UPDATED,G_CALLBACK(+[](DbusmenuClient *,gpointer p){static_cast<AppMenu*>(p)->queueRefresh();}),this);
     g_signal_connect(m_client,DBUSMENU_CLIENT_SIGNAL_NEW_MENUITEM,G_CALLBACK(+[](DbusmenuClient *,DbusmenuMenuitem *item,gpointer p){static_cast<AppMenu*>(p)->watch(item);}),this);
     refresh();
 }
@@ -100,7 +100,13 @@ void AppMenu::watch(DbusmenuMenuitem *item) {
     if(g_object_get_data(G_OBJECT(item),"lumen-topbar-watched"))return;
     g_object_set_data(G_OBJECT(item),"lumen-topbar-watched",this);
     m_watched.append(DBUSMENU_MENUITEM(g_object_ref(item)));
-    g_signal_connect(item,DBUSMENU_MENUITEM_SIGNAL_PROPERTY_CHANGED,G_CALLBACK(+[](DbusmenuMenuitem *,gchar *,GVariant *,gpointer p){auto self=static_cast<AppMenu*>(p);QTimer::singleShot(0,self,[self]{self->refresh();});}),this);
+    g_signal_connect(item,DBUSMENU_MENUITEM_SIGNAL_PROPERTY_CHANGED,G_CALLBACK(+[](DbusmenuMenuitem *,gchar *,GVariant *,gpointer p){static_cast<AppMenu*>(p)->queueRefresh();}),this);
+}
+
+void AppMenu::queueRefresh() {
+    if(m_refreshQueued)return;
+    m_refreshQueued=true;
+    QTimer::singleShot(0,this,[this]{m_refreshQueued=false;refresh();});
 }
 
 void AppMenu::refresh() {
@@ -126,6 +132,7 @@ void AppMenu::populate(QMenu *menu,DbusmenuMenuitem *item,int depth) {
     int count=0;
     for(auto child=dbusmenu_menuitem_get_children(item);child && count<4096;child=child->next,++count){
         auto node=DBUSMENU_MENUITEM(child->data);
+        watch(node);
         if(flag(node,DBUSMENU_MENUITEM_PROP_VISIBLE))nodes.append(node);
     }
     auto actions=menu->actions();
@@ -161,7 +168,8 @@ void AppMenu::populate(QMenu *menu,DbusmenuMenuitem *item,int depth) {
         action->setEnabled(flag(node,DBUSMENU_MENUITEM_PROP_ENABLED));
         const auto toggle=text(node,DBUSMENU_MENUITEM_PROP_TOGGLE_TYPE);action->setCheckable(!toggle.isEmpty());
         if(!toggle.isEmpty())action->setChecked(dbusmenu_menuitem_property_get_int(node,DBUSMENU_MENUITEM_PROP_TOGGLE_STATE)==1);
-        if(action->menu())populate(action->menu(),node,depth+1);
+        // aboutToShow populates a branch on first use. Keep any open branch in sync.
+        if(auto branch=action->menu();branch && branch->isVisible())populate(branch,node,depth+1);
     }
 }
 

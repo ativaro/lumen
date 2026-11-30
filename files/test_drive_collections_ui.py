@@ -33,11 +33,11 @@ class DriveBrowseTest(unittest.TestCase):
                 window.folder='shared';window.render()
                 self.assertTrue(window.can_write())
                 file=Path(root)/'upload.txt';file.write_text('original')
-                with patch('drive_ui.QFileDialog.getOpenFileName',return_value=(str(file),'')), patch('drive_ui.transport.upload') as upload:
+                with patch('drive_ui.choose_local_path',return_value=str(file)), patch('drive_ui.transport.upload') as upload:
                     window.upload()
                     self.assertEqual(upload.call_args.args[3],'shared')
                 window.folder='read';window.render()
-                with patch('drive_ui.QFileDialog.getOpenFileName') as choose:
+                with patch('drive_ui.choose_local_path') as choose:
                     window.upload();choose.assert_not_called()
                 window.folder=None;window.render()
                 with patch('drive_ui.QMessageBox.question') as confirm:

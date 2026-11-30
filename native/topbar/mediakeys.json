@@ -1,0 +1,9 @@
+[
+  {"id": "media-play-pause", "keys": [16777344], "source": "playpausemedia", "method": "PlayPause", "en": "Play/Pause media playback", "de": "Wiedergabe starten oder pausieren"},
+  {"id": "media-pause", "keys": [16777349], "source": "pausemedia", "method": "Pause", "en": "Pause media playback", "de": "Wiedergabe pausieren"},
+  {"id": "media-next", "keys": [16777347], "source": "nextmedia", "method": "Next", "en": "Next track", "de": "Nächster Titel"},
+  {"id": "media-previous", "keys": [16777346], "source": "previousmedia", "method": "Previous", "en": "Previous track", "de": "Vorheriger Titel"},
+  {"id": "media-stop", "keys": [16777345], "source": "stopmedia", "method": "Stop", "en": "Stop media playback", "de": "Wiedergabe stoppen"},
+  {"id": "media-rewind", "keys": [16777413], "source": "seekbackwardmedia", "method": "SeekBackward", "en": "Seek back 5 seconds", "de": "5 Sekunden zurückspringen"},
+  {"id": "media-forward", "keys": [16777474], "source": "seekforwardmedia", "method": "SeekForward", "en": "Seek forward 5 seconds", "de": "5 Sekunden vorspringen"}
+]

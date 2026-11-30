@@ -9,7 +9,8 @@ from PySide6.QtNetwork import QSslCertificate
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineProfileBuilder, QWebEngineScript, QWebEngineSettings, QWebEngineUrlRequestInterceptor
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QDialog, QFileDialog, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QLabel, QMessageBox
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QLabel, QMessageBox
 from interop_dialogs import run_job
 from lumen_qt import is_deleted
 from lumen_i18n import tr
@@ -54,7 +55,7 @@ class Host(QObject):
     def importFolder(self, identity):
         try:
             identity = str(UUID(identity)); config, check = self.context()
-            folder = QFileDialog.getExistingDirectory(self.window, 'Projektordner für Lumen Code öffnen')
+            folder = choose_local_path(self.window, 'Projektordner für Lumen Code öffnen', mode='directory')
             if not folder: return
             check()
             def transfer(job):

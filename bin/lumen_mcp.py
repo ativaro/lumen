@@ -316,14 +316,19 @@ def screenshot_target(requested=None):
 
 def tool_screenshot(args):
     """Take a screenshot to a file (action tool)."""
-    try:
-        path = screenshot_target(args.get("path"))
-    except (OSError, ValueError) as error:
-        return ok(str(error))
-    res = run(["spectacle", "-b", "-n", "-o", path], timeout=30)
-    if res["rc"] == 0:
-        return ok(f"Screenshot gespeichert: {path}")
-    return ok(fmt(res))
+    from pathlib import Path
+    path = screenshot_target(args.get("path"))
+    helper = Path(__file__).resolve().with_name("lumen-region")
+    res = run([str(helper), "--screen", path], timeout=90)
+    if res["rc"] == 2:
+        raise ValueError("Die Bildschirmaufnahme wurde abgebrochen.")
+    if res["rc"] == 124:
+        raise ValueError("Die Bildschirmaufnahme hat das Zeitlimit von 90 Sekunden erreicht.")
+    if res["rc"] == 127:
+        raise ValueError("Die Lumen-Bildschirmaufnahme fehlt. Bitte die Installation prüfen.")
+    if res["rc"] or not Path(path).is_file() or not Path(path).stat().st_size:
+        raise ValueError("Die Bildschirmaufnahme konnte nicht gespeichert werden.")
+    return ok(f"Screenshot gespeichert: {path}")
 
 
 def tool_window(args):
@@ -457,7 +462,7 @@ ACTION_TOOLS = {
     },
     "screenshot": {
         "fn": tool_screenshot,
-        "desc": "Screenshot als neue PNG-Datei im Bilderordner oder privaten Laufzeitordner speichern (Aktion).",
+        "desc": "Vollbildaufnahme am Desktop bestätigen und als neue PNG-Datei im Bilderordner oder privaten Laufzeitordner speichern (Aktion).",
         "schema": {
             "type": "object",
             "properties": {"path": {"type": "string"}},

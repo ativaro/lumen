@@ -1,0 +1,15 @@
+[Unit]
+Description=Prepare Lumen Search for this desktop session
+After=lumen-topbar.service
+PartOf=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=exec
+ExecCondition=:/usr/bin/env "%INSTALL_BIN%/lumen-shortcuts" --search-shortcut-assigned
+ExecStart=:/usr/bin/env "%INSTALL_BIN%/lumen-agent-app" --prepare-search
+# Existing sessions can still own the old interface. The refresh checks the live adapter.
+ExecStartPost=-/usr/bin/gdbus wait --session --timeout=15 org.lumen.Desktop
+ExecStartPost=-:/usr/bin/env "%INSTALL_BIN%/lumen-desktop-setup" --refresh-search-shortcut
+# Applications opened from a search result have an independent lifetime.
+KillMode=process

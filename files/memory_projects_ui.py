@@ -1,7 +1,8 @@
 """Native explicit project/folder mapping and private memory copies."""
 from PySide6.QtCore import Qt
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QComboBox, QLineEdit,
-                              QFileDialog, QDialogButtonBox, QCheckBox)
+                              QDialogButtonBox, QCheckBox)
 from lumen_i18n import tr
 from lumen_memory import worker
 from tools_ui import label, button, row
@@ -43,7 +44,7 @@ def show(window, info, note=None):
     folder.setAccessibleName(tr('Lokaler Projektordner'))
     folder.setPlaceholderText(tr('Noch kein Ordner zugeordnet'))
     def choose():
-        selected = QFileDialog.getExistingDirectory(dialog, tr('Lumen · Projektordner wählen'), folder.text())
+        selected = choose_local_path(dialog, tr('Lumen · Projektordner wählen'), folder.text(), mode='directory')
         if selected:
             folder.setText(selected)
     layout.addWidget(label(tr('Lokaler Projektordner')))

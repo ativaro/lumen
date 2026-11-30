@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFormLayout, QF
 from core import size_text, valid_name
 from lumen_i18n import tr
 from lumen_jobs import Job
+from network import display_url
 import file_properties_data as data
 
 
@@ -53,7 +54,7 @@ class Properties(QDialog):
             field = label(); self.summary[key] = field
             if key=='place':
                 wrap=QWidget(); line=QHBoxLayout(wrap); line.setContentsMargins(0,0,0,0); line.addWidget(field,1)
-                copy=QPushButton(QIcon.fromTheme('edit-copy'),''); copy.setAccessibleName(tr('Pfad kopieren')); copy.setToolTip(tr('Pfad kopieren')); copy.clicked.connect(lambda:QApplication.clipboard().setText('\n'.join(self.paths))); line.addWidget(copy)
+                copy=QPushButton(QIcon.fromTheme('edit-copy'),''); copy.setAccessibleName(tr('Pfad kopieren')); copy.setToolTip(tr('Pfad kopieren')); copy.clicked.connect(self.copy_locations); line.addWidget(copy)
                 form.addRow(label(title,'muted'),wrap)
             elif key=='size':
                 wrap=QWidget(); line=QHBoxLayout(wrap); line.setContentsMargins(0,0,0,0); line.addWidget(field,1)
@@ -176,6 +177,11 @@ class Properties(QDialog):
     def failed(self, message):
         self.status.setText(message);self.warning=message
 
+    def copy_locations(self):
+        locations = [(self.window.network.remote(path) or path) if Path(path).is_absolute() else path
+                     for path in self.paths]
+        QApplication.clipboard().setText('\n'.join(locations))
+
     def populate(self):
         rows=self.fact['rows'];row=rows[0];one=len(rows)==1
         self.symbol.setPixmap(QIcon.fromTheme('folder' if not one or row['kind']=='folder' else 'text-x-generic').pixmap(48,48))
@@ -185,7 +191,8 @@ class Properties(QDialog):
         self.name.setText(title)
         kinds={'folder':tr('Ordner'),'file':tr('Datei'),'link':tr('Verknüpfung'),'special':tr('Spezialdatei')}
         self.summary['type'].setText(kinds.get(row['kind'],tr('Datei')) if one else tr('Mehrfachauswahl'))
-        place=self.paths[0] if self.drive else self.window.network.remote(self.paths[0]) or str(Path(self.paths[0]).parent)
+        remote_place = None if self.drive else self.window.network.remote(self.paths[0])
+        place = display_url(remote_place) if remote_place else self.paths[0] if self.drive else str(Path(self.paths[0]).parent)
         self.summary['place'].setText(place if one else tr('Mehrere Speicherorte'))
         self.summary['size'].setText(size_text(sum(r.get('size',0) for r in rows)) if all(r['kind'] in ('file','link') for r in rows) else tr('Noch nicht berechnet'))
         self.calculate.setVisible(any(r['kind']=='folder' for r in rows) and not self.drive)

@@ -66,5 +66,5 @@ class WorkshopTest(unittest.TestCase):
             dialog.rotate(); wait()
             self.assertEqual(dialog.pages.item(0).data(Qt.UserRole)['rotation'],90)
             target=root/'native.pdf'
-            with patch('document_workshop_ui.QFileDialog.getSaveFileName',return_value=(str(target),'PDF')): dialog.save(True)
+            with patch('document_workshop_ui.choose_local_path',return_value=str(target)): dialog.save(True)
             wait(); self.assertTrue(target.exists(),dialog.status.text()); dialog.reject(); app.processEvents()

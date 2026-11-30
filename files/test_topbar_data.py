@@ -46,7 +46,7 @@ class TopbarDataTests(unittest.TestCase):
                 (Path(directory)/'plasma-org.kde.plasma.desktop-appletsrc').write_text(host+extra)
                 with patch.dict(os.environ,XDG_CONFIG_HOME=directory),patch('lumen_panel.applications',return_value=[]), \
                      patch('lumen_controls.snapshot',return_value={}),patch('topbar_context.snapshot',return_value={}), \
-                     patch('lumen_notifications.snapshot',return_value=dict(unread=0)):
+                     patch('lumen_notifications.snapshot',side_effect=AssertionError('Host already provided counts')):
                     result=snapshot()
                 self.assertEqual((result['unread'],result['fresh']),(7,expected))
 

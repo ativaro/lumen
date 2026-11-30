@@ -3,9 +3,8 @@ from lumen_i18n import tr
 import hashlib
 import json
 import os
+from file_listing_worker import scan_source
 from pathlib import Path
-import stat
-import sys
 import time
 import uuid
 
@@ -134,43 +133,6 @@ class Catalog:
                     json.dumps({'location': location, 'added': time.time() + i / 1000})))
 
 
-def scan_source(root, query, hidden, limit, single=False, names=None):
-    """Executed in a killable process: offline FUSE calls cannot block the GUI."""
-    terms = query.casefold().split()
-    queue, visited, count = [root], 0, 0
-    while queue:
-        folder = queue.pop(0)
-        try:
-            explicit = single or names is not None
-            entries = [Path(folder)] if single else [Path(folder) / name for name in names] if names is not None else os.scandir(folder)
-            try:
-                for entry in entries:
-                    name, path = entry.name, str(entry) if explicit else entry.path
-                    if not hidden and name.startswith('.') and not single:
-                        continue
-                    visited += 1
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                        directory = stat.S_ISDIR(info.st_mode)
-                        if query and directory and not explicit:
-                            queue.append(path)
-                        if all(term in name.casefold() for term in terms):
-                            yield {'path': path, 'name': name, 'directory': directory,
-                                   'size': info.st_size, 'modified': info.st_mtime}
-                            count += 1
-                    except OSError as error:
-                        yield {'error': str(error)}
-                    if count >= limit or visited >= 100000:
-                        yield {'limited': True}
-                        return
-            finally:
-                if not explicit:
-                    entries.close()
-        except OSError as error:
-            yield {'error': str(error)}
-
-
 if __name__ == '__main__':
-    request = json.loads(sys.stdin.readline())
-    for entry in scan_source(**request):
-        print(json.dumps(entry), flush=True)
+    from file_listing_worker import main
+    main()

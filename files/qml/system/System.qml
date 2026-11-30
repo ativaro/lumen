@@ -158,34 +158,7 @@ Pane {
                             }
                         }
                         }
-                        RowLayout {
-                            LabelText { text: root.tx('Deine Prozesse'); font.weight: Font.DemiBold; Layout.fillWidth: true }
-                            SystemButton { theme: root.t; text: 'CPU ↓'; onClicked: controller.set_sort('cpu') }
-                            SystemButton { theme: root.t; text: 'RAM ↓'; onClicked: controller.set_sort('memory') }
-                        }
-                        LabelText { text: root.tx('CPU: 100 % entspricht einem logischen Kern · bis zu 80 Prozesse'); color: t.muted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-                        ColumnLayout {
-                            Layout.fillWidth: true; spacing: 0
-                            RowLayout {
-                                Layout.fillWidth: true; Layout.bottomMargin: 8
-                                LabelText { text: root.tx('Prozess'); Layout.fillWidth: true; color: t.muted; font.pixelSize: 12 }
-                                LabelText { text: 'PID'; Layout.preferredWidth: 65; color: t.muted; font.pixelSize: 12; horizontalAlignment: Text.AlignRight }
-                                LabelText { text: 'CPU'; Layout.preferredWidth: 85; color: t.muted; font.pixelSize: 12; horizontalAlignment: Text.AlignRight }
-                                LabelText { text: 'RAM'; Layout.preferredWidth: 105; color: t.muted; font.pixelSize: 12; horizontalAlignment: Text.AlignRight }
-                            }
-                            Repeater { model: (d.processes || []).slice(0,root.allProcesses ? 80 : 8)
-                                Rectangle { required property var modelData; Layout.fillWidth: true; implicitHeight: 42; color: 'transparent'
-                                    Rectangle { width: parent.width; height: 1; color: Qt.alpha(t.border,.24) }
-                                    RowLayout { anchors.fill: parent; spacing: 12
-                                        LabelText { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight; font.pixelSize: t.fontSize-2 }
-                                        LabelText { text: modelData.pid; Layout.preferredWidth: 65; color: t.muted; font.pixelSize: 12; horizontalAlignment: Text.AlignRight }
-                                        LabelText { text: modelData.cpu; Layout.preferredWidth: 85; font.pixelSize: t.fontSize-2; horizontalAlignment: Text.AlignRight }
-                                        LabelText { text: modelData.memory; Layout.preferredWidth: 105; color: t.muted; font.pixelSize: t.fontSize-2; horizontalAlignment: Text.AlignRight }
-                                    }
-                                }
-                            }
-                        }
-                        SystemButton { theme: root.t; text: root.allProcesses ? root.tx('Weniger anzeigen') : root.tx('Alle anzeigen'); onClicked: root.allProcesses=!root.allProcesses }
+                        ProcessList { controller: root.controller; Layout.fillWidth: true }
                         LabelText { text: root.tx('Gemessene Veränderungen'); font.weight: Font.DemiBold }
                         LabelText { visible: !(d.events || []).length; text: root.tx('Noch keine Schwellenüberschreitungen in dieser Sitzung.'); color: t.muted; Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: t.fontSize-2 }
                         Repeater { model: (d.events || []).slice(0,8)
@@ -224,6 +197,5 @@ Pane {
             LabelText { Layout.margins: root.t.pageMargin; Layout.fillWidth: true; text: root.tx('Verlauf nur in dieser Sitzung · bis zu 1 Stunde · keine automatische KI-Analyse'); color: t.muted; font.pixelSize: 12; wrapMode: Text.WordWrap }
         }
     }
-    property bool allProcesses: false
     onPageChanged: scroll.contentItem.contentY=0
 }

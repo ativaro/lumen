@@ -2,6 +2,7 @@
 import time
 import lumen_connect as connector
 from sync_identity import scope
+from appearance_tokens import FROSTED_HOST_THEMES
 
 
 def local():
@@ -15,7 +16,7 @@ def local():
 
 def validate(profile):
     if not isinstance(profile,dict) or set(profile) != {'language','appearance'}: raise ValueError('Invalid preferences')
-    if profile['language'] not in ('de','en') or profile['appearance'] not in ('glass','graphite','atelier','midnight','clear','system'): raise ValueError('Invalid preferences')
+    if profile['language'] not in ('de','en') or profile['appearance'] not in ('glass','graphite','atelier','midnight','frosted','frosted-dark','clear','system'): raise ValueError('Invalid preferences')
     return profile
 
 
@@ -39,10 +40,16 @@ def _configure(store,enabled):
     validate(remote['profile'])
     current=local()
     if not remote['enabled']:
-        remote=connector.request(config,'/bridge/sync-preferences',dict(enabled=True,revision=remote['revision'],profile=current))
+        shared=dict(current)
+        if current['appearance'] in FROSTED_HOST_THEMES:
+            shared['appearance']=remote['profile']['appearance']
+        remote=connector.request(config,'/bridge/sync-preferences',dict(enabled=True,revision=remote['revision'],profile=shared))
     # Choosing sync adopts the account profile; preserve the previous local choice.
     state=dict(enabled=True,scope=scope(config,['preferences'],''),base=remote['profile'],previous=current)
-    apply(remote['profile'])
+    adopted=dict(remote['profile'])
+    if current['appearance'] in FROSTED_HOST_THEMES:
+        adopted['appearance']=current['appearance']
+    apply(adopted)
     state['last_sync']=time.time();store.set_setting('sync/preferences',state)
 
 
@@ -59,6 +66,10 @@ def _synchronize(store):
     before=local();base=state['base'];merged={};conflicts=[]
     for field in ('language','appearance'):
         left,right=before[field],remote['profile'][field]
+        # Frosted is local to this desktop. Account languages and remote themes can still change.
+        if field=='appearance' and left in FROSTED_HOST_THEMES:
+            merged[field]=right
+            continue
         if left!=base[field] and right!=base[field] and left!=right:conflicts.append(field)
         merged[field]=left if left!=base[field] else right
     if conflicts:
@@ -68,7 +79,10 @@ def _synchronize(store):
         connector.request(config,'/bridge/sync-preferences',dict(enabled=True,revision=remote['revision'],profile=merged))
     # A user edit made while the request was in flight is retained for the next pass.
     if local()!=before:return dict(enabled=True)
-    apply(merged)
+    applied=dict(merged)
+    if before['appearance'] in FROSTED_HOST_THEMES:
+        applied['appearance']=before['appearance']
+    apply(applied)
     state.update(base=merged,last_sync=time.time(),conflicts=[],reason="ready")
     store.set_setting('sync/preferences',state)
     return dict(enabled=True)

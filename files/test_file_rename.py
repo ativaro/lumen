@@ -97,6 +97,8 @@ class RenameTest(unittest.TestCase):
                     observed['buttons'] = [button.text() for button in dialog.findChildren(QPushButton)]
                     dialog.hidden.setChecked(True)
                     dialog.save_files()
+                    reload.assert_not_called()
+                    dialog.open_page(dialog.appearance_page)
                 except Exception as error:
                     observed['error'] = str(error)
                 finally:

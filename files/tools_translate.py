@@ -4,8 +4,9 @@ from pathlib import Path
 import uuid
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap, QKeySequence, QShortcut
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QApplication, QComboBox, QPlainTextEdit, QSplitter, QWidget,
-    QVBoxLayout, QHBoxLayout, QTabWidget, QFileDialog, QScrollArea, QLabel, QSpinBox)
+    QVBoxLayout, QHBoxLayout, QTabWidget, QScrollArea, QLabel, QSpinBox)
 from tools_ui import ToolWindow, button, label, row
 from desktop_design import PAGE_SPACING
 from lumen_i18n import tr
@@ -136,7 +137,7 @@ class Translate(ToolWindow):
         self.create(); self.input.setPlainText(text); self.save(); self.tabs.setCurrentIndex(0)
 
     def choose_pdf(self):
-        path,_=QFileDialog.getOpenFileName(self,tr('PDF öffnen'),'', 'PDF (*.pdf)')
+        path=choose_local_path(self,tr('PDF öffnen'),'', 'PDF (*.pdf)')
         if path:self.open_file(path)
 
     def open_file(self, path):
@@ -209,7 +210,7 @@ class Translate(ToolWindow):
     def export_pdf(self):
         record=self.library.get(self.current)
         if not record.get('pdf_result'):raise ValueError(tr('Bitte die PDF zuerst vollständig übersetzen.'))
-        path,_=QFileDialog.getSaveFileName(self,tr('Übersetzte PDF speichern'),str(Path.home()/((Path(record['document_name']).stem)+'-'+self.target_language.currentData()+'.pdf')),'PDF (*.pdf)')
+        path=choose_local_path(self,tr('Übersetzte PDF speichern'),str(Path.home()/((Path(record['document_name']).stem)+'-'+self.target_language.currentData()+'.pdf')),'PDF (*.pdf)', mode='save')
         if not path:return
         def copy(job):
             from translate_pdf import export_copy

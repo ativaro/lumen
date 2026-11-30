@@ -54,6 +54,27 @@ class ReadingView(QStackedWidget):
         if existing: self.reader.focus_record(existing['id'])
         else: self.reader.open_file(str(path))
 
+    def open_archive(self, path, stamp, index, name):
+        import tempfile
+        from urllib.parse import quote
+        import reader_data
+        from files_archive import extract
+        if self.reader.job:
+            raise ValueError(tr('Bitte den laufenden Vorgang abwarten.'))
+        source = f'zip:{path.as_uri()}?version={stamp}#{quote(name, safe="/")}'
+        self.reader.save()
+        self.show_page(1)
+        existing = next((r for r in self.reader.library.all() if r.get('source') == source), None)
+        if existing:
+            self.reader.focus_record(existing['id'])
+            return
+        def import_member(job):
+            with tempfile.TemporaryDirectory(prefix='lumen-read-zip-') as tmp:
+                root = Path(tmp) / 'files'
+                extract(job, path, stamp, root, [index])
+                return reader_data.import_file(self.reader.library, root / name, job, source=source)
+        self.reader.work(tr('Private Lesekopie wird angelegt …'), import_member, self.reader.open_imported)
+
     def show_page(self, index):
         if self.control_state is None:
             self.control_state = [(control, control.isEnabled()) for control in self.file_controls]

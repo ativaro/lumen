@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
-from PySide6.QtWidgets import QFileDialog
+
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 from test_server_app_window import PrivateHostFixture
@@ -29,10 +29,10 @@ class VaultInboxHostTest(PrivateHostFixture):
         second = self.import_root/'two.mov'; second.write_bytes(b'synthetic selection')
         mode = QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple
         paths = [str(first), str(second)]
-        with patch.object(QFileDialog,'getOpenFileNames',return_value=(paths,'')):
+        with patch('server_audio_permissions.choose_local_files',return_value=paths):
             self.assertEqual(server_audio_permissions.choose(window,mode),paths)
         link = self.import_root/'linked.heic'; link.symlink_to(first)
-        with patch.object(QFileDialog,'getOpenFileNames',return_value=([str(link)],'')), patch('server_audio_permissions.QMessageBox.warning'):
+        with patch('server_audio_permissions.choose_local_files',return_value=[str(link)]), patch('server_audio_permissions.QMessageBox.warning'):
             self.assertEqual(server_audio_permissions.choose(window,mode),[])
 
     def test_inbox_selects_multiple_regular_attachments_without_vault_size_cap(self):
@@ -42,10 +42,10 @@ class VaultInboxHostTest(PrivateHostFixture):
         second=self.import_root/'synthetic-note.txt';second.write_text('Attachment')
         paths=[str(first),str(second)]
         mode=QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple
-        with patch.object(QFileDialog,'getOpenFileNames',return_value=(paths,'')):
+        with patch('server_audio_permissions.choose_local_files',return_value=paths):
             self.assertEqual(server_audio_permissions.choose(window,mode),paths)
         link=self.import_root/'synthetic-link';link.symlink_to(second)
-        with patch.object(QFileDialog,'getOpenFileNames',return_value=([str(link)],'')),patch('server_audio_permissions.QMessageBox.warning'):
+        with patch('server_audio_permissions.choose_local_files',return_value=[str(link)]),patch('server_audio_permissions.QMessageBox.warning'):
             self.assertEqual(server_audio_permissions.choose(window,mode),[])
 
     def test_inbox_displays_sandboxed_mail_text_and_blob_image(self):
@@ -99,21 +99,21 @@ class VaultInboxHostTest(PrivateHostFixture):
         window = self.import_window(drive=False, pilot=True, app='vault')
         key=self.import_root/'fixture.key'; key.write_bytes(b'synthetic-key-file')
         mode=QWebEnginePage.FileSelectOpen
-        with patch.object(QFileDialog,'getOpenFileName',return_value=(str(key),'')):
+        with patch('server_audio_permissions.choose_local_path',return_value=str(key)):
             self.assertEqual(server_audio_permissions.choose(window,mode),[str(key)])
         key.write_bytes(b'x'*(1024**2+1))
-        with patch.object(QFileDialog,'getOpenFileName',return_value=(str(key),'')),patch('server_audio_permissions.QMessageBox.warning'):
+        with patch('server_audio_permissions.choose_local_path',return_value=str(key)),patch('server_audio_permissions.QMessageBox.warning'):
             self.assertEqual(server_audio_permissions.choose(window,mode),[])
         def revoke(*args):
             type(self).revoked=True
-            return str(key),''
-        with patch.object(QFileDialog,'getOpenFileName',side_effect=revoke):
+            return str(key)
+        with patch('server_audio_permissions.choose_local_path',side_effect=revoke):
             self.assertEqual(server_audio_permissions.choose(window,mode),[])
 
     def test_real_blob_export_uses_review_and_private_exclusive_file(self):
         window = self.import_window(drive=False, pilot=True, app='vault')
         target=self.import_root/'export.kdbx'
-        with patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')) as choose:
+        with patch('server_app_downloads.choose_local_path',return_value=str(target)) as choose:
             self.js(window,"const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['synthetic-ciphertext']));a.download='Lumen-Vault.kdbx';document.body.append(a);a.click()")
             self.wait(lambda:target.exists())
         self.assertEqual(target.read_bytes(),b'synthetic-ciphertext')

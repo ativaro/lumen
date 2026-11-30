@@ -1,3 +1,8 @@
+import json
+import os
+import select
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 import unittest
@@ -12,6 +17,47 @@ class ActivityTest(unittest.TestCase):
             for topic,value in [('recent',dict(action='focus:start',target='',value=0)),('activity',None),('other',dict(action='open',target='',value=0)),('activity',dict(action='focus:start',target='',value=False))]:
                 with self.subTest(topic=topic,value=value),self.assertRaises(ValueError): activity.act_request(topic,value)
             act.assert_not_called()
+    def test_worker_rechecks_files_and_refuses_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            document = root / 'example.txt'
+            document.touch()
+            bookmarks = root / 'recently-used.xbel'
+
+            def publish(title):
+                new = root / 'new.xbel'
+                new.write_text(f'<xbel><bookmark href="{document.as_uri()}"><title>{title}</title></bookmark></xbel>')
+                new.replace(bookmarks)
+
+            env = dict(os.environ, HOME=tmp, LUMEN_DATA=tmp, XDG_DATA_HOME=tmp, XDG_CONFIG_HOME=tmp)
+            helper = Path(__file__).with_name('lumen_panel.py')
+            with subprocess.Popen([sys.executable, helper, '--menu-reads'], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as worker:
+                def read_reply():
+                    self.assertTrue(select.select([worker.stdout], [], [], 5)[0])
+                    return json.loads(worker.stdout.readline())
+
+                def read_recent():
+                    worker.stdin.write(b'recent\n')
+                    worker.stdin.flush()
+                    return read_reply()['details']['items']
+
+                try:
+                    self.assertEqual(read_reply()['ready'], 1)
+                    publish('First')
+                    self.assertEqual(read_recent()[0]['title'], 'First')
+                    publish('Other')
+                    self.assertEqual(read_recent()[0]['title'], 'Other')
+                    document.unlink()
+                    self.assertEqual(read_recent(), [])
+                    worker.stdin.write(b'focus:start\n')
+                    worker.stdin.flush()
+                    self.assertEqual(worker.wait(timeout=5), 0)
+                    self.assertEqual(worker.stdout.read(), b'')
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()
+
     def test_focus_counts_pauses_resumes_and_survives_a_new_reader(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=str(Path(tmp)/'settings.ini')
@@ -47,13 +93,15 @@ class ActivityTest(unittest.TestCase):
                 for i,session in enumerate(('ses_local','lumen-server/current/one','lumen-server/other/two','ses_local')):
                     db.execute('INSERT INTO tasks VALUES(?,?,?,?,?)',(str(i),session,'Conversation '+str(i),tmp,100+i))
                     db.execute('INSERT INTO events VALUES(?,?)',(str(i),'input'))
-            with patch('lumen_store.state_path',return_value=Path(tmp)),patch('desktop_backend.connection',return_value=({},'current')),patch('search_home.recent_documents',return_value=[]):
+            with patch('lumen_store.state_path',return_value=Path(tmp)),patch('lumen_conversation_binding.connection',return_value=({},'current')) as binding,patch('recent_documents.recent_documents',return_value=[]):
                 rows=activity.recent();self.assertEqual(len(rows),2)
                 self.assertNotIn('lumen-server/other/two',[r['session'] for r in rows])
                 with patch('lumen_launch.executable',return_value='/bin/lumen-agent-app'),patch.object(activity.subprocess,'Popen') as launch:
                     activity.act('recent',rows[0]['target'])
                     self.assertEqual(launch.call_args.args[0],['/bin/lumen-agent-app','--directory',tmp,'--session','ses_local'])
                     self.assertNotIn('--prompt',launch.call_args.args[0])
+                binding.return_value = ({}, 'other')
+                self.assertEqual({r['session'] for r in activity.recent()}, {'ses_local', 'lumen-server/other/two'})
 
 
 if __name__=='__main__': unittest.main()

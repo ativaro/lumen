@@ -9,3 +9,19 @@ Terminal=false
 Categories=System;Monitor;
 StartupWMClass=lumen-system
 Keywords=Lumen;System;CPU;GPU;RAM;Hardware;Sensors;Sound;Audio;
+Actions=activity;devices;diagnostics;
+
+[Desktop Action activity]
+Name=System activity
+Name[de]=Systemaktivität
+Exec=%INSTALL_BIN%/lumen-system --page activity
+
+[Desktop Action devices]
+Name=Devices and sensors
+Name[de]=Geräte und Sensoren
+Exec=%INSTALL_BIN%/lumen-system --page devices
+
+[Desktop Action diagnostics]
+Name=Diagnostics
+Name[de]=Diagnose
+Exec=%INSTALL_BIN%/lumen-system --page diagnostics

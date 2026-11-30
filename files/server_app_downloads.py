@@ -6,7 +6,8 @@ import shutil
 from uuid import uuid4
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWebEngineCore import QWebEngineDownloadRequest
 from server_audio_permissions import context, current, fresh
 from lumen_i18n import tr
@@ -29,7 +30,7 @@ def download(window, request):
             or window._binding.app=='vault' and request.totalBytes() > LIMIT):
         request.cancel(); return
     suggested = Path(request.suggestedFileName().replace('\\', '/')).name
-    destination, _ = QFileDialog.getSaveFileName(window, tr('Lumen · Datei speichern'), suggested)
+    destination = choose_local_path(window, tr('Lumen · Datei speichern'), suggested, mode='save')
     if not destination or not fresh(window, proof):
         request.cancel(); return
     target = Path(destination)
@@ -90,7 +91,7 @@ def save_download(parent, request, check):
     try:
         check()
         suggested = Path(request.suggestedFileName().replace('\\','/')).name
-        destination, _ = QFileDialog.getSaveFileName(parent, tr('Datei speichern'), suggested)
+        destination = choose_local_path(parent, tr('Datei speichern'), suggested, mode='save')
         check()
         if not destination: request.cancel(); return
         target = Path(destination)
