@@ -62,7 +62,7 @@ QPair<QString,QString> Tray::endpoint(const QString &identity){
 QVariantList Tray::items() const {
     QVariantList result;for(const auto &key:m_order)if(m_rows.contains(key))result.append(m_rows.value(key));return result;
 }
-void Tray::itemChanged(const QDBusMessage &){m_reload.start();}
+void Tray::itemChanged(const QDBusMessage &){if(!m_reload.isActive())m_reload.start();}
 void Tray::reload(){
     const auto generation=++m_generation;
     auto registerHost=QDBusMessage::createMethodCall(watcher,watcherPath,watcher,"RegisterStatusNotifierHost");registerHost<<m_host;
@@ -72,11 +72,14 @@ void Tray::reload(){
     auto pending=new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message,2000),this);
     connect(pending,&QDBusPendingCallWatcher::finished,this,[this,generation](QDBusPendingCallWatcher *call){
         QDBusPendingReply<QDBusVariant> reply=*call;call->deleteLater();if(generation!=m_generation)return;
-        const auto previous=m_order;m_order.clear();
-        if(!reply.isError()){
-            const auto value=reply.value().variant();const auto values=value.canConvert<QStringList>()?value.toStringList():qdbus_cast<QStringList>(value);
-            for(const auto &identity:values){const auto [service,path]=endpoint(identity);if(AppMenu::validEndpoint(service,path) && !m_order.contains(identity))m_order.append(identity);}
+        if(reply.isError()){
+            if(reply.error().type()==QDBusError::ServiceUnknown || reply.error().name()==QStringLiteral("org.freedesktop.DBus.Error.NameHasNoOwner"))
+                m_registry.offer();
+            return;
         }
+        const auto previous=m_order;m_order.clear();
+        const auto value=reply.value().variant();const auto values=value.canConvert<QStringList>()?value.toStringList():qdbus_cast<QStringList>(value);
+        for(const auto &identity:values){const auto [service,path]=endpoint(identity);if(AppMenu::validEndpoint(service,path) && !m_order.contains(identity))m_order.append(identity);}
         for(const auto &key:previous)if(!m_order.contains(key)){m_rows.remove(key);m_menu.close();}
         emit changed();
         for(const auto &identity:m_order)fetch(identity,generation);

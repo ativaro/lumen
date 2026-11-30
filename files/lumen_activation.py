@@ -81,7 +81,7 @@ def activate_process(pid, app_id, title=None):
         return False  # Other desktops retain Qt's normal activation path.
 
 
-def present(window):
+def present(window, activate=None):
     """Restore the existing window, preserving maximization and modal dialogs."""
     from PySide6.QtWidgets import QApplication, QWidget
     widget = isinstance(window, QWidget)
@@ -92,6 +92,8 @@ def present(window):
     window.show()
     target = (QApplication.activeModalWidget() if widget else QGuiApplication.modalWindow()) or window
     target.raise_()
+    if activate is not None and activate(target):
+        return
     if widget:
         target.activateWindow()
         handle = target.windowHandle()

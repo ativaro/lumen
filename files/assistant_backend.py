@@ -88,6 +88,7 @@ class OpenCodeBackend(QObject):
     messagesChanged = Signal(list)
     requestsChanged = Signal(list, list)
     sessionsChanged = Signal(list)
+    overviewHistoryFailed = Signal(str)
     sessionChanged = Signal(str)
     busyChanged = Signal(bool)
     statusChanged = Signal(str)
@@ -117,6 +118,7 @@ class OpenCodeBackend(QObject):
         self.background_task = self.read_only = self.screen_guidance = False
         self.presentation_enabled = self.rich_results_enabled = self.project_research = False
         self.selected_model = ''
+        self.model_setup_required = None
         # The service keeps this view's learning queue under this name (`memory.learn`).
         self.view, self.learning = secrets.token_hex(8), set()
         self.memory_context = dict(version=1,message_id='',session_id='',phase='idle',sources=[],retrieval={})
@@ -192,14 +194,15 @@ class OpenCodeBackend(QObject):
         """The engine program, for `--version` and the diagnosis."""
         return self.engine_facts.get('binary') or lumen_service.engine_info(worker_environment())['binary']
 
-    def refresh_sessions(self):
-        self.ask('engine.sessions', lambda answer: self.sessionsChanged.emit(answer['sessions']))
+    def refresh_sessions(self, *, overview=False):
+        self.ask('engine.sessions', lambda answer: self.sessionsChanged.emit(answer['sessions']),
+                 self.overviewHistoryFailed.emit if overview else None)
 
     def persona_choice(self):
         """The preset chosen for this conversation (the service keeps it with the conversation), or ''."""
         from lumen_store import Store
         choice = Store().setting('persona/session/' + self.session, '') if self.session else self.pending_persona
-        return choice if isinstance(choice, str) and choice in lumen_service.persona_presets() else ''
+        return choice if isinstance(choice, str) and choice and choice in lumen_service.persona_presets() else ''
 
     def set_persona(self, choice):
         from lumen_store import Store
@@ -330,6 +333,8 @@ class OpenCodeBackend(QObject):
         kind = event.get('event')
         if kind == 'engine': self.note(event)
         elif kind == 'session':
+            if event.get('model'):
+                self.model_setup_required = False
             # A conversation held with another persona or memory continues in a new session (the service decides).
             if event.get('created') and self.session:
                 self.messages = []
@@ -351,6 +356,8 @@ class OpenCodeBackend(QObject):
         elif kind == 'end':
             self.turn = None; channel.close(); self.note(event)
             if event.get('cancelled'): self.stopped(); return
+            if event.get('model_setup_required'):
+                self.model_setup_required = True
             if 'failed' in event and not event.get('provider'):
                 self.fail(event['failed'], reset_conversation=bool(event.get('reset'))); return
             self.set_busy(False)

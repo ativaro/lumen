@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.lumen.Desktop
+Exec="%INSTALL_BIN%/lumen-agent-app" --prepare-search

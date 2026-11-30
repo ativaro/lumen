@@ -128,12 +128,15 @@ def notify(kind, hung=False):
 
 def monitor(command, kind, *, hang_after=60, poll=.5):
     """The GUI is a child, so SIGKILL and a blocked Qt event loop remain observable."""
-    for index, old in enumerate(inactive_runs()):
-        if index >= 19: shutil.rmtree(old)
+    prepared = kind == 'lumen' and command[2:] == ['--prepare-search']
+    def prune():
+        for index, old in enumerate(inactive_runs()):
+            if index >= 19: shutil.rmtree(old)
+    if not prepared: prune()
     path = Path(tempfile.mkdtemp(prefix='run-' + str(time.time_ns()) + '-', dir=directory()))
     lock = (path / 'lock').open('w')
     fcntl.flock(lock, fcntl.LOCK_EX)
-    report = {'app': kind, 'started': time.time(), 'status': 'running', 'python': sys.version.split()[0]}
+    report = {'app': kind, 'started': time.time(), 'status': 'prepared' if prepared else 'running', 'python': sys.version.split()[0]}
     write_json(path / 'report.json', report)
     reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     env = os.environ | {'LUMEN_CRASH_RUN': str(path), 'LUMEN_GUARD_PID': str(os.getpid()),
@@ -151,7 +154,19 @@ def monitor(command, kind, *, hang_after=60, poll=.5):
         if child.poll() is None: child.send_signal(signum)
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         previous[signum] = signal.signal(signum, stop)
+    used = not prepared
     try:
+        if prepared:
+            # Until a user acts there is no conversation to checkpoint or monitor.
+            # EOF also releases the guardian on logout, duplicate prepare or death.
+            import select
+            select.select([reader], [], [])
+            used = bool(os.read(reader, 4096))
+            last = time.monotonic()
+            if used:
+                prune()
+                report['status'] = 'running'
+                write_json(path / 'report.json', report)
         while child.poll() is None:
             try:
                 if os.read(reader, 4096): last = time.monotonic()
@@ -186,7 +201,7 @@ def monitor(command, kind, *, hang_after=60, poll=.5):
         if notice and notice.poll() is None: notice.terminate()
         for signum, handler in previous.items(): signal.signal(signum, handler)
         log.close(); os.close(reader)
-    ended = not restart and (stopping or code in ENDED)
+    ended = not restart and (stopping or code in ENDED or not used)
     if code == 0 or ended:
         if 'hang_detected' in report:
             report.update(status='closed', ended=time.time(), exit_code=code)
@@ -231,7 +246,7 @@ def supervise(kind):
 def attach(app, window, kind, offer_recovery=True):
     """Checkpoint an idle UI, not backend operations, and offer explicit recovery."""
     if RUN is None: return
-    from lumen_qt import QTimer, QUrl
+    from lumen_qt import QTimer
     timer = QTimer(app); timer.setInterval(1000)
     previous = None
     def checkpoint():
@@ -247,7 +262,7 @@ def attach(app, window, kind, offer_recovery=True):
             # A full disk or a closing window must not itself crash the app.
             return False
     def offer():
-        from PySide6.QtGui import QDesktopServices
+        from lumen_detail_routes import open_folder
         from PySide6.QtWidgets import QMessageBox
         for path, report in recoveries(kind):
             lock = (path / 'lock').open('a')
@@ -268,7 +283,6 @@ def attach(app, window, kind, offer_recovery=True):
             diagnose = box.addButton(tr('Mit Lumen prüfen'), QMessageBox.ActionRole)
             diagnose.setToolTip(tr('Lumen prüft Fehlerprotokoll und Absturzdaten mit deinem eingerichteten Modell und schlägt nächste Schritte vor.'))
             box.setDefaultButton(restore); box.setEscapeButton(later)
-            details.clicked.connect(lambda _=False, p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
             try:
                 box.exec()
                 if box.clickedButton() is restore:
@@ -278,14 +292,22 @@ def attach(app, window, kind, offer_recovery=True):
                     if not checkpoint(): raise OSError(tr('Die wiederhergestellte Ansicht konnte nicht gesichert werden. Die bisherige Sicherung bleibt erhalten.'))
                     acknowledge(path)
                     break
+                elif box.clickedButton() is details:
+                    open_folder(path)
+                    break
                 elif box.clickedButton() is diagnose:
                     check_with_lumen(path)
                     break
                 elif box.clickedButton() is discard: acknowledge(path)
                 else: break
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
-                QMessageBox.warning(window, tr('Fehlerprüfung nicht möglich') if box.clickedButton() is diagnose
-                                    else tr('Wiederherstellung nicht möglich'), str(error))
+                if box.clickedButton() is details:
+                    title = tr('Der Berichtsordner konnte nicht geöffnet werden.')
+                elif box.clickedButton() is diagnose:
+                    title = tr('Fehlerprüfung nicht möglich')
+                else:
+                    title = tr('Wiederherstellung nicht möglich')
+                QMessageBox.warning(window, title, str(error))
                 break
             finally:
                 lock.close(); box.deleteLater()

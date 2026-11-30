@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+from lumen_launch import executable
 from tools_data import Library
 from lumen_controls import run
 
@@ -69,6 +70,19 @@ def change(library,token,action,value):
         if action=='volume':
             config=settings(library);ducked=config.get('ducked',{});ducked.pop(token,None)
             library.update(config['id'],ducked=ducked,overrides=list(set(config.get('overrides',[])+[token])))
+
+
+def change_recording(token, action, value):
+    argument = ('1' if value else '0') if action == 'mute' else str(value)
+    result = json.loads(run([executable('lumen-audio-devices'), '--recording', token,
+                             action, argument], timeout=15))
+    if result.get('ok') is True:
+        return
+    if result.get('error') == 'changed':
+        raise ValueError(tr('Aufnahme oder Eingang hat sich geändert. Wähle erneut.'))
+    if result.get('error') == 'busy':
+        raise ValueError(tr('Eine Audioeinstellung wird bereits geändert.'))
+    raise ValueError(tr('Der Audioserver hat die Änderung nicht bestätigt.'))
 
 
 def save_rule(library,key,title,volume,sink,mute,role):

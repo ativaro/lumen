@@ -4,6 +4,10 @@ Lumen Desktop is a set of applications for KDE Plasma 6. You can work with files
 
 Already installed? [Find a guide by task](docs/README.md).
 
+## Ask about your desktop
+
+In a local conversation you can ask which provider and model received the request, whether memory is enabled, where a setting lives, and why a specific task failed. Lumen can look up the model's advertised token limits. It reports unavailable account quotas and reset times as unknown. Ask what's new to read the release notes shipped with the running installation.
+
 ## Install
 
 Use **Arch Linux or CachyOS with KDE Plasma 6**. Open a terminal in your graphical session as your regular user. If Git is missing, install it with `sudo pacman -S --needed git`. From a directory where you want to create a new `lumen` folder, run:
@@ -12,11 +16,11 @@ Use **Arch Linux or CachyOS with KDE Plasma 6**. Open a terminal in your graphic
 git clone --branch main --single-branch https://github.com/ativaro/lumen.git && bash lumen/bootstrap.sh
 ```
 
-The installer builds the native components and opens the setup wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
+The installer builds the native components and opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
 
 ## Conversations and desktop search
 
-With Lumen's shortcuts active, **Super** opens the start menu and **Alt+Space** opens Lumen. Use Search to launch an installed application or find a file by name. Open a conversation when you want an explanation or an action. Past conversations can be reopened for follow-up questions.
+With Lumen’s shortcuts active, **Super** opens Start, **Super+Space** opens Search and **Alt+Space** opens a conversation. Search finds apps, settings, files and locations you have saved in Files. It also calculates and converts units offline. Press **Enter** on a calculation to copy its result. Open a conversation when you want an explanation or an action. Past conversations can be reopened for follow-up questions.
 
 To work from evidence, select a file in **Lumen Files** and choose **Open with Lumen**. For a configuration file, try “Which setting controls where logs are written? Quote the line.” You can also select several files or paste a screenshot into a draft. Review the selection before sending it. Images need a model that can interpret them. With local speech recognition installed, you can dictate a question or have a spoken conversation.
 
@@ -30,7 +34,7 @@ The task view keeps the steps, status and errors. You can pause or cancel work, 
 
 **Organize across folders.** A library brings several source folders into one view. The **Shelf** collects references to individual files. Use it to gather items from different locations before copying a selection to one destination. For **Smart rename** or **Organize files**, select the files, describe your naming or sorting rule and review the proposed names and destinations. You can edit individual suggestions before applying them. These suggestions use your model and can include text excerpts or image previews from the selected files.
 
-**Work across drives.** Browse SMB, SFTP or WebDAV locations, or add a Google Drive, OneDrive or Dropbox account. For a NAS folder you need offline, prepare its local copy while connected. Files checks for changes while it is open and preserves conflicts for review. You can also enable version history for selected folders, compare a saved text version with the current file and restore it. For an interrupted copy with a saved transfer state, you can ask Lumen to notify you when it can be resumed. [Files guide](files/README.md) · [Online accounts](ONLINE-ACCOUNTS.md)
+**Work across drives.** Browse SMB, SFTP or WebDAV locations, or add a Google Drive, OneDrive or Dropbox account. For a NAS folder you need offline, prepare its local copy while connected. Files checks for changes while it is open and preserves conflicts for review. You can also enable version history for selected folders, compare a saved text version with the current file and restore it. For an interrupted copy with a saved transfer state, choose a notification or allow Files to resume this copy once when the original destination is reachable again. [Files guide](files/README.md) · [Online accounts](ONLINE-ACCOUNTS.md)
 
 ### Photos and scanned documents
 
@@ -49,6 +53,17 @@ Enable the **document workshop** in Files settings to combine PDFs, extract sele
 Open **Lumen System** to inspect processor and memory use, storage, processes and available hardware readings. If something stops working, the **Lumen Troubleshooter** checks the installation, writable storage, selected engine and relevant services locally. It can point you to the setup or update screen even when the model cannot answer. You can copy the diagnostic report and review it before sharing. [Troubleshooting](INSTALL.md#troubleshooting)
 
 In **Sound**, start playback in the application you want to adjust. You can change its stream volume, mute it or send it to another output. For example, route a music player to speakers and a call to a headset. Save a per-app rule to reuse the choice. To lower music during calls, assign the music and call roles and enable the automation for one login or future logins. Detection depends on the audio streams the calling app exposes. [Sound controls and rules](READER-SOUND.md#sound)
+
+## Configure your desktop
+
+| To… | Open… |
+| --- | --- |
+| Set up a wired connection, join a hidden Wi-Fi network or import a WireGuard configuration | **Saved network profiles** from the topbar’s network menu. Save a personal Ethernet profile, choose **Connect**, then select the adapter. [Network guide](LUMEN-GUIDE.md#network-connections) |
+| Set up a second screen | **Displays** to show each monitor’s number, arrange the screens and preview a resolution, rotation or scale. **Window rules** can place new windows from a chosen app on a preferred monitor. [Displays and windows](LUMEN-GUIDE.md#displays-and-windows) |
+| Make a browser open its file selector in Lumen Files | **Default apps**. Set the folder handler to Lumen Files. Apps using the desktop file chooser can then use Files for opening and saving. [File picker and desktop folders](files/README.md#use-files-from-another-app) |
+| Reuse a clipboard entry, capture a region or record a window | Use the topbar’s clipboard view or the screenshot and recording controls. You choose whether to enable clipboard history. Captures can be reviewed, copied or saved locally. [Clipboard and screen capture](LUMEN-GUIDE.md#clipboard-and-screen-capture) |
+
+**Appearance and input.** Set the desktop palette, fonts, icon and cursor themes, wallpaper, panel style and window decorations. Frosted and Frosted Glass Dark use background blur on supported compositors. You can also edit global shortcuts, assign a shortcut to launch an app, set the keyboard layout and adjust supported mouse or touchpad controls. [Desktop preferences](LUMEN-GUIDE.md#make-it-yours)
 
 ## Notifications, household records and screen help
 

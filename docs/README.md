@@ -12,6 +12,9 @@
 | Change volume for an application or lower music during calls | [Sound](../READER-SOUND.md#sound) |
 | Diagnose a failed service or check the installation when the assistant is unavailable | [System diagnostics](../LUMEN-GUIDE.md#inspect-your-system) |
 | Find a past notification or ask for a timed reminder | [Notifications](../LUMEN-GUIDE.md#notifications) |
+| Create a wired profile or choose which adapter to connect | [Network connections](../LUMEN-GUIDE.md#network-connections) |
+| Arrange monitors or choose which display an app opens on | [Displays and windows](../LUMEN-GUIDE.md#displays-and-windows) |
+| Use a clipboard entry, screenshot a window or record a screen | [Clipboard and screen capture](../LUMEN-GUIDE.md#clipboard-and-screen-capture) |
 | Keep a receipt, find a device manual or check a contract deadline | [Digital Household](../LUMEN-GUIDE.md#keep-household-records) |
 | Ask about a control in an application window | [Companion](../LUMEN-GUIDE.md#get-help-with-a-window) |
 | Reuse selected content in another application | [File and text handoffs](interop/USAGE.md) |

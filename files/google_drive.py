@@ -10,7 +10,8 @@ import tempfile
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLineEdit, QVBoxLayout, QWidget
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QVBoxLayout, QWidget
 from lumen_i18n import tr, worker_process
 
 APP_CLIENT_FILE = Path(__file__).with_name('google-drive-client.json')
@@ -158,7 +159,7 @@ class DriveDialog(QDialog):
             self.status.setText(tr('Bereit für die Anmeldung.'))
 
     def import_client(self):
-        path, _ = QFileDialog.getOpenFileName(self, tr('Google-OAuth-JSON importieren …'), '', 'JSON (*.json)')
+        path = choose_local_path(self, tr('Google-OAuth-JSON importieren …'), '', 'JSON (*.json)')
         if not path: return
         try:
             identity, secret = oauth_client(path)

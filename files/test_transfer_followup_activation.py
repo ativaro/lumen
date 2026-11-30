@@ -29,10 +29,15 @@ class FollowupActivationTest(unittest.TestCase):
     def test_cold_unknown_transfer_reports_visible_window_error(self):
         self.run_receiver('cold-unknown')
 
+    def test_open_transfer_overview_in_new_and_running_files(self):
+        for mode in ('cold-overview', 'warm-overview'):
+            with self.subTest(mode=mode):
+                self.run_receiver(mode)
+
 
 def receiver(mode):
-    if mode == 'cold-unknown':
-        return cold_unknown()
+    if mode.startswith('cold-'):
+        return cold_launch(mode)
     from PySide6.QtCore import QProcess, QSettings, QTimer
     from app import Window, activate_files, create_app
     from files_activation import FilesActivation
@@ -56,7 +61,7 @@ def receiver(mode):
     endpoint = SingleWindow('org.lumen.Files') if mode == 'old' else FilesActivation('org.lumen.Files')
     assert not endpoint.running
     generic = []
-    endpoint.bind(generic.append)
+    endpoint.bind((lambda request: activate_files(window, request)) if mode == 'warm-overview' else generic.append)
     if mode == 'new':
         endpoint.bind_transfer(lambda identity: activate_files(window, {'transfer': identity}))
     card = notifications.publish('Lumen Files', 'synthetic', 'Synthetic ready', 'Synthetic only',
@@ -69,6 +74,10 @@ def receiver(mode):
         def verify():
             try:
                 assert code == 0, bytes(child.readAllStandardError()).decode()
+                if mode == 'warm-overview':
+                    assert window.transfer_panel.isVisible() and window.current_location == str(target)
+                    application.exit(0)
+                    return
                 assert generic == ([{'location': 'synthetic-only'}] if mode == 'new' else []), generic
                 assert notifications.snapshot()['unread'] == (0 if mode == 'new' else 1)
                 if mode == 'new':
@@ -86,7 +95,10 @@ def receiver(mode):
 
     child.finished.connect(done)
     deadline.timeout.connect(lambda: (child.kill(), application.exit(2)))
-    child.start(sys.executable, [__file__, '--client', card, mode])
+    if mode == 'warm-overview':
+        child.start(sys.executable, [str(Path(__file__).with_name('app.py')), '--transfers'])
+    else:
+        child.start(sys.executable, [__file__, '--client', card, mode])
     deadline.start(8000)
     with patch.object(transfers, 'start', side_effect=AssertionError('IPC must not copy')):
         result = application.exec()
@@ -96,7 +108,7 @@ def receiver(mode):
     return result
 
 
-def cold_unknown():
+def cold_launch(mode):
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     import app
@@ -111,12 +123,15 @@ def cold_unknown():
             QTimer.singleShot(100, self.verify)
 
         def verify(self):
-            okay = errors == ['Transfer nicht gefunden.'] and self.isVisible()
-            print('cold-unknown-visible-error', okay, errors, flush=True)
+            if mode == 'cold-overview':
+                okay = not errors and self.isVisible() and self.transfer_panel.isVisible()
+            else:
+                okay = errors == ['Transfer nicht gefunden.'] and self.isVisible()
+            print(mode, okay, errors, flush=True)
             QApplication.exit(0 if okay else 1)
 
     with patch.object(app, 'Window', Probe):
-        return app.main(['--transfer', 'f' * 32])
+        return app.main(['--transfers'] if mode == 'cold-overview' else ['--transfer', 'f' * 32])
 
 
 if __name__ == '__main__':

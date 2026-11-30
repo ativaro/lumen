@@ -1,11 +1,8 @@
 # Build and publish Lumen
 
 GitHub is the distribution source for Lumen Desktop (`ativaro/lumen`, branch `main`).
-Forgejo serves internal installations. Publish the same reviewed source
-tree to both. Each installation keeps its recorded source.
-When their histories differ, publish the reviewed source tree on top of each
-remote's existing history without force-pushing or copying private development logs.
-GitHub Actions remain disabled. Personal system inventories, session logs, app data,
+The updater uses the repository registered at installation. Publish reviewed source
+on top of the public branch’s existing history. Personal system inventories, session logs, app data,
 credentials, backups and desktop screenshots do not belong in this repository.
 See [INSTALL.md](INSTALL.md) for installation and recovery.
 
@@ -68,6 +65,15 @@ repository variable `DESKTOP_CI_REGISTRY` (registry hostname) and the secrets
 `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. After a rebuild,
 push the image and pin its new digest in the workflow.
 
+For connected-device file checksums, build and run the native test against its temporary share:
+
+```bash
+build_dir=$(mktemp -d)
+cmake -S native/file-dialog -B "$build_dir"
+cmake --build "$build_dir" --target check-device-digest
+"$build_dir/check-device-digest"
+```
+
 Exercise the native topbar in a disposable virtual Plasma session:
 
 ```bash
@@ -77,8 +83,8 @@ python3 tests/check-desktop.py --width 1600 --scale 1.25 --surface-only
 
 The runner creates a private profile, bus and virtual compositor. Run
 `tests/check-install-closure.py` for fresh and repeated user installations and the
-system package layout. Verify desktop Inbox and Notes using their normal menu
-commands against an isolated Staging account.
+system package layout. Exercise file selection and downloads through a compatible application. Check that
+the original folder handler and shortcuts can be restored in the test profile.
 Do not reset a developer's running Plasma session to test an installer.
 
 Review staged files and the commits that will be pushed for private information.
@@ -88,7 +94,7 @@ mockups and diagnostic artifacts are not needed to install Lumen.
 
 ## Package
 
-All desktop programs use PySide6/Qt 6. The [QML search](SEARCH-PREVIEW.md) is the
+Desktop interfaces use Qt 6, including native C++/QML components and PySide6 applications. The [QML search](SEARCH-PREVIEW.md) is the
 production search behind the existing panel and shortcuts. Include `files/qml/search`,
 its translation catalog and `bin/lumen-python` in every package. Also include
 `files/fonts`, `files/project_fonts`, `files/notes_icons` and their licenses.
@@ -106,7 +112,7 @@ the source revision, credential-free repository URL and fixed source timestamp
 in `source.json`. `--source-only` creates the deterministic source archive and
 its SHA-256 file without building or installing a system package. An extracted
 archive can use `install.sh` without a Git checkout. Check the resulting package contains `usr/share/lumen/desktop`, all
-`org.lumen.*` applets and the three app/Files/search launchers. The package installs
+`org.lumen.*` applets and the application, Files and Search launchers. Verify the optional integration payloads as well: the file picker and file-manager registrations, KRunner metadata and its on-demand D-Bus service, the installed KWin placement script and the native helpers used by Settings. The package installs
 resources; each user explicitly activates their desktop using `lumen-desktop-setup`.
 Updates preserve existing service preferences and user data.
 

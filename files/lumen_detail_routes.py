@@ -11,6 +11,10 @@ def launch(name, arguments):
     if not started: raise OSError(tr('Die Lumen-Anwendung konnte nicht geöffnet werden.'))
 
 
+def open_folder(path):
+    launch('lumen-files', ['--open-folders', str(path)])
+
+
 def open_tasks(identity=None):
     launch('lumen-system', ['--task', identity] if identity else ['--page', 'tasks'])
 

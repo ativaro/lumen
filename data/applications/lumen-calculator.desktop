@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Calculator
+Name[de]=Lumen-Rechner
+Exec=%INSTALL_BIN%/lumen-search --calculator
+Icon=accessories-calculator
+Categories=Utility;Calculator;
+Keywords=Calculator;Arithmetic;Units;
+Keywords[de]=Rechner;Rechnen;Einheiten;
+Terminal=false
+StartupNotify=true

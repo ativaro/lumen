@@ -1,0 +1,16 @@
+{
+  "Tastatur": "Keyboard",
+  "Passe die Tastenwiederholung an und probiere sie im Tippfeld aus.": "Adjust key repeat and try it in the typing field.",
+  "Zeichen wiederholen": "Repeat characters",
+  "Einmal eingeben": "Type once",
+  "Taste gedrückt halten": "Holding down a key",
+  "Verzögerung": "Repeat delay",
+  "Wiederholungen pro Sekunde": "Repeats per second",
+  "Num-Lock bei der Anmeldung": "Num Lock at login",
+  "Tippfeld": "Typing field",
+  "Halte zum Testen eine Taste gedrückt …": "Hold down a key to try it here…",
+  "Bestehende Vorgabe ({value})": "Current setting ({value})",
+  "Die Tastatureinstellungen sind in dieser Sitzung nicht verfügbar.": "Keyboard settings are unavailable in this session.",
+  "Die Tastatureinstellungen konnten nicht gespeichert werden.": "Could not save keyboard settings.",
+  "Zustand beibehalten": "Leave unchanged"
+}

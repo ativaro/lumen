@@ -25,7 +25,7 @@ FEATURES = {
     'network': (tr('NAS und Netzwerkordner'), ('kio-fuse', 'kioclient', 'kio-smb'), ('kio-fuse', 'kio-extras', 'kde-cli-tools')),
     'workshop': (tr('PDF-Dokumentenwerkstatt'), (), ()),
     'ocr': (tr('Texterkennung in Bildern und Scans'), ('tesseract', 'tessdata-deu', 'tessdata-eng'), ('tesseract', 'tesseract-data-deu', 'tesseract-data-eng')),
-    'capture': (tr('Bildschirmaufnahme'), ('spectacle',), ('spectacle',)),
+    'capture': (tr('Bildschirmaufnahme'), (), ()),
 }
 QUALIFIED_ENGINE_SHA256 = {
     ('1.18.34', 'x86_64'): 'f623adf34f0d6f3d288ca279e6d9ad5a8366e9a1008ef2a1661a940a25ece20d',

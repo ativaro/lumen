@@ -23,6 +23,7 @@ class ImageLoader(QObject):
         self.max_side, self.cache_limit = max_side, cache_limit
         self.cache = OrderedDict()
         self.pending = []
+        self.recheck = None
         self.proc = None
         self.loading = None
         self.temp = QTemporaryDir()
@@ -39,71 +40,83 @@ class ImageLoader(QObject):
             proc.deleteLater()
         self.loading = None
 
-    def want(self, paths):
-        # Revalidate through the worker; mounted NAS stat calls never block the UI.
-        self.cache.pop(paths[0], None)
-        self.pending = list(dict.fromkeys(paths))
+    def want(self, paths, *, validate=False):
         current = paths[0]
+        self.pending = list(dict.fromkeys(paths))
+        self.recheck = current if validate and current in self.cache and self.loading != current else None
         if current in self.cache:
             self.cache.move_to_end(current)
             self.ready.emit(current, *self.cache[current])
-        elif self.loading != current:
+        if self.loading and self.loading != current and (current not in self.cache or self.loading not in self.pending):
             self.cancel()
         self.advance()
 
     def advance(self):
-        if self.proc:
+        if self.loading is not None:
             return
-        self.pending = [path for path in self.pending if path not in self.cache]
+        self.pending = [path for path in self.pending if path == self.recheck or path not in self.cache]
         if not self.pending:
+            if self.proc:
+                self.timer.start(1500)
             return
         path = self.pending.pop(0)
+        stamp = None
+        if path == self.recheck:
+            self.recheck = None
+            if path in self.cache:
+                stamp = self.cache[path][1]['stamp']
         self.loading = path
-        output = str(Path(self.temp.path()) / 'image.png')
-        proc = worker_process(self)
-        self.proc = proc
+        if self.proc is None:
+            proc = self.proc = worker_process(self)
+            proc.readyReadStandardOutput.connect(lambda: self.receive(proc))
+            proc.finished.connect(lambda *_: self.worker_stopped(proc))
+            proc.errorOccurred.connect(lambda err: self.worker_stopped(proc) if err == QProcess.FailedToStart else None)
+            output = str(Path(self.temp.path()) / 'image.png')
+            proc.start(sys.executable, [str(ROOT / 'preview.py'), '--image-worker', output, str(self.max_side)])
+        self.timer.start(12000)
+        self.proc.write((json.dumps([path, stamp]) + '\n').encode())
 
-        def finished(code, _status):
-            if self.proc is not proc:
-                return
-            self.timer.stop()
-            self.proc = self.loading = None
-            try:
-                if code:
-                    raise ValueError(tr('Das Bild konnte nicht gelesen werden.'))
-                data = json.loads(bytes(proc.readAllStandardOutput()))
+    def receive(self, proc):
+        if self.proc is not proc or self.loading is None or not proc.canReadLine():
+            return
+        path, self.loading = self.loading, None
+        self.timer.stop()
+        try:
+            data = json.loads(bytes(proc.readLine()))
+            if data.get('kind') == 'image':
                 pixmap = QPixmap()
-                if data['kind'] == 'image':
-                    # The worker reuses its output name; bypass Qt's filename cache.
-                    pixmap.loadFromData(Path(output).read_bytes())
-                if pixmap.isNull():
-                    raise ValueError(data.get('message', tr('Das Bild konnte nicht gelesen werden.')))
+                if not pixmap.loadFromData((Path(self.temp.path())/'image.png').read_bytes()):
+                    raise ValueError(tr('Das Bild konnte nicht gelesen werden.'))
                 self.cache[path] = (pixmap, data)
-                # Bounded previews; the gallery keeps both neighbors, the grid small thumbnails.
+                self.cache.move_to_end(path)
                 while len(self.cache) > self.cache_limit:
                     self.cache.popitem(last=False)
                 self.ready.emit(path, pixmap, data)
-            except (OSError, ValueError, KeyError) as exc:
-                self.failed.emit(path, str(exc))
-            proc.deleteLater()
-            self.advance()
+            elif data.get('kind') != 'unchanged':
+                raise ValueError(data.get('message') or tr('Das Bild konnte nicht gelesen werden.'))
+        except (OSError, ValueError, KeyError) as exc:
+            self.cache.pop(path, None)
+            self.failed.emit(path, str(exc))
+        self.advance()
 
-        proc.finished.connect(finished)
-        proc.errorOccurred.connect(lambda err: self.fail_start(proc, path) if err == QProcess.FailedToStart else None)
-        proc.start(sys.executable, [str(ROOT / 'preview.py'), '--data', path, output, str(self.max_side)])
-        self.timer.start(12000)
-
-    def fail_start(self, proc, path):
-        if self.proc is proc:
-            self.cancel()
-            self.failed.emit(path, tr('Der Bildprozess konnte nicht gestartet werden.'))
-            self.advance()
+    def worker_stopped(self, proc):
+        if self.proc is not proc:
+            return
+        path = self.loading
+        self.proc = self.loading = None
+        self.timer.stop()
+        proc.deleteLater()
+        if path:
+            self.cache.pop(path, None)
+            self.failed.emit(path, tr('Das Bild konnte nicht gelesen werden.'))
+        self.advance()
 
     def timeout(self):
         path = self.loading
         self.cancel()
-        self.failed.emit(path, tr('Das Laden hat zu lange gedauert. Du kannst zum nächsten Bild wechseln.'))
-        self.advance()
+        if path:
+            self.failed.emit(path, tr('Das Laden hat zu lange gedauert. Du kannst zum nächsten Bild wechseln.'))
+            self.advance()
 
 
 class ImageCanvas(QGraphicsView):
@@ -164,7 +177,7 @@ class Gallery(QDialog):
         self.loader = ImageLoader(self)
         self.quick = ImageLoader(self, max_side=640)
         self.detail_delay = QTimer(self); self.detail_delay.setSingleShot(True)
-        self.detail_delay.timeout.connect(lambda: self.loader.want(self.neighbors))
+        self.detail_delay.timeout.connect(lambda: self.loader.want(self.neighbors, validate=True))
         self.quick.ready.connect(self.quick_loaded)
         self.finished.connect(self.quick.cancel)
         self.finished.connect(self.detail_delay.stop)
@@ -196,7 +209,8 @@ class Gallery(QDialog):
         self.data = None
         self.operations.clear()
         self.original = QPixmap()
-        self.canvas.display(QPixmap())
+        if self.path not in self.loader.cache and self.path not in self.quick.cache:
+            self.canvas.display(QPixmap())
         self.title.setText(Path(self.path).name)
         self.counter.setText(tr('{0} von {1}', self.index + 1, len(self.paths)))
         self.filmstrip.select(self.paths, self.index)
@@ -212,10 +226,11 @@ class Gallery(QDialog):
         neighbors = [self.path] + [self.paths[i] for i in (self.index + 1, self.index - 1)
                                    if 0 <= i < len(self.paths)]
         self.neighbors = neighbors
-        self.loader.cancel(); self.detail_delay.stop()
+        self.detail_delay.stop()
         if self.path in self.loader.cache:
             self.loaded(self.path, *self.loader.cache[self.path])
-        self.quick.want(neighbors)
+        else:
+            self.quick.want([self.path])
         self.detail_delay.start(160)
 
     def quick_loaded(self, path, pixmap, data):
@@ -226,6 +241,12 @@ class Gallery(QDialog):
     def loaded(self, path, pixmap, data):
         if path != self.path or self.operations or (self.data is not None and self.data.get('stamp') == data.get('stamp')):
             return
+        quick = self.quick.cache.get(path)
+        if quick and quick[1]['stamp'] != data['stamp']:
+            self.quick.cache.pop(path)
+        thumbnail = self.filmstrip.loader.cache.get(path)
+        if thumbnail and thumbnail[1]['stamp'] != data['stamp']:
+            self.filmstrip.invalidate(path)
         self.original, self.data = pixmap, data
         self.dimensions.setText(f"{data['width']} × {data['height']} px")
         self.canvas.display(pixmap)
@@ -234,6 +255,14 @@ class Gallery(QDialog):
 
     def failed(self, path, message):
         if path == self.path:
+            self.loader.cache.pop(path, None)
+            if not self.operations:
+                self.data = None
+                self.original = QPixmap()
+                self.canvas.display(self.original)
+                self.quick.cache.pop(path, None)
+                self.filmstrip.invalidate(path)
+                self.controls()
             self.status.setText(message)
 
     def step(self, direction):
@@ -302,6 +331,7 @@ class Gallery(QDialog):
                 result = json.loads(bytes(proc.readAllStandardOutput()))
                 if 'error' in result:
                     raise ValueError(result['error'])
+                self.quick.cache.pop(self.path, None)
                 self.loader.cache.pop(self.path, None)
                 self.filmstrip.invalidate(self.path)
                 self.load()

@@ -1,0 +1,19 @@
+{
+  "Ort merken": "Save location",
+  "Ort vergessen": "Forget location",
+  "Adresse kopieren": "Copy address",
+  "Orte und Geräte": "Locations and devices",
+  "Im Netzwerk": "On the network",
+  "Dieser Ort hat keine unterstützte Dateiadresse.": "This location has no supported file address.",
+  "Adresse nicht unterstützt": "Unsupported address",
+  "Die Geräteansicht konnte nicht geöffnet werden.": "Could not open the device browser.",
+  "Der Netzwerkort ist nicht mehr verfügbar.": "This network location is no longer available.",
+  "Name oder Adresse suchen": "Find by name or address",
+  "Netzwerkorte": "Network locations",
+  "Netzwerkdienste werden gesucht …": "Looking for file services …",
+  "Netzwerkerkennung ist ausgeschaltet. Du kannst einen Server direkt verbinden.": "Network discovery is unavailable. You can connect to a server directly.",
+  "Einige Netzwerkorte konnten nicht geladen werden.": "Some network locations could not be loaded.",
+  "Keine Dateidienste gefunden.": "No file services found.",
+  "Keine gespeicherten Orte.": "No saved locations.",
+  "Der Ordner ist nicht verfügbar.": "The folder is unavailable."
+}

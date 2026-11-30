@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 systemctl --user start lumen-topbar.service
-exec qdbus6 org.lumen.Topbar /Topbar org.lumen.Topbar.ShowApps
+exec busctl --user --auto-start=no --timeout=2s call org.lumen.Topbar /Topbar org.lumen.Topbar ShowApps

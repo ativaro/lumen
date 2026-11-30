@@ -1,5 +1,6 @@
 [package]
 name = "lumen-service"
+default-run = "lumen-service"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
@@ -10,6 +11,8 @@ description = "Lumen's desktop service: one user process per session for the mem
 [dependencies]
 # The versions the engine crate pins, so service and crate share one copy.
 base64 = "=0.23.1"
+dbus = { version = "=0.9.12", features = ["stdfd"] }
+fend-core = "=1.5.9"
 # Python's case folding and NFC for Notes tags (Unicode 16, as the memory crate pins them).
 caseless = "=0.2.2"
 # The HTTP/1.1 client under reqwest, used directly for the Lumen Server: reqwest's TLS features
@@ -29,14 +32,16 @@ regex = "1"
 ring = { version = "=0.17.14", default-features = false }
 rusqlite = "0.42"
 # Directory-relative file operations for the notebook (openat, renameat, flock, fstatvfs).
-rustix = { version = "=1.1.6", features = ["fs"] }
+rustix = { version = "=1.1.6", features = ["fs", "process", "event"] }
 # The TLS stack the server uses (rustls with ring), at the versions it locks.
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "tls12", "ring"] }
 rustls-native-certs = "=0.8.5"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = { version = "0.11", default-features = false }
 tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+url = "=2.5.9"
 unicode-normalization = "=0.1.24"
 
 [profile.release]

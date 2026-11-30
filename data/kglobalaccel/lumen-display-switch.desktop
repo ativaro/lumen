@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Display Switcher
+Name[de]=Lumen-Bildschirmauswahl
+Exec=%INSTALL_BIN%/lumen-settings --switch-displays
+Icon=preferences-desktop-display
+StartupNotify=true

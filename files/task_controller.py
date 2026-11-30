@@ -4,7 +4,8 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Qt, QEvent
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QLabel, QListWidgetItem, QMessageBox
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QInputDialog, QLabel, QListWidgetItem, QMessageBox
 from lumen_actions import undo
 from lumen_store import Store, STATES
 from plan_dialog import PlanDialog, add_item, selected, step_description
@@ -233,7 +234,7 @@ class TaskController(QObject):
     def export_task(self, task_id=None):
         task = self.store.task(task_id or selected(self.tasks))
         if not task['result']: raise ValueError(tr('Dieser Auftrag hat noch kein Ergebnis.'))
-        path, _ = QFileDialog.getSaveFileName(self.window, tr('Ergebnis speichern'), task['directory'] + '/lumen-ergebnis.md', 'Markdown (*.md);;Text (*.txt)')
+        path = choose_local_path(self.window, tr('Ergebnis speichern'), task['directory'] + '/lumen-ergebnis.md', 'Markdown (*.md);;Text (*.txt)', mode='save')
         if not path: return
         target = Path(path); step = {'action': 'write', 'path': str(target), 'text': task['result']}
         job = self.store.create_task(tr('Ergebnis: ') + task['title'][:180], directory=str(target.parent), roots=[str(target.parent)], steps=[step], approved=True)

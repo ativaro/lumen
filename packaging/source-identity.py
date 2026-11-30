@@ -33,7 +33,19 @@ def identity(repo):
         raise ValueError('Quelladresse muss eine HTTPS-Repository-URL mit .git sein.')
     epoch = os.environ.get('SOURCE_DATE_EPOCH') or (git('show', '-s', '--format=%ct', 'HEAD') if own_git else saved.get('source_date_epoch'))
     if not str(epoch).isdigit(): raise ValueError('Reproduzierbares Quelldatum fehlt.')
-    return dict(revision=revision, source_url=source_url, source_date_epoch=int(epoch))
+    result = dict(revision=revision, source_url=source_url, source_date_epoch=int(epoch))
+    release = repo/'packaging/desktop-release.json'
+    if release.is_file():
+        details = json.loads(release.read_text())
+        pkgbuild = (repo/'packaging/arch/PKGBUILD').read_text()
+        version = re.search(r'^pkgver=([0-9.]+)$', pkgbuild, re.M).group(1)
+        build = re.search(r'^pkgrel=([0-9]+)$', pkgbuild, re.M).group(1)
+        result['version'] = f'{version}-{build}'
+        if details['version'] == result['version']:
+            result['changes'] = details['changes']
+    elif not own_git:
+        result.update({key: saved[key] for key in ('version', 'changes') if key in saved})
+    return result
 
 
 if __name__ == '__main__':

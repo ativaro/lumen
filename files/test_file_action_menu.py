@@ -75,6 +75,20 @@ class FileActionMenuTest(unittest.TestCase):
         self.window.current_location=str(self.root)
         self.assertIn(tr('Eigenschaften …'),self.names(self.window.build_context_menu([])))
 
+    def test_single_local_photo_opens_wallpaper_preview(self):
+        photo = self.root / 'Foto #1.JPEG'
+        photo.touch()
+        title = tr('Als Hintergrundbild verwenden …')
+        with patch.object(self.window, 'show_settings') as opened:
+            menu = self.window.build_context_menu([str(photo)])
+            opened.assert_not_called()
+            next(a for a, _ in entries(menu) if a.text() == title).trigger()
+            opened.assert_called_once_with(wallpaper=str(photo))
+        other = self.root / 'Artikel.pdf'
+        other.touch()
+        for paths in ([str(other)], [str(photo), str(other)], [str(self.folder)]):
+            self.assertNotIn(title, self.names(self.window.build_context_menu(paths)))
+
     def test_open_with_is_lazy_keeps_preview_and_fetches_drive_only_after_selection(self):
         from unittest.mock import Mock
         pdf=self.root/'Document.pdf';pdf.touch()

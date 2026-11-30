@@ -1,7 +1,7 @@
 """Native personality editor with local, illustrative preview. The catalogue, the profiles and the preview
 come from the service (`persona.*`, native/service/README.md); the view keeps the QSettings."""
 import json
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QObject, Qt, QThreadPool, Signal, Slot
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QFormLayout, QComboBox, QLineEdit, QPushButton, QCheckBox, QMessageBox
 from lumen_i18n import tr
 from lumen_service import persona_catalogue, persona_preview
@@ -16,24 +16,105 @@ def load(settings):
     return persona_preview(raw if isinstance(raw, str) else '')['profile']
 
 
-class PersonaEditor(QWidget):
+def editor_data(raw):
+    from lumen_connect import read_config
+    catalogue = persona_catalogue()
+    preview = persona_preview(raw if isinstance(raw, str) else '')
+    error = ''
+    try:
+        connection = read_config()
+    except FileNotFoundError:
+        connection = None
+    except (OSError, ValueError):
+        connection = None
+        error = tr('Persona- oder Serverbindung nicht lesbar. Bitte Einstellungen prüfen.')
+    return catalogue, preview, connection, error
+
+
+class PersonaLoad(QObject):
+    finished = Signal(object)
+
+    def __init__(self, raw, override):
+        super().__init__()
+        self.raw, self.override = raw, override
+
+    def run(self):
+        try:
+            result = editor_data(self.raw)
+        except (OSError, ValueError):
+            result = None
+        self.finished.emit(result)
+
+
+class PersonaSettingsPage(QWidget):
+    """Load on first appearance and keep the same editor across navigation."""
     saved = Signal()
 
     def __init__(self, settings, voice_callback, parent=None):
         super().__init__(parent)
+        self.settings, self.voice_callback = settings, voice_callback
+        self.job = self.editor = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(PAGE_SPACING)
+        outer.setAlignment(Qt.AlignTop)
+        self.status = label('', 'settingsDescription')
+        self.retry = QPushButton(tr('Erneut versuchen'))
+        self.retry.setAutoDefault(False)
+        self.retry.clicked.connect(self.refresh)
+        self.retry.hide()
+        outer.addWidget(self.status)
+        outer.addWidget(self.retry, 0, Qt.AlignLeft)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        if not self.isVisible() or self.editor is not None or self.job is not None:
+            return
+        self.retry.hide()
+        self.status.setText(tr('Persönlichkeit wird geladen …'))
+        self.settings.sync()
+        self.job = PersonaLoad(self.settings.value('personaProfile', ''),
+                               self.settings.value('personaLocalOverride', False, type=bool))
+        self.job.finished.connect(self.finish_load, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(self.job.run)
+
+    @Slot(object)
+    def finish_load(self, data):
+        job, self.job = self.job, None
+        if not self.isVisible():
+            return
+        if data is None:
+            self.status.setText(tr('Der Lumen-Dienst antwortet nicht. Versuche erneut, die Persönlichkeit zu laden.'))
+            self.retry.show()
+            return
+        self.status.hide()
+        self.editor = PersonaEditor(self.settings, self.voice_callback, self, prepared=(job.raw, job.override, data))
+        self.editor.saved.connect(self.saved)
+        self.layout().addWidget(self.editor)
+
+
+class PersonaEditor(QWidget):
+    saved = Signal()
+
+    def __init__(self, settings, voice_callback, parent=None, *, prepared=None):
+        super().__init__(parent)
         self.settings = settings
-        self.original = settings.value('personaProfile', '')
-        try:
-            self.catalogue = persona_catalogue()
-            self.initial = load(settings)
-        except (OSError, ValueError):
-            self.unavailable(); return
-        self.original_override=settings.value('personaLocalOverride',False,type=bool)
-        from lumen_connect import read_config
-        connection_error=''
-        try:self.connection=read_config()
-        except FileNotFoundError:self.connection=None
-        except (OSError,ValueError):self.connection=None;connection_error=tr('Persona- oder Serverbindung nicht lesbar. Bitte Einstellungen prüfen.')
+        if prepared is None:
+            settings.sync()
+            self.original = settings.value('personaProfile', '')
+            self.original_override = settings.value('personaLocalOverride', False, type=bool)
+            try:
+                data = editor_data(self.original)
+            except (OSError, ValueError):
+                self.unavailable()
+                return
+        else:
+            self.original, self.original_override, data = prepared
+        self.catalogue, preview, self.connection, connection_error = data
+        self.initial = preview['profile']
         outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);outer.setSpacing(PAGE_SPACING);outer.setAlignment(Qt.AlignTop)
         self.source=label(tr('Mit Serververbindung gilt dieselbe Konto-Persona wie im Web und auf Mobile. Deine lokale Persona bleibt erhalten.') if self.connection else tr('Lokale Desktop-Persona · keine Serververbindung'),'settingsDescription');outer.addWidget(self.source)
         if connection_error:self.source.setText(connection_error)
@@ -70,7 +151,7 @@ class PersonaEditor(QWidget):
         voice.clicked.connect(voice_callback); root.addWidget(voice, 0, Qt.AlignLeft)
         self.apply = QPushButton(tr('Persönlichkeit übernehmen')); self.apply.setAutoDefault(False)
         self.apply.clicked.connect(self.commit); outer.addWidget(self.apply, 0, Qt.AlignLeft)
-        self.set_values(self.initial)
+        self.set_values(self.initial, preview)
         self.preset.activated.connect(self.choose_preset)
         self.override.toggled.connect(self.scope_changed);self.scope_changed()
 
@@ -108,20 +189,27 @@ class PersonaEditor(QWidget):
     def value(self):
         return self.chosen()['profile'] if self.catalogue else self.initial
 
-    def set_values(self, value):
+    def set_values(self, value, preview=None):
         self.preset.setCurrentIndex(self.preset.findData(value['preset']))
         for key, item in self.fields.items():
             item.blockSignals(True)
             if isinstance(item, QLineEdit): item.setText(value[key])
             else: item.setCurrentIndex(item.findData(value[key]))
             item.blockSignals(False)
-        self.refresh()
+        if preview is None:
+            self.refresh()
+        else:
+            self.render_preview(preview)
 
     def choose_preset(self, _index):
-        self.set_values(self.chosen(self.preset.currentData())['profile'])
+        preview = self.chosen(self.preset.currentData())
+        self.set_values(preview['profile'], preview)
 
     def refresh(self):
-        answer = self.chosen(); value = answer['profile']
+        self.render_preview(self.chosen())
+
+    def render_preview(self, answer):
+        value = answer['profile']
         self.description.setText(next(row['description'] for row in self.catalogue['presets'] if row['id'] == value['preset']))
         self.example.setText(answer['preview'])
         parts = [value['name']]

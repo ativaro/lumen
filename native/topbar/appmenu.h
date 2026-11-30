@@ -29,6 +29,7 @@ signals:
     void entriesChanged();
     void openedChanged();
 private:
+    void queueRefresh();
     void refresh();
     void releaseClient();
     void attach(const QString &owner, const QString &service, const QString &path, quint64 generation);
@@ -41,6 +42,7 @@ private:
     QVariantList m_entries;
     QPointer<QMenu> m_popup;
     quint64 m_generation=0;
+    bool m_refreshQueued=false;
     QVector<_DbusmenuMenuitem *> m_watched;
     QPointer<QQuickItem> m_pendingAnchor;
     QDBusServiceWatcher *m_ownerWatcher=nullptr;

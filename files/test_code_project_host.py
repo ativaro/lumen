@@ -215,11 +215,11 @@ class NativeProjectHostTest(PrivateHostFixture):
 
     def test_code_patch_and_job_log_use_the_native_reviewed_download(self):
         window=self.import_window(drive=False,pilot=True,app='code')
-        from PySide6.QtWidgets import QFileDialog
+
         paths=['patch?tree='+('a'*40)+'&head='+('b'*40),'jobs/'+('a'*32)+'/log']
         for i,path in enumerate(paths):
             target=self.import_root/('reviewed-code-'+str(i)+'.txt')
-            with patch.object(QFileDialog,'getSaveFileName',return_value=(str(target),'')):
+            with patch('server_app_downloads.choose_local_path',return_value=str(target)):
                 self.js(window,"(()=>{const a=document.createElement('a');a.download='code-output.txt';a.href="+json.dumps(self.origin+'/api/code-library/'+FILE+'/runtime/'+path)+";a.click()})()")
                 self.wait(lambda:target.exists() and target.stat().st_size==len(b'Complete retained Code output\n')*70000)
                 self.assertEqual(target.read_bytes(),b'Complete retained Code output\n'*70000)
@@ -262,9 +262,9 @@ class NativeProjectHostTest(PrivateHostFixture):
         self.js(probe, "window.lumen.proposeNote({title:'Reviewed application result',body:'Complete application text'})")
         self.wait(lambda: self.js(window, 'window.applicationOffers.length===1'))
         self.assertEqual(self.js(window, 'window.applicationOffers[0].body'), 'Complete application text')
-        from PySide6.QtWidgets import QFileDialog
+
         export = self.import_root / 'application-result.txt'
-        with patch.object(QFileDialog, 'getSaveFileName', return_value=(str(export), '')):
+        with patch('server_app_downloads.choose_local_path', return_value=str(export)):
             self.js(probe, "(()=>{const a=document.createElement('a');a.download='result.txt';a.href=URL.createObjectURL(new Blob(['Actual application export']));a.click()})()")
             self.wait(lambda: export.exists() and export.read_text() == 'Actual application export')
         self.assertEqual(self.js(probe, 'localStorage.getItem("project-state")'), 'retained')

@@ -25,10 +25,10 @@ ColumnLayout {
     signal settingsRequested()
     spacing: 0
     height:implicitHeight
-    onActiveChanged:if(!active){context.close();power.close();error.text=""}
-    Shortcut {sequence:"Ctrl+K";enabled:start.active;onActivated:query.forceActiveFocus()}
+    onActiveChanged:if(!active){context.close();power.close();confirmation.reset();error.text=""}
+    Shortcut {sequence:"Ctrl+K";enabled:start.active && !confirmation.visible;onActivated:query.forceActiveFocus()}
 
-    function reset(lumen) {lumenOnly=lumen;library=lumen;editing=false;category=-1;query.clear();context.close();power.close()}
+    function reset(lumen) {confirmation.reset();lumenOnly=lumen;library=lumen;editing=false;category=-1;query.clear();context.close();power.close()}
     function focusSearch() {query.forceActiveFocus()}
     function togglePin(id) {
         if(!id)return
@@ -70,9 +70,9 @@ ColumnLayout {
         sourceModel:start.category>=0&&!start.searching?categories.modelForRow(start.category):catalogue.count?catalogue.modelForRow(0):null
         filterString:query.text.trim();filterCaseSensitivity:Qt.CaseInsensitive
     }
-    Sessions.SessionManagement {id:session}
+    Sessions.SessionManagement {id:sessionManager}
     Connections {target:start.controller;function onControlFinished(action,value){if(action.startsWith("recent:open:"))start.launched()}}
-    ColumnLayout {id:launchBody;Layout.fillWidth:true;Layout.margins:24;spacing:20
+    ColumnLayout {id:launchBody;visible:!confirmation.visible;Layout.fillWidth:true;Layout.margins:24;spacing:20
     RowLayout {Layout.fillWidth:true;spacing:12
         Label {text:start.translate(start.lumenOnly?"Lumen Apps":start.library?"Alle Apps":"Dein Start");color:start.colors.text;font.pixelSize:26;font.weight:Font.Medium;Layout.fillWidth:true;wrapMode:Text.Wrap}
         BarButton {objectName:"startLibraryButton";colors:start.colors;text:start.translate(start.library?"Zurück":"Alle Apps");glyph:start.library?"go-previous":"go-next";LayoutMirroring.enabled:!start.library;LayoutMirroring.childrenInherit:true;Layout.alignment:Qt.AlignTop
@@ -193,13 +193,20 @@ ColumnLayout {
     Label {id:error;visible:!!text;color:start.colors.text;wrapMode:Text.Wrap;Layout.fillWidth:true}
     Label {visible:!!start.controller.error;text:start.translate(start.controller.error);color:start.colors.text;wrapMode:Text.Wrap;Layout.fillWidth:true;textFormat:Text.PlainText}
     }
-    Frame {Layout.fillWidth:true;Layout.leftMargin:1;Layout.rightMargin:1;Layout.bottomMargin:1;padding:12;leftPadding:16;rightPadding:16
+    SessionConfirmation {
+        id:confirmation; objectName:"sessionConfirmation"
+        Layout.fillWidth:true; Layout.margins:24
+        colors:start.colors; translate:start.translate; session:sessionManager; controller:start.controller
+        onCancelled:Qt.callLater(function(){if(start.active)powerButton.forceActiveFocus(Qt.TabFocusReason)})
+        onSubmitted:start.launched()
+    }
+    Frame {visible:!confirmation.visible;Layout.fillWidth:true;Layout.leftMargin:1;Layout.rightMargin:1;Layout.bottomMargin:1;padding:12;leftPadding:16;rightPadding:16
       background:Rectangle {color:start.colors.base;bottomLeftRadius:(start.colors.radius||10)+3;bottomRightRadius:(start.colors.radius||10)+3
           Rectangle {height:1;width:parent.width;color:start.colors.border}}
       contentItem:RowLayout {spacing:4
         BarButton {objectName:"startProfileButton";colors:start.colors;text:start.controller.userName;glyph:"user-identity";Layout.fillWidth:true;onClicked:{start.controller.launch("settings");start.launched()}}
         BarButton {objectName:"startSettingsButton";colors:start.colors;text:start.translate("Einstellungen");glyph:"settings-configure";iconOnly:true;onClicked:start.settingsRequested()}
-        BarButton {objectName:"startLockButton";colors:start.colors;text:start.translate("Bildschirm sperren");glyph:"system-lock-screen";iconOnly:true;enabled:session.canLock;onClicked:{session.lock();start.launched()}}
+        BarButton {objectName:"startLockButton";colors:start.colors;text:start.translate("Bildschirm sperren");glyph:"system-lock-screen";iconOnly:true;enabled:sessionManager.canLock;onClicked:{sessionManager.lock();start.launched()}}
         BarButton {id:powerButton;objectName:"startPowerButton";colors:start.colors;text:start.translate("Sitzung und Energie");glyph:"system-shutdown";iconOnly:true;onClicked:power.open()}
       }
     }
@@ -214,12 +221,13 @@ ColumnLayout {
         background:Rectangle {color:action.highlighted?start.colors.alternate:start.colors.base;radius:start.colors.innerRadius||7
             border.color:action.highlighted?start.colors.accent:"transparent"}
     }
-    Menu {id:power;objectName:"startPowerMenu";parent:start;x:Math.max(0,start.width-width);y:Math.max(0,start.height-height-60);width:Math.min(230,start.width);padding:6;popupType:Popup.Window
+    Menu {id:power;objectName:"startPowerMenu";parent:start;x:Math.max(0,start.width-width);y:Math.max(0,start.height-height-60);width:Math.min(230,start.width);padding:6;popupType:Popup.Item
         background:Rectangle {color:start.colors.base;border.color:start.colors.border;radius:start.colors.radius||12}
-        StartAction {text:start.translate("Ruhezustand");icon.name:"system-suspend";enabled:session.canSuspend;onTriggered:{session.suspend();start.launched()}}
-        StartAction {text:start.translate("Neu starten");icon.name:"system-reboot";enabled:session.canReboot;onTriggered:{session.requestReboot(Sessions.SessionManagement.ForcePrompt);start.launched()}}
-        StartAction {text:start.translate("Abmelden");icon.name:"system-log-out";enabled:session.canLogout;onTriggered:{session.requestLogout(Sessions.SessionManagement.ForcePrompt);start.launched()}}
-        StartAction {text:start.translate("Ausschalten");icon.name:"system-shutdown";enabled:session.canShutdown;onTriggered:{session.requestShutdown(Sessions.SessionManagement.ForcePrompt);start.launched()}}
+        StartAction {text:start.translate("Energie sparen");icon.name:"system-suspend";enabled:sessionManager.canSuspend;onTriggered:{sessionManager.suspend();start.launched()}}
+        StartAction {text:start.translate("Ruhezustand");icon.name:"system-suspend-hibernate";visible:sessionManager.canHibernate;height:visible?implicitHeight:0;enabled:visible;onTriggered:{sessionManager.hibernate();start.launched()}}
+        StartAction {objectName:"powerReboot";text:start.translate("Neu starten");icon.name:"system-reboot";enabled:sessionManager.canReboot;onTriggered:confirmation.choose("reboot")}
+        StartAction {objectName:"powerLogout";text:start.translate("Abmelden");icon.name:"system-log-out";enabled:sessionManager.canLogout;onTriggered:confirmation.choose("logout")}
+        StartAction {objectName:"powerShutdown";text:start.translate("Ausschalten");icon.name:"system-shutdown";enabled:sessionManager.canShutdown;onTriggered:confirmation.choose("shutdown")}
     }
     Menu {id:context;objectName:"startAppContext";parent:start;width:Math.min(260,start.width);padding:6;popupType:Popup.Window
         property var source:null;property int row:-1;property string favoriteId:"";property var actions:[]

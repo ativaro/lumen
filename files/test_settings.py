@@ -28,18 +28,23 @@ class DesktopSettingsTest(unittest.TestCase):
         return Accel(), meta, alt, other
 
     def test_launch_keys_move_to_start_and_lumen_and_restore(self):
+        from PySide6.QtGui import QKeySequence
+        search = QKeySequence('Meta+Space')[0].toCombined()
         entry = Path(__file__).resolve().parents[1] / 'data/applications/lumen-ask.desktop'
         self.assertIn('X-KDE-Shortcuts=Alt+Space,Meta+Shift+O', entry.read_text())
+        self.assertIn('X-KDE-Shortcuts=Meta+Space', entry.with_name('lumen-search.desktop').read_text())
         accel, meta, alt, other = self.launch_accelerator()
         saved = {}
         def capture(name, value): saved.update(value); return Path('/backup.json')
         with patch.object(desktop, 'accelerator', return_value=accel), patch.object(desktop, 'backup', side_effect=capture), patch.object(desktop, 'run', return_value=''):
             desktop.configure_launch_shortcuts()
             self.assertEqual(accel.keys[('lumen-apps.desktop', '_launch')], [meta])
+            self.assertEqual(accel.keys[('lumen-search.desktop', '_launch')], [search])
             self.assertEqual(accel.keys[('lumen-toggle.desktop', '_launch')], [])
             self.assertEqual(accel.keys[('org.kde.krunner.desktop', '_launch')], [])
             self.assertEqual(accel.keys[('lumen-ask.desktop', '_launch')], [other, alt])
             desktop.restore_launch_shortcuts(saved)
+            self.assertEqual(accel.keys[('lumen-search.desktop', '_launch')], [])
             self.assertEqual(accel.keys[('lumen-toggle.desktop', '_launch')], [meta])
             self.assertEqual(accel.keys[('org.kde.krunner.desktop', '_launch')], [alt])
             self.assertEqual(accel.keys[('lumen-ask.desktop', '_launch')], [other])
@@ -54,6 +59,33 @@ class DesktopSettingsTest(unittest.TestCase):
         with patch.object(desktop, 'accelerator', return_value=accel), patch.object(desktop, 'backup', return_value=Path('/backup.json')), patch.object(desktop, 'run', return_value=''):
             with self.assertRaises(RuntimeError): desktop.configure_launch_shortcuts()
         self.assertEqual({k: accel.keys[k] for k in before}, before)
+
+    def test_search_keeps_an_existing_krunner_binding(self):
+        from PySide6.QtGui import QKeySequence
+        accel, *_ = self.launch_accelerator()
+        accel.keys[('org.kde.krunner.desktop', '_launch')].append(QKeySequence('Meta+Space')[0].toCombined())
+        with patch.object(desktop, 'accelerator', return_value=accel), patch.object(desktop, 'backup') as backup:
+            with self.assertRaisesRegex(ValueError, r'Meta\+Space'):
+                desktop.configure_launch_shortcuts()
+            backup.assert_not_called()
+
+    def test_files_takes_only_dolphins_existing_explorer_key(self):
+        from PySide6.QtGui import QKeySequence
+        key = QKeySequence('Meta+E')[0].toCombined()
+        accel, _, _, other = self.launch_accelerator()
+        source, target = ('org.kde.dolphin.desktop', '_launch'), ('lumen-files.desktop', '_launch')
+        self.assertEqual(desktop.file_launch_shortcut_plan(accel), ([], []))
+        accel.keys[source] = [other, key]
+        before, after = desktop.file_launch_shortcut_plan(accel)
+        desktop._apply_launch_shortcuts(accel, after)
+        self.assertEqual((accel.keys[source], accel.keys[target]), ([other], [key]))
+        self.assertEqual(desktop.file_launch_shortcut_plan(accel), ([], []))
+        desktop._apply_launch_shortcuts(accel, before)
+        self.assertEqual((accel.keys[source], accel.keys[target]), ([other, key], []))
+        accel.keys[('custom.desktop', '_launch')] = [key]
+        self.assertEqual(desktop.file_launch_shortcut_plan(accel), ([], []))
+        del accel.keys[source]
+        self.assertEqual(desktop.file_launch_shortcut_plan(accel), ([], []))
 
     def test_refresh_never_deletes_live_shortcut_components(self):
         from unittest.mock import Mock
@@ -146,7 +178,7 @@ class NativeSettingsTest(unittest.TestCase):
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         QTest.qWait(20)
 
-    def test_four_themes_persist_and_restyle_open_native_surfaces(self):
+    def test_selectable_themes_persist_and_restyle_open_native_surfaces(self):
         from app import Window
         from appearance import DEFAULT_DESIGN, DESIGNS, apply_design, normalize_design
         from settings_dialog import SettingsDialog
@@ -155,6 +187,8 @@ class NativeSettingsTest(unittest.TestCase):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QDialog, QPushButton, QVBoxLayout
         self.assertEqual(DEFAULT_DESIGN, 'glass')
+        self.assertIn(('Frosted','frosted'), DESIGNS)
+        self.assertIn(('Frosted Glass Dark','frosted-dark'), DESIGNS)
         self.assertEqual(normalize_design('studio'), 'atelier')
         self.assertEqual(normalize_design('lumen'), 'graphite')
         self.assertEqual(normalize_design('unknown'), 'glass')
@@ -186,7 +220,7 @@ class NativeSettingsTest(unittest.TestCase):
                         self.assertGreaterEqual((dark + .05) / (light + .05), 4.5, (name, foreground, background))
                 dialog.done(0)
                 reopened = SettingsDialog(files_settings=files, assistant_settings=settings, page=3, load_system=False)
-                self.assertEqual(reopened.appearance.checkedButton().property('design'), 'midnight')
+                self.assertEqual(reopened.appearance.checkedButton().property('design'), DESIGNS[-1][1])
                 reopened.close()
                 window = Window(tmp, files)
                 self.assertEqual(window.palette().color(QPalette.Highlight), self.app.palette().color(QPalette.Highlight))

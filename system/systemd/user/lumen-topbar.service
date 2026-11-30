@@ -1,5 +1,6 @@
 [Unit]
 Description=Lumen native Panorama topbar
+Wants=lumen-search-ready.service
 After=graphical-session-pre.target plasma-kwin_wayland.service plasma-kded6.service
 PartOf=graphical-session.target
 ConditionEnvironment=WAYLAND_DISPLAY
@@ -7,7 +8,7 @@ ConditionEnvironment=WAYLAND_DISPLAY
 [Service]
 Type=dbus
 BusName=org.lumen.Topbar
-ExecStart=%INSTALL_BIN%/lumen-topbar
+ExecStart=:/usr/bin/env "%INSTALL_BIN%/lumen-topbar"
 # Applications launched from the bar must outlive a bar restart.
 KillMode=process
 Restart=on-failure

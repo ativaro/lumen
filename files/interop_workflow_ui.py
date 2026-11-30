@@ -2,9 +2,10 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QVBoxLayout, QLineEdit, QPlainTextEdit, QListWidget, QListWidgetItem, QInputDialog, QFileDialog
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QVBoxLayout, QLineEdit, QPlainTextEdit, QListWidget, QListWidgetItem, QInputDialog
 from lumen_i18n import tr
-from tools_ui import open_path
+from lumen_detail_routes import open_folder
 import interop_workflows as flow
 
 
@@ -78,10 +79,10 @@ def invoice(window):
 
 
 def _export(window, payload):
-    folder = QFileDialog.getExistingDirectory(window, tr('Übergabepaket speichern'), str(Path.home()))
+    folder = choose_local_path(window, tr('Übergabepaket speichern'), str(Path.home()), mode='directory')
     if not folder: return
     from interop_exports import export_payload
-    window.work(tr('Übergabepaket wird zusammengestellt …'), lambda job: export_payload(payload, folder, job), lambda path: open_path(path))
+    window.work(tr('Übergabepaket wird zusammengestellt …'), lambda job: export_payload(payload, folder, job), open_folder)
 
 
 

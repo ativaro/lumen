@@ -12,7 +12,7 @@ class TaskTracker(QObject):
 
     def __init__(self, backend, parent=None, store=None):
         super().__init__(parent)
-        self.store = store or Store()
+        self._store = store
         self.backend = backend
         self.lease = None
         self.task_id = ''
@@ -22,6 +22,12 @@ class TaskTracker(QObject):
         backend.sessionChanged.connect(self.session_changed)
         backend.completed.connect(self.finished)
         backend.requestsChanged.connect(self.requests)
+
+    @property
+    def store(self):
+        if self._store is None:
+            self._store = Store()
+        return self._store
 
     def started(self, text, files, agent):
         self.backend.tracking_error = ''

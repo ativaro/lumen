@@ -1,7 +1,7 @@
 //! The crate against outputs recorded from the code it replaces, for the same inputs: the server's
 //! `rust/src/memory_rank.rs`, `note_unicode.rs`, the forgetting fingerprint and the entries of
 //! `worker/encoder.rs` (50d57c35) and the desktop's `files/memory_core.py` and
-//! `lumen_memory.fingerprint` (61ff3bff).
+//! `lumen_memory.fingerprint` (61ff3bff). Fused rankings changed on purpose since: `recorded.fusion`.
 use lumen_memory::{Entry, Ranking, eligible, fingerprint, mentions, terms, unicode::search_fold};
 use serde::Deserialize;
 use serde_json::{Value, json};

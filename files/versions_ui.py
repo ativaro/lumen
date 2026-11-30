@@ -7,7 +7,8 @@ import tempfile
 from lumen_i18n import worker_process, tr
 
 from PySide6.QtCore import QProcess, Qt
-from PySide6.QtWidgets import (QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
+from lumen_file_picker import choose_local_path
+from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
     QListWidgetItem, QPushButton, QSpinBox, QSplitter, QPlainTextEdit, QVBoxLayout, QWidget)
 from lumen_versions import Versions, start
 from preview import Preview
@@ -45,7 +46,7 @@ class VersionsDialog(QDialog):
         self.status.setText(tr('{0} gespeicherte Fassungen · ', self.list.count()) + str(self.versions.objects.parent) + '\n' + '\n'.join(statuses))
 
     def add_root(self):
-        path = QFileDialog.getExistingDirectory(self, tr('Versionen für Ordner aktivieren'), str(Path(self.path).parent) if self.path else str(Path.home()))
+        path = choose_local_path(self, tr('Versionen für Ordner aktivieren'), str(Path(self.path).parent) if self.path else str(Path.home()), mode='directory')
         if not path: return
         try:
             config = self.versions.config()

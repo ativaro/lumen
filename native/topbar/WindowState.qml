@@ -31,6 +31,13 @@ QtObject {
         else if(name==="activate")windowModel.requestActivate(index)
     }
     function activate(index){if(index>=0 && index<windowModel.count)windowModel.requestActivate(windowModel.makeModelIndex(index))}
+    function applicationWindow(app){
+        for(let i=0;i<windows.count;i++){
+            const w=windows.objectAt(i)
+            if(w && w.model.IsWindow && String(w.model.AppId || "").replace(/\.desktop$/,"")===app)return w
+        }
+        return null
+    }
     function activateProcess(pid){
         for(let i=0;i<windows.count;i++){const w=windows.objectAt(i);if(w&&w.model.AppPid===pid){activate(w.index);return}}
     }

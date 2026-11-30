@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Id": "org.lumen.clipboard",
+        "Name": "Lumen Clipboard",
+        "Description": "Local clipboard history for the Lumen topbar",
+        "Icon": "edit-paste",
+        "Version": "1.2.1",
+        "License": "GPL-3.0-only"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "NoDisplay": true
+}

@@ -9,8 +9,9 @@ import time
 
 from PySide6.QtCore import QProcess, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox,
-    QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel,
     QListWidget, QListWidgetItem, QMessageBox, QProgressBar,
     QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -143,7 +144,7 @@ class FilesActivity(QWidget):
         def start():
             transfers.web_url(url)
             filename = Path(QUrl(url).path()).name or tr('Download')
-            target, _ = QFileDialog.getSaveFileName(self, tr('Download speichern'), str(Path.home() / 'Downloads' / filename))
+            target = choose_local_path(self, tr('Download speichern'), str(Path.home() / 'Downloads' / filename), mode='save')
             if not target: return
             value = transfers.create(self.store, 'download', [url], target)
             transfers.start(self.store, value); self.refresh_activity()

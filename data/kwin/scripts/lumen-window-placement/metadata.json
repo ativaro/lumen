@@ -1,0 +1,14 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Id": "lumen-window-placement",
+        "Name": "Lumen window placement",
+        "Name[de]": "Lumen-Fensterplatzierung",
+        "Description": "Open new application windows on the display selected in Lumen",
+        "Description[de]": "Neue Anwendungsfenster auf dem in Lumen gewählten Bildschirm öffnen",
+        "Icon": "preferences-desktop-display",
+        "License": "GPL-3.0-only",
+        "EnabledByDefault": true
+    },
+    "X-Plasma-API": "javascript"
+}

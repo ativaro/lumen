@@ -54,6 +54,8 @@
   "Dein bevorzugter Name": "Your preferred name",
   "Gilt für Lumen, Suche und Files. Gedächtnis und Werkzeugfreigaben bleiben unabhängig. Die Stimme wählst du separat.": "Applies to Lumen, Search and Files. Memory and tool permissions stay independent. Choose the voice separately.",
   "Persönlichkeit übernehmen": "Apply personality",
+  "Persönlichkeit wird geladen …": "Loading personality…",
+  "Der Lumen-Dienst antwortet nicht. Versuche erneut, die Persönlichkeit zu laden.": "The Lumen service did not respond. Try loading the personality again.",
   "Persönlichkeit gespeichert. Gilt ab der nächsten Nachricht.": "Personality saved. Applies from the next message.",
   "Persönlichkeit für dieses Gespräch": "Personality for this conversation",
   "Persönlichkeit · Globale Einstellung": "Personality · Global setting",

@@ -15,6 +15,14 @@ ApplicationWindow {
     // A remapped Wayland surface can receive the previous surface's focus-out first.
     property bool focusReceived: false
     readonly property bool homeVisible: !controller.conversation && !controller.query.trim() && section === 0
+    readonly property string resultHint: {
+        if (controller.selectedIndex < 0)
+            return controller.text("Der gewählte Ort ist nicht mehr verfügbar. Bitte erneut auswählen.")
+        const row = controller.results[controller.selectedIndex]
+        if (row && (row.kind === "math" || row.kind === "math-wait"))
+            return controller.text("Enter kopiert das Ergebnis.")
+        return row && row.kind === "math-info" ? "" : controller.hint
+    }
     onHomeVisibleChanged: if (homeVisible && visible && visibility === Window.Windowed && height > 700) height = 700
     visible: false; color: "transparent"
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -38,7 +46,10 @@ ApplicationWindow {
         function onHideRequested() { window.hide() }
         function onFocusRequested() { composer.forceActiveFocus() }
         function onQueryChanged() { if (composer.text !== window.controller.query) composer.text = window.controller.query }
-        function onSelectionChanged() { results.positionViewAtIndex(window.controller.selectedIndex, ListView.Contain) }
+        function onSelectionChanged() {
+            if (window.controller.selectedIndex >= 0)
+                results.positionViewAtIndex(window.controller.selectedIndex, ListView.Contain)
+        }
         function onMessagesChanged() { conversation.updatePosition() }
     }
     Rectangle {
@@ -105,7 +116,7 @@ ApplicationWindow {
                         onClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized()
                     }
                     LumenButton {
-                        id: optionsButton; theme: window.theme; quiet: true; text: "···"; font.pixelSize: 23
+                        id: optionsButton; objectName: "conversationOptionsButton"; theme: window.theme; quiet: true; text: "···"; font.pixelSize: 23
                         implicitWidth: 32; implicitHeight: 32; leftPadding: 8; rightPadding: 8
                         hint: window.controller.text("Gesprächsoptionen und Verlauf")
                         visible: window.controller.conversation; onClicked: { options.open(); window.controller.load_sessions() }
@@ -140,9 +151,10 @@ ApplicationWindow {
                             Accessible.name: window.controller.text("Suchen oder mit Lumen sprechen")
                             onTextChanged: if (text !== window.controller.query) window.controller.set_query(text)
                             ContextMenu.menu: Menu {
+                                id: inputMenu
                                 MenuItem { text: qsTr("Copy"); onTriggered: composer.copy() }
                                 MenuItem { text: qsTr("Cut"); onTriggered: composer.cut() }
-                                MenuItem { text: qsTr("Paste"); enabled: !window.controller.clipboard_protected(); onTriggered: { if (!window.controller.paste_image()) composer.paste() } }
+                                MenuItem { text: qsTr("Paste"); enabled: inputMenu.visible && !window.controller.clipboard_protected(); onTriggered: { if (!window.controller.paste_image()) composer.paste() } }
                             }
                             Keys.onPressed: function(event) {
                                 if (event.matches(StandardKey.Paste) && window.controller.paste_image()) { event.accepted = true; return }
@@ -204,29 +216,37 @@ ApplicationWindow {
                             id: result
                             required property var modelData
                             required property int index
+                            readonly property bool selected: enabled && index === window.controller.selectedIndex
+                            enabled: modelData.kind !== "path-info" && modelData.kind !== "math-info"
                             width: ListView.view.width; height: 70
                             hoverEnabled: true
                             Accessible.name: modelData.title + ", " + modelData.detail
-                            onClicked: window.controller.activate_result(index)
+                            onClicked: window.controller.activate_result(index, modelData.kind, modelData.value)
                             background: Rectangle {
                                 radius: window.theme.radius
-                                color: result.index === window.controller.selectedIndex ? Qt.alpha(window.theme.hover, 0.85) : result.hovered ? Qt.alpha(window.theme.hover, 0.4) : "transparent"
-                                border.color: result.index === window.controller.selectedIndex ? Qt.alpha(window.theme.accent, 0.32) : "transparent"
-                                Rectangle { visible: result.index === window.controller.selectedIndex; width: 3; height: 24; radius: 1.5; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; color: window.theme.accent }
+                                color: result.selected ? Qt.alpha(window.theme.hover, 0.85) : result.hovered ? Qt.alpha(window.theme.hover, 0.4) : "transparent"
+                                border.color: result.selected ? Qt.alpha(window.theme.accent, 0.32) : "transparent"
+                                Rectangle { visible: result.selected; width: 3; height: 24; radius: 1.5; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; color: window.theme.accent }
                             }
                             contentItem: RowLayout {
                                 spacing: 14
                                 Rectangle {
                                     Layout.preferredWidth: 42; Layout.preferredHeight: 42; radius: 11
                                     color: Qt.alpha(window.theme.base, 0.65)
-                                    Image { anchors.centerIn: parent; source: "image://icons/" + result.modelData.icon + "?" + window.theme.name; sourceSize: Qt.size(25, 25); width: 25; height: 25 }
+                                    ResultIcon {
+                                        anchors.centerIn: parent
+                                        icon: result.modelData.icon
+                                        themeName: window.theme.name
+                                        inView: window.visible && result.visible && result.y + result.height > results.contentY
+                                                && result.y < results.contentY + results.height
+                                    }
                                 }
                                 ColumnLayout {
                                     spacing: 4; Layout.fillWidth: true
                                     Label { text: result.modelData.title; textFormat: Text.PlainText; color: window.theme.text; font.pixelSize: window.theme.fontSize - 1; font.weight: Font.Medium; elide: Text.ElideRight; Layout.fillWidth: true }
                                     Label { text: result.modelData.detail; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 12; elide: Text.ElideMiddle; Layout.fillWidth: true }
                                 }
-                                Label { text: result.index === window.controller.selectedIndex ? "↵" : "›"; color: result.index === window.controller.selectedIndex ? window.theme.accent : window.theme.muted; font.pixelSize: 19; Layout.rightMargin: 10 }
+                                Label { visible: result.enabled; text: result.selected ? "↵" : "›"; color: result.selected ? window.theme.accent : window.theme.muted; font.pixelSize: 19; Layout.rightMargin: 10 }
                             }
                         }
                         Label { anchors.centerIn: parent; visible: results.count === 0; text: window.controller.text("Dateien, Apps oder eine Frage …"); color: window.theme.muted }
@@ -438,16 +458,26 @@ ApplicationWindow {
                 LumenButton { visible: !window.homeVisible; theme: window.theme; quiet: true; text: window.controller.text("Neue Suche"); enabled: !window.controller.busy; onClicked: window.controller.reset() }
                 Item { Layout.fillWidth: true }
                 LumenButton { visible: window.homeVisible; theme: window.theme; quiet: true; font.pixelSize: Math.max(11,window.theme.fontSize-6); text: window.controller.text("Systemstatus") + " →"; onClicked: window.controller.homeView.open_page("system") }
-                Label { visible: !window.homeVisible; Layout.fillWidth: true; Layout.maximumWidth: 530; text: window.controller.conversation ? (window.controller.execution === "server" ? window.controller.serverOrigin + " · " : "") + window.controller.status : window.controller.hint; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap }
+                Label { visible: !window.homeVisible; Layout.fillWidth: true; Layout.maximumWidth: 530; text: window.controller.conversation ? (window.controller.execution === "server" ? window.controller.serverOrigin + " · " : "") + window.controller.status : window.resultHint; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap }
             }
         }
     }
     FileDialog { id: attachments; title: window.controller.text("Dateien hinzufügen"); fileMode: FileDialog.OpenFiles; onAccepted: window.controller.add_attachments(selectedFiles.map(function(url) { return url.toString() })) }
     Popup {
         id: options
+        objectName: "conversationOptions"
         x: Math.max(20, window.width - width - 35); y: 68
         width: Math.min(360, window.width - 40); padding: 20
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onClosed: {
+            if (window.visible && window.active && window.activeFocusItem === optionsButton)
+                composer.forceActiveFocus()
+        }
+        palette.window: window.theme.base
+        palette.mid: window.theme.hover
+        palette.dark: window.theme.muted
+        palette.light: window.theme.accent
+        palette.midlight: window.theme.accent
         background: Rectangle { color: window.theme.base; radius: window.theme.radius; border.color: window.theme.border }
         contentItem: ColumnLayout {
             spacing: 12
@@ -458,7 +488,16 @@ ApplicationWindow {
             Label { visible: window.controller.execution === "server"; Layout.fillWidth: true; text: window.controller.serverOrigin + "\n" + window.controller.text("Verwendet das auf dem Server konfigurierte Modell. Nur deine Nachrichten werden übertragen."); color: window.theme.muted; wrapMode: Text.Wrap }
             LumenButton { visible: window.controller.execution === "server"; theme: window.theme; quiet: true; text: window.controller.text("Serververbindung prüfen"); onClicked: window.controller.check_server() }
             ComboBox { Layout.fillWidth: true; model: [window.controller.text("Aufgaben erledigen"), window.controller.text("Lesen & prüfen")]; currentIndex: window.controller.mode === "plan" ? 1 : 0; enabled: !window.controller.busy && window.controller.execution === "local"; Accessible.name: window.controller.text("Arbeitsweise von Lumen"); onActivated: window.controller.set_mode(currentIndex ? "plan" : "build") }
-            ComboBox { objectName: "personaChoice"; Layout.fillWidth: true; model: window.controller.personaOptions; textRole: "title"; valueRole: "id"; currentIndex: Math.max(0, window.controller.personaOptions.findIndex(function(p) { return p.id === window.controller.persona })); enabled: !window.controller.busy && window.controller.execution === "local"; Accessible.name: window.controller.text("Persönlichkeit für dieses Gespräch"); onActivated: window.controller.set_persona(currentValue) }
+            ComboBox {
+                objectName: "personaChoice"
+                Layout.fillWidth: true
+                model: options.visible ? window.controller.personaOptions : []
+                textRole: "title"; valueRole: "id"
+                currentIndex: model.findIndex(function(p) { return p.id === window.controller.persona })
+                enabled: !window.controller.busy && window.controller.execution === "local"
+                Accessible.name: window.controller.text("Persönlichkeit für dieses Gespräch")
+                onActivated: window.controller.set_persona(currentValue)
+            }
             CheckBox { enabled: window.controller.execution === "local"; text: window.controller.text("Nicht mehr nachfragen"); checked: window.controller.autoApprove; onToggled: window.controller.set_auto_approve(checked); palette.windowText: window.theme.text; palette.highlight: window.theme.accent }
             Label { Layout.fillWidth: true; text: window.controller.text("Werkzeugfreigaben automatisch erlauben, auch Befehle und Dateiänderungen."); color: window.theme.muted; font.pixelSize: 11; wrapMode: Text.Wrap }
             CheckBox { text: window.controller.text("Schritte erklären"); checked: window.controller.learn; onToggled: window.controller.set_learn(checked); palette.windowText: window.theme.text; palette.highlight: window.theme.accent }

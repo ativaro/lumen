@@ -634,7 +634,7 @@ fn listening(log: &[u8]) -> Option<u16> {
     std::str::from_utf8(&digits).ok()?.parse().ok()
 }
 
-fn password() -> Result<String, std::io::Error> {
+pub(crate) fn random_token() -> Result<String, std::io::Error> {
     let mut bytes = [0; 32];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
     Ok(hex(&bytes))
@@ -649,6 +649,7 @@ pub struct Engines {
     starting: tokio::sync::Mutex<()>,
     /// What finished turns left to learn from, and each view's learning queue.
     pub learning: crate::learning::Learning,
+    pub active_turns: crate::self_info::ActiveTurns,
 }
 
 /// The compaction plugin is written next to the socket, so every engine loads the crate's copy;
@@ -671,6 +672,7 @@ impl Engines {
             plugin,
             starting: tokio::sync::Mutex::new(()),
             learning: crate::learning::Learning::default(),
+            active_turns: Default::default(),
         }
     }
 
@@ -755,7 +757,7 @@ impl Engines {
         if !chosen.is_empty() {
             env.insert("OPENCODE_DB".into(), chosen);
         }
-        let password = password().map_err(|_| invalid())?;
+        let password = random_token().map_err(|_| invalid())?;
         env.insert("OPENCODE_SERVER_PASSWORD".into(), password.clone());
         env.insert("OPENCODE_SERVER_USERNAME".into(), "opencode".into());
         if research && !env.contains_key("OPENCODE_ENABLE_PARALLEL") {

@@ -284,6 +284,12 @@ fn configured_opencode_endpoint(config: &Value) -> bool {
         && !netloc.contains('@')
 }
 
+fn needs_model_setup(message: String) -> Failure {
+    let mut error = Failure::new(message);
+    error.facts = json!({"model_setup_required":true});
+    error
+}
+
 /// The model of a turn under the model policy. A local-only policy fails closed unless the model
 /// runs at a confirmed loopback address.
 fn select_model(
@@ -306,11 +312,11 @@ fn select_model(
         model = text("background_model");
     }
     if privacy != "configured" && privacy != "local" {
-        return Err(Failure::new(t.tr("Unbekannte Modellrichtlinie.")));
+        return Err(needs_model_setup(t.tr("Unbekannte Modellrichtlinie.")));
     }
     if privacy == "local" {
         let Some((provider_id, model_id)) = model.split_once('/') else {
-            return Err(Failure::new(
+            return Err(needs_model_setup(
                 t.tr("Für „Nur lokal“ zuerst ein lokales Modell auswählen."),
             ));
         };
@@ -321,7 +327,7 @@ fn select_model(
         if !loopback(provider["options"]["baseURL"].as_str().unwrap_or_default())
             || provider["models"].get(model_id).is_none()
         {
-            return Err(Failure::new(t.tr(
+            return Err(needs_model_setup(t.tr(
                 "Das ausgewählte Modell ist nicht als lokaler Dienst mit Loopback-Adresse bestätigt.",
             )));
         }
@@ -696,6 +702,9 @@ pub fn info(request: &Value) -> Value {
 /// Every operation but `engine.turn`: one request, one answer.
 pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Value {
     let result = async {
+        if op == "engine.provider_limits" {
+            return engines.active_turns.limits(&request["reference"], t).await;
+        }
         let spec = Spec::of(request, t)?;
         if op == "engine.stop" {
             engines.stop(&spec);
@@ -909,7 +918,7 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
             || config["small_model"] != choice.as_str()
             || config["enabled_providers"] != json!([provider])
         {
-            return Err(Failure::new(t.tr(
+            return Err(needs_model_setup(t.tr(
                 "Die Engine bestätigt die lokale Richtlinie für Haupt- und Hilfsmodelle nicht.",
             )));
         }
@@ -921,7 +930,7 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
             None => {
                 let config = ask(engine, "/config", t).await?;
                 config["model"].as_str().and_then(split).ok_or_else(|| {
-                    Failure::new(
+                    needs_model_setup(
                         t.tr("Bitte zuerst ein Modell auswählen oder einen Anbieter verbinden."),
                     )
                 })?
@@ -934,7 +943,7 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
         if all.iter().any(anonymous_opencode)
             && !configured_opencode_endpoint(&ask(engine, "/config", t).await?)
         {
-            return Err(Failure::new(t.tr("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.")));
+            return Err(needs_model_setup(t.tr("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.")));
         }
     }
     Ok(model)
@@ -1160,10 +1169,24 @@ pub(crate) async fn run(
         )];
         let _ = crate::store::store(store, t, move |db| crate::store::write(db, &rows)).await;
     }
-    let _ = events.send(json!({"event": "session", "id": session, "created": created}));
+    let _ =
+        events.send(json!({"event": "session", "id": session, "created": created, "model": model}));
     let style = persona.as_ref().map_or("", |p| p.instruction.as_str());
     let block = memory.as_ref().map_or("", |m| m.block.as_str());
-    let (system, tools) = system(&mode, style, block, t);
+    let (mut system, tools) = system(&mode, style, block, t);
+    let describe = mode.styled() && !mode.learning();
+    let reference = (describe && !mode.locked())
+        .then(|| engines.active_turns.register(&engine, &model, &session))
+        .flatten();
+    if describe {
+        system.push_str(&crate::self_info::instructions(
+            &model,
+            memory.as_ref().map(|m| m.enabled),
+            memory.as_ref().and_then(|m| m.account_enabled),
+            mode.read_only(),
+            reference.as_ref().map(|r| r.id.as_str()),
+        ));
+    }
     let shown = memory
         .as_ref()
         .map_or_else(|| idle.clone(), |m| m.payload.clone());

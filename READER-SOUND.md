@@ -23,4 +23,12 @@ Open **Lumen System → Sound** or run `lumen-sound`. Start playback in the appl
 
 Automatic rules are off initially. Call detection uses audio-stream metadata such as an active recording stream. It does not record your call. If an app leaves its microphone open, the reduction can last longer than the call. Disabling the automation restores temporarily lowered music. Explicit volume and output changes stay in effect.
 
+### Devices, microphones and sound cards
+
+Open **Lumen System → Sound** to choose a device’s port, adjust its individual channels or play a speaker test. A running app that records audio appears among the recording streams. You can adjust its level, mute it or select an available input.
+
+Use the sound card profile controls in Lumen System or in the topbar’s audio menu to switch between the profiles reported by the sound server. A profile can change which inputs and outputs exist. When a card exposes an off profile, you can also turn it off and select a working profile again later.
+
+The volume-key settings control the size of each step, sound feedback and on-screen indicators. With Lumen’s audio shortcuts enabled, holding a volume key repeats the change. Shift with an output volume key adjusts by one percentage point.
+
 [Guide index](docs/README.md)

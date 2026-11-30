@@ -54,6 +54,34 @@ class FollowupTest(unittest.TestCase):
             self.assertEqual(self.value()['status'], 'failed')
             self.assertFalse((self.target / self.source.name).exists())
 
+    def test_auto_resume_is_one_shot_and_uses_the_original_copy_plan(self):
+        import time
+        armed = follow.configure(self.store, self.identity, True, now=10, resume=True)
+        detached = self.root / 'detached'
+        self.target.rename(detached)
+        follow.tick(self.store, now=10)
+        self.assertEqual(self.value()['followup']['state'], 'waiting')
+        detached.rename(self.target)
+        follow.tick(self.store, now=self.value()['followup']['next_check'])
+        deadline = time.monotonic() + 10
+        while self.value()['status'] != 'completed' and time.monotonic() < deadline:
+            time.sleep(.05)
+        self.assertEqual(self.value()['status'], 'completed', self.value()['errors'])
+        self.assertEqual((self.target/self.source.name).read_bytes(), self.source.read_bytes())
+        self.assertFalse(follow.claim_resume(self.store, self.identity, armed['followup']['revision']))
+        self.assertEqual([f.name for f in self.target.iterdir()], [self.source.name])
+
+    def test_auto_resume_refuses_replaced_destination_and_stale_permission(self):
+        armed = follow.configure(self.store, self.identity, True, now=10, resume=True)
+        revision = armed['followup']['revision']
+        (self.target/self.source.name).write_bytes(b'existing')
+        follow.tick(self.store, now=10)
+        self.assertEqual(self.value()['followup']['state'], 'review')
+        self.assertEqual((self.target/self.source.name).read_bytes(), b'existing')
+        self.assertFalse(follow.claim_resume(self.store, self.identity, revision))
+        follow.configure(self.store, self.identity, False)
+        self.assertFalse(follow.claim_resume(self.store, self.identity, revision))
+
     def test_offline_backoff_snooze_and_stop_survive_reopening_store(self):
         follow.configure(self.store, self.identity, True, now=10)
         with patch.object(follow, 'probe', return_value='waiting') as probe:

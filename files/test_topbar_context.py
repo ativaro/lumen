@@ -11,7 +11,7 @@ from topbar_context import page_source, recording, transfer_snapshot, web_url, r
 
 
 class TopbarContextTest(unittest.TestCase):
-    def test_transfer_summary_is_read_only_and_only_current_drive_work(self):
+    def test_transfer_summary_is_read_only_and_includes_current_local_and_drive_work(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'lumen.sqlite3'
             with sqlite3.connect(path) as db:
@@ -23,9 +23,24 @@ class TopbarContextTest(unittest.TestCase):
                     row=dict(id=f'{index:032x}',action=action,status=status,updated=updated,bytes=done,total=total)
                     db.execute('INSERT INTO settings VALUES(?,?)',('transfer/'+row['id'],json.dumps(row)))
             before=path.read_bytes()
-            self.assertEqual(transfer_snapshot(directory,100),dict(id='0'*32,count=2,percent=47))
+            result=transfer_snapshot(directory,100)
+            self.assertEqual((result['id'],result['count'],result['percent']),('0'*32,3,49))
+            self.assertEqual([r['action'] for r in result['items']],['drive-upload','drive-download','copy'])
             self.assertEqual(path.read_bytes(),before)
             self.assertIsNone(transfer_snapshot(directory,120))
+
+    def test_slow_worker_counts_only_while_its_lease_is_held(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            identity='b'*32
+            with sqlite3.connect(Path(directory)/'lumen.sqlite3') as db:
+                db.execute('CREATE TABLE settings(key TEXT,value TEXT)')
+                row=dict(id=identity,action='move',status='running',updated=1,bytes=0,total=0)
+                db.execute('INSERT INTO settings VALUES(?,?)',('transfer/'+identity,json.dumps(row)))
+            with (Path(directory)/('task-transfer-'+identity+'.lock')).open('w') as lease:
+                fcntl.flock(lease,fcntl.LOCK_EX)
+                self.assertEqual(transfer_snapshot(directory,100)['count'],1)
+            self.assertIsNone(transfer_snapshot(directory,100))
 
     def test_unknown_transfer_total_does_not_invent_percentage(self):
         with tempfile.TemporaryDirectory() as directory:

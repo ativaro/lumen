@@ -3,7 +3,8 @@ from pathlib import Path
 import os
 import stat
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from lumen_file_picker import choose_local_files, choose_local_path
+from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission
 from interop_dialogs import run_job
 from lumen_i18n import tr
@@ -45,12 +46,12 @@ def choose(window, mode):
     proof=context(window)
     if not current(window,proof):return []
     if audio:
-        path,_=QFileDialog.getOpenFileName(window,tr('Aufnahme für Lumen Audio Studio auswählen'),'',tr('Audio (*.wav *.mp3 *.ogg *.m4a *.flac *.webm)'))
+        path=choose_local_path(window,tr('Aufnahme für Lumen Audio Studio auswählen'),'',tr('Audio (*.wav *.mp3 *.ogg *.m4a *.flac *.webm)'))
     elif inbox or photos:
         if multiple:
-            paths,_=QFileDialog.getOpenFileNames(window,tr('Lumen Photos · Fotos oder Videos auswählen') if photos else tr('Lumen Inbox · Anhänge auswählen'),'')
+            paths=choose_local_files(window,tr('Lumen Photos · Fotos oder Videos auswählen') if photos else tr('Lumen Inbox · Anhänge auswählen'),'')
         else:
-            path,_=QFileDialog.getOpenFileName(window,tr('Lumen Photos · Foto oder Video auswählen') if photos else tr('Lumen Inbox · Anhang auswählen'),'')
+            path=choose_local_path(window,tr('Lumen Photos · Foto oder Video auswählen') if photos else tr('Lumen Inbox · Anhang auswählen'),'')
             paths=[path] if path else []
         if not paths or not fresh(window,proof):return []
         try:
@@ -60,7 +61,7 @@ def choose(window, mode):
             QMessageBox.warning(window,window._app_title,tr('Bitte reguläre Dateien auswählen.'))
             return []
     else:
-        path,_=QFileDialog.getOpenFileName(window,tr('Lumen Vault · Schlüsseldatei auswählen'),'')
+        path=choose_local_path(window,tr('Lumen Vault · Schlüsseldatei auswählen'),'')
     if not path or not fresh(window,proof):return []
     try:
         value=Path(path);info=value.lstat()

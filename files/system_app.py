@@ -1,6 +1,7 @@
 """Lumen System: native overview, activity and device measurements."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -26,12 +27,22 @@ def percent(value):
 
 class SystemController(QObject):
     changed = Signal(); themeChanged = Signal()
+    processListChanged = Signal()
+    actionChanged = Signal()
 
     def __init__(self, parent=None, start=True):
         super().__init__(parent)
         self.settings = QSettings('Lumen', 'Assistant'); self._theme = {}; self.reload_theme()
         self.latest = {}; self.history = History(); self._data = {}; self._paused = False; self.closing = False
         self.seconds = 60; self.sort = 'cpu'; self.buffer = b''; self.last_received = 0; self.failure = ''
+        from settings_process import SettingsProcess
+        self.process_worker = SettingsProcess(self, 'lumen-process')
+        self._ordered = []
+        self._query = ''
+        self._offset = 0
+        self._process_list = {}
+        self._target = {}
+        self._action = {}
         self.proc = worker_process(self)
         self.proc.readyReadStandardOutput.connect(self.receive)
         self.proc.readyReadStandardError.connect(lambda: self.proc.readAllStandardError())
@@ -81,15 +92,17 @@ class SystemController(QObject):
         if self._paused:
             self.proc.readAllStandardOutput(); return
         self.buffer += bytes(self.proc.readAllStandardOutput())
-        if len(self.buffer) > 1048576:
-            self.buffer = b''; self.failure = tr('Ungültige Messdaten.'); self.refresh(); return
         while b'\n' in self.buffer:
             line, self.buffer = self.buffer.split(b'\n', 1)
+            if len(line) > 16 * 1024 * 1024: continue
             try:
                 sample = json.loads(line)
                 if not isinstance(sample, dict) or 'measured' not in sample: continue
                 self.accept(sample)
             except (ValueError, KeyError, TypeError): self.failure = tr('Ungültige Messdaten.')
+
+        if len(self.buffer) > 16 * 1024 * 1024:
+            self.buffer = b''; self.failure = tr('Ungültige Messdaten.'); self.refresh()
 
     def accept(self, sample):
         self.latest = sample; self.last_received = time.monotonic(); self.failure = ''
@@ -122,8 +135,10 @@ class SystemController(QObject):
         ]
         for metric in metrics:
             metric['series'] = [{'time':p['time'], 'value':p.get(metric['key'])} for p in points]
-        processes = sorted(sample.get('processes', []), key=lambda p: (p.get(self.sort) or 0, p['memory']), reverse=True)[:80]
-        rows = [dict(pid=p['pid'], name=p['name'], cpu=percent(p['cpu']), memory=size(p['memory'])) for p in processes]
+        processes = sorted(sample.get('processes', []), key=lambda p: (p.get(self.sort) or 0, p['memory']), reverse=True)
+        self._ordered = processes
+        self.update_process_list()
+        rows = [dict(pid=p['pid'], name=p['name'], cpu=percent(p['cpu']), memory=size(p['memory'])) for p in processes[:80]]
         events = [dict(time=time.strftime('%H:%M:%S', time.localtime(e['time'])), timestamp=e['time'],
                        text=tr('{0} erreicht {1}', {'cpu':'CPU','gpu':'GPU','memory':tr('Arbeitsspeicher')}[e['metric']], percent(e['value'])))
                   for e in reversed(self.history.events)]
@@ -153,6 +168,83 @@ class SystemController(QObject):
                           networkMax=max([p['network'] or 0 for p in points] or [1]) or 1,
                           measured=time.strftime('%H:%M:%S', time.localtime(sample['measured'])) if sample else '—')
         self.changed.emit()
+
+    processList = Property('QVariantMap', lambda s: s._process_list, notify=processListChanged)
+    processAction = Property('QVariantMap', lambda s: s._action, notify=actionChanged)
+
+    def can_manage(self, process):
+        return (bool(process.get('start')) and process['pid'] > 1 and
+                process['pid'] not in (os.getpid(), os.getppid(), int(self.proc.processId())))
+
+    def update_process_list(self):
+        matches = [p for p in self._ordered if self._query in p['name'].casefold()
+                   or self._query == str(p['pid'])] if self._query else self._ordered
+        limit = 8
+        self._offset = min(self._offset, max(0, (len(matches) - 1) // limit * limit))
+        rows = []
+        for process in matches[self._offset:self._offset + limit]:
+            pid = process['pid']
+            start = str(process.get('start', ''))
+            rows.append(dict(pid=pid, start=start, name=process['name'], cpu=percent(process['cpu']),
+                             memory=size(process['memory']), manageable=self.can_manage(process)))
+        page = dict(rows=rows, previous=self._offset > 0, next=self._offset + limit < len(matches),
+                    range=tr('{0}–{1} von {2}', self._offset + 1, self._offset + len(rows), len(matches))
+                    if matches else tr('Keine passenden Prozesse.'))
+        if self._process_list != page:
+            self._process_list = page
+            self.processListChanged.emit()
+
+    @Slot(str)
+    def search_processes(self, text):
+        self._query = text.strip().casefold()
+        self._offset = 0
+        self.update_process_list()
+
+    @Slot(bool)
+    def page_processes(self, forward):
+        self._offset = max(0, self._offset + (8 if forward else -8))
+        self.update_process_list()
+
+    def set_action(self, phase, message):
+        self._action = dict(phase=phase, message=message,
+                            title=tr('{0} (PID {1})', self._target['name'], self._target['pid']))
+        self.actionChanged.emit()
+
+    @Slot(int, str, result=bool)
+    def select_process(self, pid, start):
+        if self._action.get('phase') == 'waiting': return False
+        row = next((p for p in self._ordered if p['pid'] == pid and str(p.get('start', '')) == start), None)
+        if row is None or not self.can_manage(row): return False
+        if self._action.get('phase') in ('pending', 'confirm-force') and (pid, start) == (self._target['pid'], self._target['start']):
+            self.set_action('pending', tr('Der Prozess läuft noch.'))
+            return True
+        self._target = dict(pid=pid, start=start, name=row['name'])
+        self.set_action('confirm', tr('Möchtest du diesen Prozess zum Beenden auffordern?'))
+        return True
+
+    @Slot()
+    def confirm_force(self):
+        if self._action.get('phase') == 'pending':
+            self.set_action('confirm-force', tr('Sofort beenden? Ungespeicherte Änderungen können verloren gehen.'))
+
+    @Slot()
+    def execute_process_action(self):
+        phase = self._action.get('phase')
+        if phase not in ('confirm', 'confirm-force'): return
+        force = phase == 'confirm-force'
+        self.set_action('waiting', tr('Warte auf das Prozessende …'))
+        def finished(result):
+            if self.closing: return
+            status = result.get('status')
+            if status == 'pending' and not force:
+                self.set_action('pending', tr('Der Prozess läuft noch.'))
+                return
+            messages = {'pending': tr('Sofortiges Beenden angefordert. Der Prozess läuft noch.'),
+                        'gone': tr('Der ausgewählte Prozess existiert nicht mehr.'),
+                        'exited': tr('Der Prozess wurde beendet.'), 'denied': tr('Für diesen Prozess fehlt die Berechtigung.')}
+            self.set_action('done', messages.get(status, tr('Die Prozessaktion konnte nicht bestätigt werden.')))
+        self.process_worker.run(['--force' if force else '--terminate', str(self._target['pid']),
+                                 self._target['start']], finished, timeout_ms=5000)
 
     @Slot(int)
     def set_range(self, value):
@@ -191,7 +283,7 @@ class SystemController(QObject):
     def investigate(self):
         if not self.latest: return
         from lumen_launch import executable
-        measured = dict(self.latest); measured['processes'] = measured.get('processes', [])[:12]
+        measured = dict(self.latest); measured['processes'] = [{k:v for k,v in row.items() if k != 'start'} for row in measured.get('processes', [])[:12]]
         measured.pop('hardware', None)
         prompt = tr('Prüfe diese lokalen Systemmesswerte. Erkläre Auffälligkeiten und sinnvolle nächste Schritte. '
                     'Prozess-CPU ist Prozent eines logischen Kerns, Gesamt-CPU Prozent des Rechners. '
@@ -205,6 +297,7 @@ class SystemController(QObject):
         return {}
 
     def shutdown(self):
+        self.process_worker.cancel()
         self.closing = True; self._paused = True; self.clock.stop(); self.proc.kill(); self.proc.waitForFinished(1500)
 
 
@@ -215,7 +308,7 @@ class Activation(QObject):
     def Activate(self): self.window.activate()
     @Slot(str)
     def OpenPage(self, page):
-        if page in self.window.pages or page == 'tasks': self.window.activate(page)
+        if page in self.window.pages or page in ('tasks', 'sound-devices'): self.window.activate(page)
     @Slot(str)
     def OpenTask(self, identity):
         from lumen_panel import valid_task
@@ -241,7 +334,7 @@ def main(argv=None):
     from lumen_paths import require_test_profile
     require_test_profile()
     parser = argparse.ArgumentParser(description='Lumen System')
-    parser.add_argument('--page', choices=('system', 'sound', 'server', 'updates', 'diagnostics', 'tasks'))
+    parser.add_argument('--page', choices=('system', 'activity', 'devices', 'sound', 'sound-devices', 'server', 'updates', 'diagnostics', 'tasks'))
     from lumen_panel import valid_task
     parser.add_argument('--task', type=valid_task)
     destination = parser.add_mutually_exclusive_group()

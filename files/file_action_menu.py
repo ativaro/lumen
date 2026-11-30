@@ -300,7 +300,8 @@ class ActionMenu(QMenu):
 
 def build_file_menu(self, paths):
     from pathlib import Path
-    from PySide6.QtWidgets import QApplication, QFileDialog
+    from lumen_file_picker import choose_local_files, choose_local_path
+    from PySide6.QtWidgets import QApplication
     from drive_browser import is_drive
     from file_spaces import SHELF, virtual
     drive=bool(paths and is_drive(paths[0])) or is_drive(self.current_location)
@@ -332,6 +333,9 @@ def build_file_menu(self, paths):
     if len(paths) == 1:
         preview_action = menu.addAction(QIcon.fromTheme('view-preview'), tr('Große Vorschau'), self.quicklook)
         preview_action.setToolTip(tr('Große Vorschau\tLeertaste').replace('\t', ' · '))
+        if not drive and not directory and Path(paths[0]).suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
+            menu.addAction(QIcon.fromTheme('preferences-desktop-wallpaper'), tr('Als Hintergrundbild verwenden …'),
+                           lambda: self.show_settings(wallpaper=str(paths[0])))
     menu.addSeparator()
     organize = menu.addMenu(QIcon.fromTheme('folder'), tr('Organisieren'))
     safety = menu.addMenu(QIcon.fromTheme('document-save'), tr('Sichern & synchronisieren').replace('&', '&&'))
@@ -340,7 +344,7 @@ def build_file_menu(self, paths):
     if drive:
         if directory:organize.addAction(tr('In neuem Tab öffnen'),lambda:self.new_tab(paths[0]))
         def download():
-            target=QFileDialog.getExistingDirectory(self,tr('Downloadordner'))
+            target=choose_local_path(self,tr('Downloadordner'), mode='directory')
             if target:self.drive.download(paths,target)
         organize.addAction(tr('Herunterladen …'),download)
         if all(self.drive.entries[p][0]=='file' for p in paths):
@@ -350,7 +354,7 @@ def build_file_menu(self, paths):
         organize.addAction(tr('Neuer Ordner'),self.mkdir)
         organize.addAction(tr('Aktualisieren'),self.refresh)
         def upload():
-            chosen,_=QFileDialog.getOpenFileNames(self,tr('Dateien hochladen …'))
+            chosen=choose_local_files(self,tr('Dateien hochladen …'))
             if chosen:self.drive.upload(chosen)
         safety.addAction(tr('Dateien hochladen …'),upload)
         safety.addAction(tr('Offline verfügbar …'),lambda:self.drive.settings(True))

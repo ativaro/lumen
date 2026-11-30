@@ -17,6 +17,14 @@ BUSNAME = "org.lumen.runner"
 TRIGGERS = ("lumen ", "ai ", "oc ", "opencode ", "? ")
 
 
+def result_subtext():
+    # This result is presented by KRunner. Use its UI language without loading Qt.
+    language = os.environ.get("LUMEN_LANGUAGE")
+    if language not in ("de", "en"):
+        language = GLib.get_language_names()[0].lower().split("_", 1)[0].split(".", 1)[0]
+    return "Mit Lumen besprechen" if language == "de" else "Discuss with Lumen"
+
+
 def build_command(prompt):
     app = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lumen-agent-app")
     return [app, "--prompt=" + prompt]
@@ -45,7 +53,7 @@ class Runner(dbus.service.Object):
                 "lumen",
                 100,  # QueryType (custom/free)
                 1.0,  # relevance
-                {"subtext": "Mit Lumen besprechen", "category": "Lumen"},
+                {"subtext": result_subtext(), "category": "Lumen"},
             )
         ]
 

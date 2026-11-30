@@ -8,9 +8,10 @@ import time
 
 from PySide6.QtCore import Qt, QProcess, QTimer, QSettings, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QLabel, QLineEdit,
     QPushButton, QHBoxLayout, QVBoxLayout, QListWidget, QListWidgetItem, QSplitter,
-    QMessageBox, QFileDialog, QInputDialog, QCheckBox, QSlider, QProgressBar)
+    QMessageBox, QInputDialog, QCheckBox, QSlider, QProgressBar)
 from tools_data import Library, Cancelled, clock_text
 from lumen_jobs import Job
 
@@ -308,7 +309,7 @@ class ToolWindow(QMainWindow):
         if self.engine and self.engine.busy: self.engine.stop()
 
     def export_text(self, text, default):
-        path, _ = QFileDialog.getSaveFileName(self, tr('Exportieren'), str(Path.home()/default), tr('Markdown (*.md);;Text (*.txt)'))
+        path = choose_local_path(self, tr('Exportieren'), str(Path.home()/default), tr('Markdown (*.md);;Text (*.txt)'), mode='save')
         if path:
             # Native dialog confirms overwrite; replace atomically after complete write.
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=Path(path).parent, delete=False) as f:

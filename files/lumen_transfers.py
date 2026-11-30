@@ -79,9 +79,12 @@ def create(store, action, sources, target=None, portable=False, expected=None, d
     return value
 
 
-def start(store, value):
+def start(store, value, *, follow_revision=None):
     env = worker_environment(LUMEN_DATA=str(store.directory))
-    process = subprocess.Popen([sys.executable, str(Path(__file__)), '--supervise', value['id']],
+    args = [sys.executable, str(Path(__file__)), '--supervise', value['id']]
+    if follow_revision is not None:
+        args.append(str(follow_revision))
+    process = subprocess.Popen(args,
                             env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     threading.Thread(target=process.wait, daemon=True).start()
@@ -269,11 +272,15 @@ def execute(store, identity):
             update(store, identity, errors=errors)
 
 
-def supervise(store, identity):
+def supervise(store, identity, follow_revision=None):
     try: lease = store.acquire('transfer-' + identity)
     except BlockingIOError: return
     child = None
     try:
+        if follow_revision is not None:
+            from transfer_followup import claim_resume
+            if not claim_resume(store, identity, follow_revision):
+                return
         value = store.setting(PREFIX + identity)
         if not value or value['status'] not in ACTIVE: return
         if value['cancel']:
@@ -321,8 +328,8 @@ def supervise(store, identity):
 
 if __name__ == '__main__':
     store = Store()
-    mode, identity = sys.argv[1:]
-    if mode == '--supervise': supervise(store, identity)
+    mode, identity = sys.argv[1:3]
+    if mode == '--supervise': supervise(store, identity, int(sys.argv[3]) if len(sys.argv) == 4 else None)
     elif mode == '--partial':
         from lumen_history import fingerprint
         print(json.dumps(fingerprint(identity)))

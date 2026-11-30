@@ -1,5 +1,4 @@
 """Explicit native server conversations over the existing paired-device bridge."""
-import hashlib
 import threading
 from uuid import UUID, uuid4, uuid5
 from urllib.error import HTTPError
@@ -10,6 +9,7 @@ import json
 
 from PySide6.QtCore import QObject, Signal, Slot
 from assistant_backend import OpenCodeBackend
+from lumen_conversation_binding import connection, PREFIX
 from lumen_i18n import tr
 
 # Daemon HTTP workers let a window/process close without cancelling the server job.
@@ -19,17 +19,7 @@ _workers = set()
 
 class Reply(QObject):
     result = Signal(object)
-PREFIX = 'lumen-server/'
 TERMINAL = {'completed', 'cancelled', 'failed', 'interrupted'}
-
-
-def connection():
-    from lumen_connect import read_config
-    config = read_config()
-    if not config.get('token'):
-        raise ValueError('Not paired')
-    binding = hashlib.sha256((config['server'] + '\0' + config['token']).encode()).hexdigest()[:24]
-    return config, binding
 
 
 def message_rows(rows):
@@ -147,6 +137,11 @@ class DesktopBackend(OpenCodeBackend):
         generation, operation, data, error = response
         if generation != self.generation or self.execution != 'server':
             return
+        if operation == 'sessions_overview':
+            if error:
+                self.overviewHistoryFailed.emit(tr('Serververlauf konnte nicht geladen werden.'))
+                return
+            operation = 'sessions'
         if operation == 'submit':
             if not error and data.get('rejected_submission') is not None and data['rejected_submission'] != (self.binding, self.session, self.remote_key):
                 return
@@ -291,10 +286,10 @@ class DesktopBackend(OpenCodeBackend):
         self.set_busy(True)
         self.poll()
 
-    def refresh_sessions(self):
+    def refresh_sessions(self, *, overview=False):
         if self.execution == 'local':
-            return super().refresh_sessions()
-        self._run('sessions', lambda request: request('/bridge/conversations'))
+            return super().refresh_sessions(overview=overview)
+        self._run('sessions_overview' if overview else 'sessions', lambda request: request('/bridge/conversations'))
 
     def preflight(self, paths=False):
         if self.execution != 'server':

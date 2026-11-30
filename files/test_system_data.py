@@ -34,6 +34,17 @@ class SystemDataTest(unittest.TestCase):
             self.assertEqual(sampler.sample()['processes'],[])
             self.assertNotIn('argv',str(first)); self.assertNotIn('environ',str(first))
 
+    def test_activity_search_includes_quiet_processes_and_identity_is_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid in range(100, 205):
+                (root / str(pid)).mkdir()
+                (root / str(pid) / 'stat').write_text(self.stat(pid=pid, start=pid+10))
+            sampler = Sampler(root, root)
+            rows = sampler.sample(activity=True)['processes']
+            self.assertEqual({(p['pid'],p['start']) for p in rows}, {(i,str(i+10)) for i in range(100,205)})
+            self.assertTrue(all('start' not in p for p in sampler.sample()['processes']))
+
     def test_memory_and_network_delta_reset_and_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); (root/'net').mkdir()

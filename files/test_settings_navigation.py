@@ -28,6 +28,46 @@ class SettingsFixture(unittest.TestCase):
 
 
 class SettingsNavigationTest(SettingsFixture):
+    def test_system_snapshot_starts_only_on_pages_that_use_it(self):
+        with patch.object(SettingsDialog, 'reload') as reload:
+            window = SettingsDialog(assistant_settings=self.settings, files_settings=self.files)
+            try:
+                self.app.processEvents()
+                window.open_page(window.network_profiles_page)
+                reload.assert_not_called()
+                window.open_page(window.appearance_page)
+                reload.assert_called_once_with()
+                window.desktop = {'themes': {}}
+                window.open_page(window.network_profiles_page)
+                window.open_page(window.appearance_page)
+                reload.assert_called_once_with()
+            finally:
+                window.close()
+                window.deleteLater()
+
+    def test_global_search_destinations_resolve_to_the_named_page(self):
+        from lumen_i18n import tr
+        from settings_destinations import PAGES, requested_page
+        d = self.dialog
+        self.assertEqual(len({flag for flag, *_ in PAGES}), len(PAGES))
+        for flag, _, title, _ in PAGES:
+            with self.subTest(flag=flag):
+                index = requested_page(d, [flag])
+                d.open_page(index)
+                self.assertEqual(d.stack.currentIndex(), index)
+                self.assertEqual(d.page_info[index]['title'], tr(title))
+        self.assertIsNone(requested_page(d, ['--unknown']))
+        self.assertEqual(requested_page(d, ['--hidden-wifi']), d.network_profiles_page)
+        self.assertEqual(requested_page(d, ['--import-wireguard']), d.network_profiles_page)
+
+    def test_help_paths_match_real_settings_pages(self):
+        from settings_navigation import help_paths
+        sections = {(category['title'], section['title']) for category in self.dialog.navigation.categories
+                    for section in category['sections']}
+        for topic, path in help_paths().items():
+            if topic != 'routines':
+                self.assertIn(tuple(path[1:3]), sections)
+
     def test_system_category_entry_launches_app_on_first_click(self):
         d = self.dialog; d.show(); QTest.qWait(30)
         with patch('lumen_apps.QProcess.startDetached', return_value=(True, 42)) as launch:

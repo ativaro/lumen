@@ -1,0 +1,21 @@
+{
+  "Wechseldatenträger": "Removable drives",
+  "Geräteantwort konnte nicht gelesen werden.": "Could not read the device response.",
+  "Zum Öffnen einhängen": "Mount to open",
+  "Medium auswerfen": "Eject media",
+  "Sicher entfernen": "Safely remove",
+  "Aushängen": "Unmount",
+  "Datenträger wird geöffnet …": "Opening drive…",
+  "Medium wird sicher entfernt …": "Safely removing media…",
+  "Dateisystem wird ausgehängt …": "Unmounting filesystem…",
+  "Der Datenträger hat sich geändert. Bitte erneut auswählen.": "The device has changed. Select it again.",
+  "Geräteaktion fehlgeschlagen.": "Device action failed.",
+  "Die Geräteaktion konnte nicht abgeschlossen werden.": "Could not complete the device action.",
+  "Datenträger verfügbar.": "Drive available.",
+  "Dateisystem ausgehängt.": "Filesystem unmounted.",
+  "Das Laufwerk kann jetzt abgezogen werden.": "You can now unplug the drive.",
+  "Medium ausgeworfen.": "Media ejected.",
+  "Bitte die laufende Geräteaktion abwarten.": "Wait for the current device action to finish.",
+  "Dateisystem ausgehängt. Bitte vor dem Abziehen erneut sicher entfernen.": "Filesystem unmounted. Try safely removing the drive again before unplugging it.",
+  "Das Laufwerk wird noch verwendet. Schließe offene Dateien und prüfe laufende Übertragungen.": "The drive is still in use. Close open files and check running transfers."
+}

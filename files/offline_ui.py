@@ -145,8 +145,14 @@ class OfflineDialog(QDialog):
 
     def backups(self):
         if self.current():
-            path = self.owner.store.directory / 'offline' / self.current()['id'] / 'replaced'; path.mkdir(parents=True, exist_ok=True)
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            path = self.owner.store.directory / 'offline' / self.current()['id'] / 'replaced'
+            try:
+                path.mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                self.status.setText(str(error))
+                return
+            self.hide()
+            self.owner.window.navigate(str(path))
 
     def remove(self):
         if self.current() and not self.owner.active:

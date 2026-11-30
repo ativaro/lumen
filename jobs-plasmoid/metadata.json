@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Id": "org.lumen.jobs",
+        "Name": "Lumen Desktop Jobs",
+        "Description": "Connects the Lumen transfer view to jobs reported by desktop applications",
+        "Icon": "folder-download",
+        "Version": "1.2.0",
+        "License": "GPL-3.0-only"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "NoDisplay": true
+}

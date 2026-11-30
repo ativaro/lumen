@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "appmenu.h"
+#include "audioindicator.h"
 #include "paneldata.h"
 #include "tray.h"
 #include <QApplication>
 #include <QFont>
 #include <QAbstractItemModel>
 #include <QDBusInterface>
+#include <QDBusConnectionInterface>
 #include <QDBusReply>
 #include <QFile>
 #include <QMenu>
@@ -35,6 +37,31 @@ class UiTest:public QObject {
         return nullptr;
     }
 private slots:
+    void audioIndicator() {
+        PanelData data;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("panelData", &data);
+        AudioIndicator display(engine);
+        QVERIFY(!display.ShowLevel(false, -1, 100, false));
+        QVERIFY(display.ShowLevel(false, 125, 150, false));
+        QQuickWindow *window = nullptr;
+        for (auto *candidate : QGuiApplication::topLevelWindows())
+            if (candidate->title() == "Lumen Sound") window = qobject_cast<QQuickWindow *>(candidate);
+        QVERIFY(window);
+        QTRY_VERIFY(window->isExposed());
+        QCOMPARE(window->property("valueText").toString(), QStringLiteral("125 %"));
+        QVERIFY(window->flags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(window->flags().testFlag(Qt::WindowTransparentForInput));
+        QCOMPARE(LayerShellQt::Window::get(window)->exclusionZone(), 0);
+        QCOMPARE(LayerShellQt::Window::get(window)->keyboardInteractivity(), LayerShellQt::Window::KeyboardInteractivityNone);
+        QVERIFY(display.ShowLevel(true, 0, 100, false));
+        QCOMPARE(window->property("valueText").toString(), QStringLiteral("0 %"));
+        QVERIFY(display.ShowLevel(true, 0, 100, true));
+        QVERIFY(window->property("microphone").toBool());
+        QVERIFY(window->property("valueText").toString() != QStringLiteral("0 %"));
+        QTRY_VERIFY_WITH_TIMEOUT(!window->isVisible(), 3000);
+    }
+
     void realWindowMenusAndLauncher(){
         QProcess input;input.start("/build/topbar-input");QVERIFY(input.waitForStarted());
         // Flush Qt/Wayland before the separate client injects its next input event.
@@ -49,7 +76,7 @@ private slots:
         PanelData data;Tray tray;QQmlEngine engine;engine.rootContext()->setContextProperty("panelData",&data);
         if(qEnvironmentVariableIsSet("LUMEN_QA_SHORTCUTS") && !qgetenv("LUMEN_QA_SHORTCUTS").isEmpty()){
             QVERIFY(QDBusConnection::sessionBus().registerService("org.lumen.Topbar"));
-            QVERIFY(QDBusConnection::sessionBus().registerObject("/Topbar",&data,QDBusConnection::ExportScriptableSlots));
+            QVERIFY(QDBusConnection::sessionBus().registerObject("/Topbar",&data,QDBusConnection::ExportScriptableSlots|QDBusConnection::ExportScriptableSignals));
         }
         engine.rootContext()->setContextProperty("trayModel",&tray);
         QQmlComponent component(&engine,QUrl("qrc:/lumen/Topbar.qml"));
@@ -250,6 +277,66 @@ private slots:
         auto powerContent=qvariant_cast<QQuickItem*>(power->property("contentItem"));QVERIFY(powerContent);QTRY_VERIFY(powerContent->window() && powerContent->window()->isExposed());
         QVERIFY(powerContent->window()->grabWindow().save("/profile/captures/native-start-power.png"));
         QVERIFY(send("key 1\n"));QTRY_VERIFY(!power->property("opened").toBool());QVERIFY(apps->property("opened").toBool());
+        // All session actions must target a recorder inside the disposable compositor.
+        const uint fixturePid = qEnvironmentVariableIntValue("LUMEN_QA_POWER_PID");
+        QVERIFY(fixturePid && !QFile::exists("/run/dbus/system_bus_socket"));
+        QCOMPARE(qgetenv("DBUS_SYSTEM_BUS_ADDRESS"), qgetenv("DBUS_SESSION_BUS_ADDRESS"));
+        auto bus = QDBusConnection::sessionBus().interface();
+        for (const auto name : {"org.freedesktop.login1", "org.kde.Shutdown", "org.kde.LogoutPrompt"})
+            QCOMPARE(bus->servicePid(name).value(), fixturePid);
+        auto requests = [] {
+            QFile file("/profile/power-requests");
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        auto choosePower = [&](const QString &name) {
+            QVERIFY(click(item("startPowerButton")));
+            QTRY_VERIFY(power->property("opened").toBool());
+            auto action = item(name);
+            QVERIFY2(action && action->isEnabled(), qPrintable(name));
+            QTRY_VERIFY(action->window() && action->window()->isExposed());
+            QCOMPARE(action->window(), window);
+            const auto point = action->mapToGlobal(QPointF(action->width()/2, action->height()/2));
+            QElapsedTimer timer;
+            timer.start();
+            QVERIFY(send("click "+QByteArray::number(point.x())+" "+QByteArray::number(point.y())+"\n"));
+            QTRY_VERIFY_WITH_TIMEOUT(item("sessionCancel")->hasActiveFocus(), 1800);
+            QTRY_VERIFY_WITH_TIMEOUT(item("sessionSubmit")->isEnabled(), 1800);
+            QSignalSpy frame(window, &QQuickWindow::frameSwapped);
+            window->update();
+            QTRY_VERIFY_WITH_TIMEOUT(!frame.isEmpty(), 800);
+            qInfo() << "POWER_CONFIRM_VISIBLE_MS" << name << timer.elapsed();
+        };
+        choosePower("powerLogout");
+        QVERIFY(requests().isEmpty());
+        QVERIFY(send("key 28\n")); // Default focus is Cancel.
+        QTRY_VERIFY(!item("sessionCancel")->isVisible());
+        QVERIFY(apps->property("opened").toBool() && requests().isEmpty());
+        QByteArray expected;
+        for (const auto &entry : {std::pair{"powerReboot","reboot"}, {"powerShutdown","shutdown"}, {"powerLogout","logout"}}) {
+            choosePower(entry.first);
+            QVERIFY(window->grabWindow().save(QString("/profile/captures/native-session-%1.png").arg(entry.second)));
+            QCOMPARE(requests(), expected);
+            if (QByteArray(entry.second) == "logout") {
+                QVERIFY(send("key 15\n")); // Tab from Cancel to the explicit confirmation.
+                QTRY_VERIFY(item("sessionSubmit")->hasActiveFocus());
+                QVERIFY(send("key 28\n"));
+            } else {
+                QVERIFY(click(item("sessionSubmit")));
+            }
+            expected += QByteArray(entry.second) + '\n';
+            QTRY_COMPARE(requests(), expected);
+            QTRY_VERIFY(!apps->property("opened").toBool());
+            openStartHome();
+        }
+        choosePower("powerReboot");
+        QFile boot("/profile/firmware-boot"); QVERIFY(boot.open(QIODevice::WriteOnly)); boot.close();
+        QVERIFY(click(item("sessionSubmit")));
+        QTRY_VERIFY(item("sessionConfirmation")->property("systemOptions").toBool());
+        QCOMPARE(requests(), expected);
+        QVERIFY(click(item("sessionSubmit")));
+        QTRY_COMPARE(requests(), expected + "prompt-reboot\n");
+        QTRY_VERIFY(!apps->property("opened").toBool());
+        openStartHome();
         QVERIFY(click(item("startLibraryButton")));QTRY_VERIFY(item("startMenu")->property("library").toBool());
         QTest::qWait(150);QVERIFY(window->grabWindow().save("/profile/captures/native-start-library.png"));
         const int allAppsCount=item("programList")->property("count").toInt();QVERIFY(allAppsCount>0);
@@ -427,7 +514,8 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(tray.items().size(),40,4000);
         QTRY_VERIFY_WITH_TIMEOUT(window->property("shownTray").toInt()<40,2000);
         QTRY_VERIFY_WITH_TIMEOUT(item("trayMoreButton")->isVisible(),2000);
-        QVERIFY(item("inlineComposer")->width()>=200);
+        // Tray delegates appear before Qt Quick finishes redistributing the row.
+        QTRY_VERIFY_WITH_TIMEOUT(item("inlineComposer")->width()>=200,2000);
         auto lastVisible=item("trayItem_"+QString::number(window->property("shownTray").toInt()-1));
         if(lastVisible){QVERIFY(lastVisible->isVisible());QVERIFY(lastVisible->mapToItem(window->contentItem(),QPointF()).x()>=0);}
         twice("trayMoreButton","trayPopup");
@@ -468,6 +556,9 @@ private slots:
             QVERIFY(!item("startMenu")->property("lumenOnly").toBool());
             QVERIFY(window->grabWindow().save("/profile/captures/native-shortcut-start.png"));
             QVERIFY(send("key 1\n"));QTRY_VERIFY(!apps->property("opened").toBool());
+            QVERIFY(send("press 125\n"));QVERIFY(send("key 57\n"));QVERIFY(send("release 125\n"));
+            QTRY_VERIFY_WITH_TIMEOUT(QFile::exists("/profile/search-shortcut-started"),5000);
+            QVERIFY(!apps->property("opened").toBool());
             QVERIFY(send("press 56\n"));QVERIFY(send("key 57\n"));QVERIFY(send("release 56\n"));
             QTRY_VERIFY_WITH_TIMEOUT(QFile::exists("/profile/lumen-shortcut-started"),5000);
         }
@@ -527,7 +618,22 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(data.error().contains("Synthetischer Kontrollfehler"),3000);
         QVERIFY(item("systemErrorButton")->isVisible());
         QVERIFY(window->grabWindow().save("/profile/captures/native-controls.png"));
-        QVERIFY(send("key 1\n"));
+        QVERIFY(click(item("audioSection4")));
+        QQuickItem *pairingEntry = nullptr;
+        for (auto node : window->findChildren<QQuickItem*>()) {
+            const auto label = node->property("text").toString();
+            if (node->isVisible() && (label == QStringLiteral("Audiogerät koppeln oder entfernen …")
+                                  || label == QStringLiteral("Pair or remove audio device …"))) {
+                pairingEntry = node;
+                break;
+            }
+        }
+        QVERIFY(pairingEntry);
+        pairingEntry->forceActiveFocus();
+        QTest::qWait(100);
+        QVERIFY(click(pairingEntry));
+        QTRY_VERIFY(!audioPopup->property("opened").toBool());
+        QTRY_VERIFY(actions().contains("\"bluetooth\""));
         openDevice("networkButton","network",networkPopup);QVERIFY(!audioPopup->property("opened").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(data.details()["network"].toMap()["available"].toBool(),3000);
         QVERIFY(window->grabWindow().save("/profile/captures/native-network-overview.png"));
@@ -539,7 +645,41 @@ private slots:
         QVERIFY(click(item("networkSection1")));QTest::qWait(80);
         auto wifi=item("wifiSwitch");QVERIFY(wifi && wifi->isVisible());QVERIFY(click(wifi));
         QTRY_VERIFY(!data.details()["network"].toMap()["wifiEnabled"].toBool());
-        QVERIFY(send("key 1\n"));QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        auto hiddenWifi = item("addHiddenWifi");
+        QVERIFY(hiddenWifi && hiddenWifi->isVisible());
+        hiddenWifi->forceActiveFocus();QTest::qWait(100);QVERIFY(click(hiddenWifi));
+        QTRY_VERIFY(actions().contains("\"hidden-wifi\""));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        openDevice("networkButton","network",networkPopup);
+        QVERIFY(click(item("networkSection2")));QTest::qWait(50);
+        auto dns = item("networkIpProfiles");QVERIFY(dns && dns->isVisible());
+        dns->forceActiveFocus();QTest::qWait(80);QVERIFY(click(dns));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        QTRY_VERIFY(actions().contains("\"network-profiles\""));
+        openDevice("networkButton","network",networkPopup);
+        QVERIFY(click(item("networkSection3")));QTest::qWait(50);
+        auto importWireGuard=item("importWireGuard");QVERIFY(importWireGuard && importWireGuard->isVisible());
+        importWireGuard->forceActiveFocus();QTest::qWait(80);QVERIFY(click(importWireGuard));
+        QTRY_VERIFY(actions().contains("\"wireguard-import\""));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        openDevice("networkButton","network",networkPopup);
+        QVERIFY(click(item("networkSection3")));QTest::qWait(50);
+        auto networkEditor=item("networkSystemEditor");QVERIFY(networkEditor && networkEditor->isVisible());
+        networkEditor->forceActiveFocus();QTest::qWait(80);QVERIFY(click(networkEditor));
+        QTRY_VERIFY(actions().contains("[\"--control\", \"network-editor\"]"));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        openDevice("networkButton","network",networkPopup);
+        QVERIFY(click(item("networkSection4")));QTest::qWait(50);
+        auto hotspot=item("manageHotspots");QVERIFY(hotspot && hotspot->isVisible());
+        hotspot->forceActiveFocus();QTest::qWait(80);QVERIFY(click(hotspot));
+        QTRY_VERIFY(actions().contains("\"hotspot\""));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        openDevice("networkButton","network",networkPopup);
+        QVERIFY(click(item("networkSection0")));QTest::qWait(50);
+        auto profiles=item("manageNetworkProfiles");QVERIFY(profiles);
+        profiles->forceActiveFocus();QTest::qWait(80);QVERIFY(click(profiles));
+        QTRY_VERIFY(!networkPopup->property("opened").toBool());
+        QTRY_VERIFY(actions().contains("[\"--control\", \"network\"]"));
         QVERIFY(item("compactControlsButton")->isVisible());QVERIFY(click(item("compactControlsButton")));
         auto generalControls=window->findChild<QObject*>("systemPopup");QVERIFY(generalControls);QTRY_VERIFY(generalControls->property("opened").toBool());
         QVERIFY(!quick->property("visible").toBool());
@@ -600,12 +740,16 @@ private slots:
         settings.setValue("topbar/layout",originalLayout);settings.sync();QTRY_COMPARE(data.layout(),originalLayout);
         input.closeWriteChannel();QVERIFY(input.waitForFinished(1000));
     }
-    void notificationPreview(){
+    void desktopTransfers(){ livePlasmaMenu("transfers"); }
+    void notificationPreview(){ livePlasmaMenu("notifications"); }
+    void clipboardHistory(){ livePlasmaMenu("clipboard"); }
+private:
+    void livePlasmaMenu(const QString &menu){
         auto bus=QDBusConnection::sessionBus();
         qmlRegisterType<AppMenu>("Lumen.Topbar",1,0,"AppMenu");
         PanelData data;Tray tray;QQmlEngine engine;
         QVERIFY(bus.registerService("org.lumen.Topbar"));
-        QVERIFY(bus.registerObject("/Topbar",&data,QDBusConnection::ExportScriptableSlots));
+        QVERIFY(bus.registerObject("/Topbar",&data,QDBusConnection::ExportScriptableSlots|QDBusConnection::ExportScriptableSignals));
         engine.rootContext()->setContextProperty("panelData",&data);
         engine.rootContext()->setContextProperty("trayModel",&tray);
         QQmlComponent component(&engine,QUrl("qrc:/lumen/Topbar.qml"));
@@ -619,6 +763,205 @@ private slots:
         auto click=[&](QQuickItem *button){if(!button || !button->isVisible())return false;
             const QPoint point=button->mapToScene(QPointF(button->width()/2,button->height()/2)).toPoint();
             QTest::mouseClick(window.data(),Qt::LeftButton,{},point);return true;};
+        if(menu=="transfers"){
+            QVERIFY(click(item("activityButton")));
+            QTRY_VERIFY(item("activitySection_operations") && item("activitySection_operations")->isVisible());
+            QVERIFY(click(item("activitySection_operations")));
+            QTRY_VERIFY_WITH_TIMEOUT(data.desktopJobs().contains("rows"),6000);
+            QDBusInterface server("org.kde.JobViewServer","/JobViewServer","org.kde.JobViewServerV2",bus);
+            const QVariantMap hints{{"immediate",true},{"application-display-name","Lumen QA"}};
+            QDBusReply<QDBusObjectPath> created=server.call("requestView","lumen-qa-copy",3,hints);
+            QVERIFY2(created.isValid(),qPrintable(created.error().message()));
+            QDBusInterface view("org.kde.JobViewServer",created.value().path(),"org.kde.JobViewV3",bus);
+            auto update=[&](const QVariantMap &props){return view.call("update",props).type()!=QDBusMessage::ErrorMessage;};
+            QVERIFY(update({{"title","Projektdateien kopieren"},{"percent",quint32(38)}}));
+            auto row=[&]{
+                for(const auto &entry:data.desktopJobs().value("rows").toList())
+                    if(entry.toMap().value("app")=="Lumen QA")return entry.toMap();
+                return QVariantMap{};
+            };
+            QTRY_COMPARE(row().value("percent").toInt(),38);
+            auto browser=QDBusMessage::createSignal("/LauncherEntry","com.canonical.Unity.LauncherEntry","Update");
+            browser<<QStringLiteral("application://Beispielbrowser.desktop")<<QVariantMap{{"progress-visible",true},{"progress",0.64}};
+            QVERIFY(bus.send(browser));
+            QTRY_VERIFY(item("transferApp_Beispielbrowser") && item("transferApp_Beispielbrowser")->isVisible());
+            QVERIFY(item("transferApp_Beispielbrowser")->property("text").toString().contains("64 %"));
+            const QString key=row().value("id").toString();
+            QVERIFY(!key.isEmpty());
+            const QString pauseName="systemJobPause_"+key,cancelName="systemJobCancel_"+key;
+            QSignalSpy suspend(&view,SIGNAL(suspendRequested())),resume(&view,SIGNAL(resumeRequested())),cancel(&view,SIGNAL(cancelRequested()));
+            QTRY_VERIFY(item(pauseName) && item(pauseName)->isVisible());
+            QVERIFY(window->grabWindow().save("/profile/captures/native-desktop-transfers.png"));
+            QVERIFY(click(item(pauseName)));QTRY_COMPARE(suspend.count(),1);
+            QVERIFY(update({{"suspended",true}}));QTRY_VERIFY(row().value("paused").toBool());
+            QVERIFY(click(item(pauseName)));QTRY_COMPARE(resume.count(),1);
+            QVERIFY(update({{"suspended",false}}));QTRY_VERIFY(!row().value("paused").toBool());
+            QVERIFY(click(item(cancelName)));QCOMPARE(cancel.count(),0);
+            QVERIFY(click(item(cancelName)));QTRY_COMPARE(cancel.count(),1);
+            QVERIFY(view.call("terminate",quint32(0),QString(),QVariantMap{}).type()!=QDBusMessage::ErrorMessage);
+            QTRY_VERIFY(row().isEmpty());
+            data.jobAction("cancel",key);QCOMPARE(cancel.count(),1);
+            QTest::keyClick(window.data(),Qt::Key_Escape);
+            QTRY_VERIFY(data.desktopJobs().isEmpty());
+            return;
+        }
+        if(menu=="clipboard"){
+            QSignalSpy results(&data,&PanelData::clipboardResult);
+            const auto shortcut=[&]{
+                return bus.send(QDBusMessage::createMethodCall("org.lumen.Topbar","/Topbar","org.lumen.Topbar","ShowClipboard"));
+            };
+            QVERIFY(shortcut());
+            QTRY_VERIFY(!results.isEmpty());
+            QCOMPARE(results.takeFirst().first().toString(),"setup");
+            QTRY_VERIFY(item("enableClipboardButton") && item("enableClipboardButton")->isVisible());
+            QTRY_VERIFY(item("enableClipboardButton")->hasActiveFocus());
+            QVERIFY(window->grabWindow().save("/profile/captures/clipboard-shortcut-setup.png"));
+            QVERIFY(shortcut());
+            QTRY_VERIFY(!item("enableClipboardButton") || !item("enableClipboardButton")->isVisible());
+            QVERIFY(click(item("recentContentButton")));
+            QTRY_VERIFY(item("openClipboardButton") && item("openClipboardButton")->isVisible());
+            QVERIFY(click(item("openClipboardButton")));
+            QTRY_VERIFY(!results.isEmpty());
+            QCOMPARE(results.takeFirst().first().toString(),"setup");
+            QTRY_VERIFY(item("enableClipboardButton")->isVisible());
+            QVERIFY(window->grabWindow().save("/profile/captures/clipboard-setup.png"));
+            QVERIFY(click(item("enableClipboardButton")));
+            QTRY_VERIFY_WITH_TIMEOUT(!results.isEmpty(),6000);
+            QCOMPARE(results.takeFirst().first().toString(),"open");
+            QProcess input;input.start("/build/topbar-input");QVERIFY(input.waitForStarted());
+            const auto sendInput=[&](const QByteArray &command){
+                input.write(command+"\n");
+                return input.waitForReadyRead(2000) && input.readLine().trimmed()=="OK";
+            };
+            const auto key=[&](int code){return sendInput("key "+QByteArray::number(code));};
+            const auto chord=[&](int modifier,int code){
+                const auto mod=QByteArray::number(modifier);
+                return sendInput("press "+mod) && key(code) && sendInput("release "+mod);
+            };
+            QDBusInterface klipper("org.kde.klipper","/klipper","org.kde.klipper.klipper",bus);
+            QVERIFY(klipper.isValid());
+            // Use the real Wayland selection. The user picks the older URI after a plain text copy.
+            QProcess copy;copy.start("wl-copy",{"--type","text/uri-list","file:///tmp/lumen-qa-file.txt"});
+            QVERIFY(copy.waitForFinished(3000));QCOMPARE(copy.exitCode(),0);
+            auto entries=[&]{return QDBusReply<QStringList>(klipper.call("getClipboardHistoryMenu")).value();};
+            QTRY_VERIFY(entries().join(" ").contains("lumen-qa-file"));
+            QVERIFY(klipper.call("setClipboardContents","Workshop agenda").type()!=QDBusMessage::ErrorMessage);
+            QTRY_VERIFY(entries().size()>=2);
+            QVERIFY(key(1));
+            QTest::qWait(150);
+            QVERIFY(shortcut());
+            QTRY_VERIFY(!results.isEmpty());QCOMPARE(results.takeFirst().first().toString(),"open");
+            QVERIFY(!item("openClipboardButton") || !item("openClipboardButton")->isVisible());
+            QTest::qWait(250);
+            QProcess shot;shot.start("spectacle",{"-b","-n","-a","-o","/profile/captures/clipboard-history.png"});
+            QVERIFY(shot.waitForFinished(5000));QCOMPARE(shot.exitCode(),0);
+            // Focus search, type 'lumen' using physical keycodes and accept its first match.
+            for(int code:{38,22,50,18,49})QVERIFY(key(code));
+            QVERIFY(key(28));
+            auto readUri=[]{
+                QProcess paste;paste.start("wl-paste",{"--no-newline","--type","text/uri-list"});
+                if(!paste.waitForFinished(1500) || paste.exitCode()!=0)return QByteArray{};
+                return paste.readAllStandardOutput().trimmed();
+            };
+            QTRY_COMPARE(readUri(),QByteArray("file:///tmp/lumen-qa-file.txt"));
+            QImage fixture(9,7,QImage::Format_RGB32);fixture.fill(QColor("#247c65"));
+            const QString imageFile="/profile/clipboard-sample.png";
+            QVERIFY(fixture.save(imageFile));
+            QProcess imageCopy;imageCopy.setStandardInputFile(imageFile);
+            imageCopy.start("wl-copy",{"--type","image/png"});
+            QVERIFY(imageCopy.waitForFinished(3000));QCOMPARE(imageCopy.exitCode(),0);
+            QTRY_VERIFY(entries().size()>=3);
+            QVERIFY(klipper.call("setClipboardContents","Newer text").type()!=QDBusMessage::ErrorMessage);
+            QTRY_COMPARE(entries().value(0),QString("Newer text"));
+            QVERIFY(click(item("recentContentButton")));QTRY_VERIFY(item("openClipboardButton")->isVisible());
+            QVERIFY(click(item("openClipboardButton")));
+            QTRY_VERIFY(!results.isEmpty());QCOMPARE(results.takeFirst().first().toString(),"open");
+            QTest::qWait(180);
+            QVERIFY(key(108));QVERIFY(key(108));QVERIFY(key(28));
+            auto restored=[]{
+                QProcess paste;paste.start("wl-paste",{"--type","image/png","--no-newline"});
+                if(!paste.waitForFinished(1500) || paste.exitCode()!=0)return QImage{};
+                return QImage::fromData(paste.readAllStandardOutput());
+            };
+            QTRY_COMPARE(restored().size(),fixture.size());
+            QCOMPARE(restored().pixelColor(0,0),fixture.pixelColor(0,0));
+            const auto reopen=[&]{
+                QVERIFY(click(item("recentContentButton")));
+                QTRY_VERIFY(item("openClipboardButton")->isVisible());
+                QVERIFY(click(item("openClipboardButton")));
+                QTRY_VERIFY(!results.isEmpty());
+                QCOMPARE(results.takeFirst().first().toString(),"open");
+                QTest::qWait(180);
+            };
+            const auto capture=[&](const QString &file){
+                QTest::qWait(180);
+                return QProcess::execute("spectacle",{"-b","-n","-a","-o","/profile/captures/"+file+".png"})==0;
+            };
+            // Compile the capability probe without creating another clipboard manager.
+            QQmlComponent favoritesProbe(&engine);
+            favoritesProbe.setData("import org.kde.plasma.private.clipboard as C\nC.HistoryModel { starredOnly: true }",QUrl());
+            const bool supportsFavorites=favoritesProbe.isReady();
+            QVERIFY(klipper.call("setClipboardContents","Plan").type()!=QDBusMessage::ErrorMessage);
+            QTRY_COMPARE(entries().value(0),QString("Plan"));
+            reopen();
+            QVERIFY(key(108));
+            if(supportsFavorites)QVERIFY(key(57));
+            QVERIFY(key(60));
+            QVERIFY(capture("clipboard-editor"));
+            QVERIFY(key(45)); // x
+            QVERIFY(chord(29,28)); // Ctrl+Enter
+            QTRY_COMPARE(entries().value(0),QString("Planx"));
+            QVERIFY(entries().contains("Plan"));
+            if(supportsFavorites){
+                reopen();
+                QVERIFY(chord(56,33)); // Alt+F
+                QVERIFY(capture("clipboard-favorites"));
+                QVERIFY(key(28));
+                QTRY_COMPARE(entries().value(0),QString("Plan"));
+            }
+            reopen();
+            for(int code:{25,38,30,49,45})QVERIFY(key(code)); // Planx, case-insensitive search
+            QVERIFY(key(108));
+            QVERIFY(key(60));
+            QTest::qWait(180);
+            QVERIFY(key(45));
+            QVERIFY(key(1)); // Discard the edited copy.
+            QTest::qWait(180);
+            QVERIFY(!entries().contains("Planxx"));
+            QVERIFY(key(111)); // Delete
+            QVERIFY(capture("clipboard-remove"));
+            QVERIFY(key(57)); // Cancel has the initial focus.
+            QTest::qWait(150);
+            QVERIFY(entries().contains("Planx"));
+            QVERIFY(key(111));
+            QTest::qWait(180);
+            QVERIFY(klipper.call("setClipboardContents","Intervening copy").type()!=QDBusMessage::ErrorMessage);
+            QTRY_COMPARE(entries().value(0),QString("Intervening copy"));
+            QVERIFY(key(15)); // Tab from Cancel to Remove
+            QVERIFY(key(57));
+            QTRY_VERIFY(!entries().contains("Planx"));
+            QVERIFY(entries().contains("Plan"));
+            QCOMPARE(entries().value(0),QString("Intervening copy"));
+            if(supportsFavorites){
+                QVERIFY(key(1));
+                QTest::qWait(150);
+                reopen();
+                QVERIFY(chord(56,33));
+                QTest::qWait(180); // Let the filtered delegates settle before moving focus.
+                QVERIFY(key(108));
+                QVERIFY(key(106)); // Right opens the selected entry’s action menu.
+                QVERIFY(capture("clipboard-item-menu"));
+                QVERIFY(key(108)); // First menu action removes the star.
+                QVERIFY(key(28));
+                QTest::qWait(180);
+                QVERIFY(capture("clipboard-empty-favorites"));
+                QVERIFY(key(28));
+                QCOMPARE(entries().value(0),QString("Intervening copy"));
+                QVERIFY(entries().contains("Plan"));
+            }
+            input.closeWriteChannel();QVERIFY(input.waitForFinished(3000));
+            return;
+        }
         QFile file("/profile/preview-id");QVERIFY(file.open(QIODevice::ReadOnly));
         const QString key="lumen:"+QString::fromUtf8(file.readAll()).trimmed();
         QVERIFY(click(item("notificationsButton")));

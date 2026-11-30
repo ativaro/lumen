@@ -1,4 +1,5 @@
 //! `lumen-document office <file> [--label German=Translation]...` prints `{"title": ..., "sections": [...]}`.
+mod archive;
 use std::collections::HashMap;
 use std::process::ExitCode;
 
@@ -420,6 +421,15 @@ fn pdf_translate() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "zip") {
+        return match archive::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(args.first().map(String::as_str), Some("blocks" | "view")) {
         // blocks <format> <scratch> [<first page>] | view <pdf|image> <scratch> <page>
         return lumen_document::blocks::command(&args);

@@ -230,6 +230,54 @@ class PersonaTest(unittest.TestCase):
             self.assertEqual(editor.value(), editor.initial)
         finally: editor.deleteLater()
 
+    def test_settings_loads_on_show_recovers_from_real_timeout_and_keeps_draft(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtTest import QTest
+        from persona_settings import PersonaSettingsPage
+        from lumen_i18n import tr
+
+        binary = Path(lumen_service.program()).resolve()
+        bindir = Path(self.tmp, 'test-bin')
+        bindir.mkdir()
+        service = bindir / 'lumen-service'
+        # A real launch with no listening service triggers the transport deadline.
+        service.symlink_to('/usr/bin/true')
+        self.enterContext(patch.dict(os.environ, {'LUMEN_BIN_DIR': str(bindir)}))
+        page = PersonaSettingsPage(self.settings, lambda: None)
+        self.addCleanup(page.deleteLater)
+        self.assertIsNone(page.job)
+        self.assertIsNone(page.editor)
+        ticks = []
+        timer = QTimer(page, interval=20)
+        timer.timeout.connect(lambda: ticks.append(True))
+        timer.start()
+        page.show()
+        job = page.job
+        page.refresh()
+        self.assertIs(job, page.job)
+        deadline = time.monotonic() + 8
+        while page.job is not None and time.monotonic() < deadline:
+            QTest.qWait(15)
+        self.assertIsNone(page.editor)
+        self.assertTrue(page.retry.isVisible())
+        self.assertIn(tr('Der Lumen-Dienst antwortet nicht. Versuche erneut, die Persönlichkeit zu laden.'), page.status.text())
+        self.assertGreater(len(ticks), 20)
+        service.unlink()
+        service.symlink_to(binary)
+        page.retry.click()
+        deadline = time.monotonic() + 8
+        while page.job is not None and time.monotonic() < deadline:
+            QTest.qWait(15)
+        self.assertIsNotNone(page.editor)
+        editor = page.editor
+        editor.fields['name'].setText('Unsaved')
+        page.hide()
+        page.show()
+        self.assertIsNone(page.job)
+        self.assertIs(page.editor, editor)
+        self.assertEqual(editor.fields['name'].text(), 'Unsaved')
+        self.assertFalse(self.settings.contains('personaProfile'))
+
     def test_paired_editor_keeps_local_profile_and_requires_explicit_override(self):
         from persona_settings import PersonaEditor
         config = dict(server='https://synthetic.invalid', device_id='synthetic', token='synthetic')

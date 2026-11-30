@@ -14,13 +14,72 @@ Dienste und Zeitpläne werden unter Einstellungen bzw. Abläufe bewusst aktivier
 EOF
 }
 
+_lumen_runner_unpinned() {
+    # A .pacnew may also be an explicit NoUpgrade decision. Only adopt it when
+    # the calling pacman's configuration can be established inside this root.
+    local parent=/proc/$PPID arg config=/etc/pacman.conf following=0 rules
+    [ "$(readlink "$parent/exe")" = /usr/bin/pacman ] && [ / -ef "$parent/root" ] || return 1
+    while IFS= read -r -d '' arg; do
+        if [ "$following" = 1 ]; then
+            config=$arg
+            following=0
+            continue
+        fi
+        case "${arg%%=*}" in
+            --) break ;;
+            --config) case "$arg" in *=*) config=${arg#*=} ;; *) following=1 ;; esac ;;
+            --c|--co|--con|--conf|--confi) return 1 ;; # ambiguous/abbreviated option
+        esac
+    done < "$parent/cmdline" || return 1
+    case "$config" in /*) ;; *) return 1 ;; esac
+    [ "$following" = 0 ] || return 1
+    rules=$(cd "$parent/cwd" && pacman-conf --config "$config" NoUpgrade) && [ -z "$rules" ]
+}
+
 post_upgrade() {
+    # 239 and earlier did not register this file in backup=(). On the first
+    # upgrade libalpm therefore writes a .pacnew even for its untouched default.
+    local entry=etc/xdg/autostart/lumen-krunner-runner.desktop
+    if [ "$(vercmp "$2" 1.2.0-240)" -lt 0 ] &&
+        [ -f "$entry" ] && [ ! -L "$entry" ] && [ -f "$entry.pacnew" ] && [ ! -L "$entry.pacnew" ] &&
+        printf '%s  %s\n' 8592ce96cdb03b5b427b266199b71c0d16b3de05f08beb91380eb8fe781978e4 "$entry" | sha256sum --status -c - &&
+        cmp -s "$entry.pacnew" usr/share/lumen/desktop/lumen-krunner-runner.desktop &&
+        _lumen_runner_unpinned; then
+        mv -- "$entry.pacnew" "$entry"
+    fi
     # Do NOT re-enable here: a user who opted out must stay opted out.
     cat <<'EOF'
 Lumen Desktop · GPL-3.0-only · /usr/share/licenses/lumen/
 Lumen aktualisiert (bestehender Dienst-Zustand bleibt erhalten).
 Aktives älteres Lumen-Fenstertheme auf Fein aktualisieren (als Benutzer in Plasma):
   lumen-desktop-setup --refresh-decoration
+
+Für den direkten Wechsel zwischen Bildschirmen mit den bisherigen KDE-Standardtasten:
+  lumen-desktop-setup --display-shortcuts
+Für die Lumen-Einstellungen mit Super+I und der Einstellungen-Taste:
+  lumen-desktop-setup --settings-shortcuts
+Für die Systemaktivität mit Super+Esc:
+  lumen-desktop-setup --system-shortcuts
+Für den lokalen Lumen-Rechner mit der Rechnertaste:
+  lumen-desktop-setup --calculator-shortcuts
+Für die Zwischenablage mit Super+V:
+  lumen-desktop-setup --clipboard-shortcuts
+Für Lautstärke, feine Schritte mit Umschalt und Mikrofonpegel:
+  lumen-desktop-setup --volume-shortcuts
+Für die Wiedergabetasten und Bildschirmfotos:
+  lumen-desktop-setup --media-shortcuts
+  lumen-desktop-setup --screenshot-shortcuts
+  lumen-desktop-setup --recording-shortcuts
+Rückgabe der übernommenen Tasten vor dem Entfernen des Pakets:
+  lumen-desktop-setup --restore-display-shortcuts
+  lumen-desktop-setup --restore-settings-shortcuts
+  lumen-desktop-setup --restore-system-shortcuts
+  lumen-desktop-setup --restore-calculator-shortcuts
+  lumen-desktop-setup --restore-clipboard-shortcuts
+  lumen-desktop-setup --restore-volume-shortcuts
+  lumen-desktop-setup --restore-media-shortcuts
+  lumen-desktop-setup --restore-screenshot-shortcuts
+  lumen-desktop-setup --restore-recording-shortcuts
 
 Falls der D-Bus-Dienst aktiv ist, neue Dateien übernehmen:
   sudo systemctl restart lumen-agentd.service

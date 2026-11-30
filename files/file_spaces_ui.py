@@ -8,7 +8,8 @@ from lumen_i18n import worker_process, tr
 
 from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Qt, QModelIndex, QDateTime, QItemSelectionModel
 from PySide6.QtGui import QIcon, QStandardItem
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+from lumen_file_picker import choose_local_files, choose_local_path
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
     QLabel, QLineEdit, QMenu, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView, QVBoxLayout, QWidget)
 
@@ -57,7 +58,7 @@ class LibraryDialog(QDialog):
         self.table.setItem(row, 1, QTableWidgetItem(location))
 
     def local(self):
-        path = QFileDialog.getExistingDirectory(self, tr('Quelle auswählen'))
+        path = choose_local_path(self, tr('Quelle auswählen'), mode='directory')
         if path: self.add(Path(path).name or tr('Dieser PC'), path)
 
     def remote(self):
@@ -163,7 +164,7 @@ class FileSpaces(QObject):
         if self.window.current_location.startswith(LIBRARY):
             self.edit_library(self.window.current_location[len(LIBRARY):])
         elif self.window.current_location == SHELF:
-            paths, _ = QFileDialog.getOpenFileNames(self.window, tr('Dateien sammeln'))
+            paths = choose_local_files(self.window, tr('Dateien sammeln'))
             self.collect(paths); self.reload()
         else: self.library_manager()
 
@@ -193,7 +194,7 @@ class FileSpaces(QObject):
         menu.exec(self.shelf_button.mapToGlobal(self.shelf_button.rect().bottomLeft()))
 
     def choose_shelf_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self.window, tr('Dateien sammeln'))
+        paths = choose_local_files(self.window, tr('Dateien sammeln'))
         self.collect(paths)
         if self.window.current_location == SHELF: self.reload()
 
@@ -209,7 +210,7 @@ class FileSpaces(QObject):
         self.update_shelf(); self.reload()
 
     def choose_target(self):
-        return QFileDialog.getExistingDirectory(self.window, tr('Zielordner auswählen'), str(Path.home())) or None
+        return choose_local_path(self.window, tr('Zielordner auswählen'), str(Path.home()), mode='directory') or None
 
     def copy_to(self):
         paths = self.window.selected_paths()

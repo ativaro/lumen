@@ -187,18 +187,19 @@ def worker(job,action,path,**values):
     return json.loads(job.command([sys.executable,str(Path(__file__))],data=json.dumps(payload).encode(),timeout=120,max_output=32*1024**2))
 
 
-def import_file(library,path,job):
+def import_file(library,path,job,*,source=None):
     path=Path(path).expanduser().resolve(strict=True)
+    source=source or path.as_uri()
     from lumen_office import OFFICE
     if path.suffix.lower() not in {'.pdf','.epub','.txt','.md','.html','.htm'}|OFFICE:raise ValueError(tr('PDF, EPUB, Text, Markdown, HTML oder ein Office-Dokument auswählen.'))
     if path.suffix.lower() in ('.html','.htm'):
         if path.stat().st_size>2*1024**2:raise ValueError(tr('HTML-Artikel größer als 2 MiB.'))
-        parser=ArticleParser();parser.feed(path.read_text(errors='replace'));return import_text(library,path.stem,parser.text(),path.as_uri(),job)
+        parser=ArticleParser();parser.feed(path.read_text(errors='replace'));return import_text(library,path.stem,parser.text(),source,job)
     asset=library.import_file(path,job,limit=MAX_FILE)['asset'];copy=library.asset(asset)
     try:
         metadata=worker(job,'metadata',copy);job.check()
         title=metadata.pop('title','') or path.stem
-        return library.create(title,asset=asset,source=path.as_uri(),page=0,scroll=0,notes=[],**metadata,stamp=[copy.stat().st_size,copy.stat().st_mtime_ns])
+        return library.create(title,asset=asset,source=source,page=0,scroll=0,notes=[],**metadata,stamp=[copy.stat().st_size,copy.stat().st_mtime_ns])
     except BaseException:copy.unlink(missing_ok=True);raise
 
 

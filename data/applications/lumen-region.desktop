@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Screen Region
+Exec=%INSTALL_BIN%/lumen-region
+Icon=lumen
+NoDisplay=true
+Terminal=false
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

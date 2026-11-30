@@ -48,7 +48,8 @@ if case=='url': mime.setUrls([QUrl.fromLocalFile(str(source))])
 if case=='path': mime.setText(str(source))
 app.clipboard().setMimeData(mime); sent=[]; errors=[]
 class Window:
- def __init__(self, directory):
+ def __init__(self, directory, *, defer_studio=False):
+  assert not defer_studio
   self.chat=SimpleNamespace(action_titles={}, backend=SimpleNamespace(shutdown=lambda:None),
    begin_context=lambda action, paths, **kw: sent.append(paths), show_error=errors.append)
  def show(self): pass

@@ -135,18 +135,20 @@ Item {
                 attention:value(N.Notifications.UrgencyRole)===N.Notifications.CriticalUrgency, actions:actions};
             const stamp=row.id+":"+row.updated;
             if(presented[stamp]) retained[stamp]=true;
-            if(row.id===toastIdentity && !value(N.Notifications.ExpiredRole) && !value(N.Notifications.DismissedRole)) popupValid=true;
+            const service=value(N.Notifications.NotifyRcNameRole)||"";
+            const app=value(N.Notifications.DesktopEntryRole)||(!service && !row.localIdentity ? "@other" : "");
+            const allowed=!settings.popupBlacklistedApplications.includes(app) && !settings.popupBlacklistedServices.includes(service);
+            const active=!value(N.Notifications.ExpiredRole) && !value(N.Notifications.DismissedRole);
+            if(row.id===toastIdentity && allowed && active) popupValid=true;
             if(primary && ownsPopups && !presented[stamp]) {
                 retained[stamp]=true;
-                const app=value(N.Notifications.DesktopEntryRole)||"", service=value(N.Notifications.NotifyRcNameRole)||"";
-                const allowed=settings.popupBlacklistedApplications.indexOf(app)<0 && settings.popupBlacklistedServices.indexOf(service)<0;
                 const priority=value(N.Notifications.UrgencyRole)!==N.Notifications.LowUrgency || settings.lowPriorityPopups;
-                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && !value(N.Notifications.ExpiredRole) && !value(N.Notifications.DismissedRole)) {
+                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && active) {
                     popup.present(displayNotice(row)); if(row.localIdentity)host.refresh(); toastIdentity=row.id; popupValid=true; messages.playSoundHint(idx);
                     presentedNew=true;
                 }
             }
-            if (!hints["x-lumen-id"] && settings.historyBlacklistedApplications.indexOf(value(N.Notifications.DesktopEntryRole)||"")<0 && settings.historyBlacklistedServices.indexOf(value(N.Notifications.NotifyRcNameRole)||"")<0) rows.push(row);
+            if (!row.localIdentity && !settings.historyBlacklistedApplications.includes(app) && !settings.historyBlacklistedServices.includes(service)) rows.push(row);
         }
         presented=retained;
         if(!popupValid) popup.dismiss();
@@ -186,7 +188,7 @@ Item {
         groupMode: N.Notifications.GroupDisabled; sortOrder: Qt.DescendingOrder; limit: 500
         onCountChanged: rebuildTimer.restart()
     }
-    N.Settings { id: settings; live: true }
+    N.Settings { id: settings; live: true; onSettingsChanged: rebuildTimer.restart() }
     Timer {
         id: discussionTimer; interval: 500
         onTriggered: {

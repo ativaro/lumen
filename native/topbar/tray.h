@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "appmenu.h"
+#include "trayregistry.h"
 #include <QDBusMessage>
 #include <QHash>
 #include <QObject>
@@ -30,6 +31,7 @@ private:
     QStringList m_order;
     QHash<QString,QVariantMap> m_rows;
     QTimer m_reload;
+    TrayRegistry m_registry;
     quint64 m_generation=0;
     AppMenu m_menu;
 };

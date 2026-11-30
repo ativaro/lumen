@@ -3,8 +3,7 @@
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, QProcess
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (
     QDockWidget,
     QWidget,
@@ -69,8 +68,12 @@ class Transfers(QDockWidget):
         followup_layout.setContentsMargins(0, 0, 0, 0)
         self.followup = QCheckBox(tr('Melden, wenn es weitergeht'))
         self.followup.setToolTip(tr('Nur diese Kopie im Hintergrund prüfen. Keine automatische Übertragung.'))
+        self.auto_resume = QCheckBox(tr('Einmal automatisch fortsetzen'))
+        self.auto_resume.setToolTip(tr('Die vorhandenen Teile dieser Kopie prüfen und am ursprünglichen Ziel fortsetzen.'))
+        self.pending_resume = False
         self.snooze = QPushButton(tr('In einer Stunde'))
         followup_layout.addWidget(self.followup)
+        followup_layout.addWidget(self.auto_resume)
         followup_layout.addWidget(self.snooze)
         followup_layout.addStretch()
         layout.addWidget(self.followup_row)
@@ -86,6 +89,7 @@ class Transfers(QDockWidget):
         self.watch_limit.setSingleShot(True)
         self.watch_limit.timeout.connect(self.watch_timed_out)
         self.followup.toggled.connect(self.watch)
+        self.auto_resume.toggled.connect(lambda checked: self.watch(checked, resume=True))
         self.snooze.clicked.connect(lambda: self.control(followup.snooze))
         self.progress = QProgressBar()
         layout.addWidget(self.progress)
@@ -193,17 +197,26 @@ class Transfers(QDockWidget):
         self.followup_row.setVisible(visible)
         self.followup_status.setVisible(visible)
         self.followup.blockSignals(True)
-        self.followup.setChecked(bool(watch.get('enabled') or value and value['id'] == self.watch_pending))
+        pending = bool(value and value['id'] == self.watch_pending)
+        enabled = pending or watch.get('enabled', False)
+        automatic = self.pending_resume if pending else watch.get('resume', False)
+        self.followup.setChecked(enabled and not automatic)
+        self.auto_resume.blockSignals(True)
+        self.auto_resume.setChecked(enabled and automatic)
+        self.auto_resume.blockSignals(False)
         self.followup.blockSignals(False)
         self.followup.setEnabled(bool(visible and followup.supported(value) and not self.watch_pending))
-        self.snooze.setEnabled(bool(visible and watch.get('enabled') and not self.watch_pending))
-        message = tr('Nur diese Kopie prüfen. Kein automatischer Neustart.')
+        self.auto_resume.setEnabled(self.followup.isEnabled())
+        self.snooze.setEnabled(bool(visible and watch.get('enabled') and not automatic and not self.watch_pending))
+        message = ''
         if visible and not followup.supported(value):
             message = tr('Dranbleiben benötigt eine unterbrochene Kopie mit gespeichertem Kopierstand.')
         elif self.watch_pending:
             message = tr('Hintergrundprüfung wird aktiviert …')
         elif watch.get('state') == 'review':
             message = tr('Ziel, Quelle oder Kopierzwischenablage geändert. Vorgang erneut prüfen.')
+        elif watch.get('enabled') and automatic:
+            message = tr('Diese Kopie wird einmal fortgesetzt, sobald Quelle und Ziel wieder erreichbar sind.')
         elif watch.get('enabled'):
             message = tr('Das ursprüngliche Ziel ist erreichbar. Fortsetzen prüft die vorhandenen Teile erneut.') if watch.get('state') == 'ready' else tr('Lumen prüft dieses Kopierziel im Hintergrund. Nächste Prüfung: {0}', time.strftime('%H:%M', time.localtime(watch['next_check'])))
         self.followup_status.setText(message)
@@ -274,13 +287,14 @@ class Transfers(QDockWidget):
         self.show()
         self.raise_()
 
-    def watch(self, enabled):
+    def watch(self, enabled, *, resume=False):
         value = self.selected()
         if not value or self.watch_pending:
             return
         if not enabled:
             self.control(lambda store, identity: followup.configure(store, identity, False))
             return
+        self.pending_resume = resume
         self.watch_pending = value['id']
         self.details()
         self.watch_limit.start(5000)
@@ -298,7 +312,7 @@ class Transfers(QDockWidget):
         try:
             if code or status != QProcess.NormalExit:
                 raise ValueError(tr('Hintergrundprüfung nicht verfügbar. Dranbleiben bleibt ausgeschaltet.'))
-            followup.configure(self.store, identity, True)
+            followup.configure(self.store, identity, True, resume=self.pending_resume)
         except Exception as error:
             self.window.error(str(error))
         self.refresh()
@@ -330,17 +344,16 @@ class Transfers(QDockWidget):
 
     def open_target(self):
         value = self.selected()
-        if not value:
+        if not value or not value.get("target"):
             return
-        if str(value["target"]).startswith("lumen-drive://"):
-            self.window.navigate(value["target"])
-        else:
-            path = Path(value["target"])
-            QDesktopServices.openUrl(
-                QUrl.fromLocalFile(
-                    str(path.parent if value["action"] == "download" else path)
-                )
-            )
+        target = value["target"]
+        if value["action"] in ("download", "rename"):
+            if value["status"] == "completed":
+                from files_reveal import show_items
+                show_items(self.window, [target])
+                return
+            target = str(Path(target).parent)
+        self.window.navigate(target)
 
     def dismiss(self):
         with self.store.connect() as db:

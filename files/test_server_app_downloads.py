@@ -31,7 +31,7 @@ class InboxDownloadTest(unittest.TestCase):
             page=object()
             window=SimpleNamespace(_binding=SimpleNamespace(app='inbox',origin='https://staging.invalid',resource=lambda value:True),page=page,_temporary=SimpleNamespace(name=root),_app_title='Lumen Inbox')
             request=Request(page)
-            with patch.object(downloads,'context',return_value='proof'),patch.object(downloads,'current',return_value=True),patch.object(downloads,'fresh',return_value=True),patch.object(downloads.QFileDialog,'getSaveFileName',return_value=(str(Path(root)/'saved.bin'),'')),patch.object(downloads.shutil,'disk_usage',side_effect=OSError('Synthetic volume unmounted')),patch.object(downloads.QMessageBox,'warning') as warning:
+            with patch.object(downloads,'context',return_value='proof'),patch.object(downloads,'current',return_value=True),patch.object(downloads,'fresh',return_value=True),patch('server_app_downloads.choose_local_path',return_value=str(Path(root)/'saved.bin')),patch.object(downloads.shutil,'disk_usage',side_effect=OSError('Synthetic volume unmounted')),patch.object(downloads.QMessageBox,'warning') as warning:
                 downloads.download(window,request)
             self.assertTrue(request.cancelled)
             self.assertFalse(request.accepted)
@@ -42,7 +42,7 @@ class InboxDownloadTest(unittest.TestCase):
             page=object()
             window=SimpleNamespace(_binding=SimpleNamespace(app='inbox',origin='https://staging.invalid',resource=lambda value:True),page=page,_temporary=SimpleNamespace(name=root),_app_title='Lumen Inbox')
             request=Request(page)
-            with patch.object(downloads,'context',return_value='proof'),patch.object(downloads,'current',return_value=True),patch.object(downloads,'fresh',return_value=True),patch.object(downloads.QFileDialog,'getSaveFileName',return_value=(str(Path(root)/'saved.bin'),'')),patch.object(downloads.shutil,'disk_usage',return_value=SimpleNamespace(free=2*1024**3)):
+            with patch.object(downloads,'context',return_value='proof'),patch.object(downloads,'current',return_value=True),patch.object(downloads,'fresh',return_value=True),patch('server_app_downloads.choose_local_path',return_value=str(Path(root)/'saved.bin')),patch.object(downloads.shutil,'disk_usage',return_value=SimpleNamespace(free=2*1024**3)):
                 downloads.download(window,request)
             self.assertTrue(request.accepted)
             self.assertFalse(request.cancelled)

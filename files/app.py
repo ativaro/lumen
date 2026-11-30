@@ -9,11 +9,12 @@ if __name__ == '__main__':
     supervise('files')
 
 from lumen_i18n import tr
+from lumen_application import apply_system_appearance, create_app
 
 from PySide6.QtCore import (QDir, QEvent, QFileInfo, QItemSelectionModel, QMimeData, QModelIndex, QRect, QRectF,
-                          QSettings, QSize, QSortFilterProxyModel, QStandardPaths, QFileSystemWatcher,
+                          QSettings, QSize, QSortFilterProxyModel, QStandardPaths,
                           QStorageInfo, Qt, QTimer, QUrl, QObject)
-from PySide6.QtGui import (QDesktopServices, QIcon, QKeySequence, QPalette, QColor, QFont, QPainterPath,
+from PySide6.QtGui import (QDesktopServices, QIcon, QKeySequence, QPalette, QFont, QPainterPath,
     QStandardItem, QStandardItemModel)
 from PySide6.QtGui import QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDockWidget, QFileSystemModel, QFrame,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDockWi
 from core import FileWorker, SearchWorker, file_kind, size_text, valid_name
 from desktop_design import PAGE_MARGIN, PAGE_SPACING, NAV_WIDTH
 from network import Network, ConnectDialog, display_url, is_network_address, normalize_url, server_label
+from files_devices import Devices, DEVICE_ROLE
 from file_rename import RenameDelegate
 from google_drive import GoogleDrive
 from online_accounts import CloudAccounts, open_accounts
@@ -32,6 +34,7 @@ from disk_analysis import DiskAnalysis
 from file_spaces import LIBRARY, SHELF, virtual
 from file_spaces_ui import FileSpaces, ShelfButton
 from folder_icons import folder_icons
+from files_reveal import is_device_place, is_place, normalize_place, resolve_desktop_location
 from drive_browser import Browser as DriveBrowser, is_drive
 
 ROOT = Path(__file__).resolve().parent
@@ -302,8 +305,16 @@ class FileGrid(FileDropMixin, QListView):
         self.load_timer.setSingleShot(True)
         self.load_timer.setInterval(20)
         self.load_timer.timeout.connect(self.loader.advance)
-        self.loader.ready.connect(lambda *_: self.viewport().update())
+        self.redraw_timer = QTimer(self)
+        self.redraw_timer.setSingleShot(True)
+        self.redraw_timer.setInterval(40)
+        self.redraw_timer.timeout.connect(self.viewport().update)
+        self.loader.ready.connect(self.thumbnail_ready)
         self.loader.failed.connect(self.load_failed)
+
+    def thumbnail_ready(self, *_):
+        if not self.redraw_timer.isActive():
+            self.redraw_timer.start()
 
     def load_failed(self, path, _message):
         if len(self.failed) >= self.loader.cache_limit:
@@ -311,6 +322,7 @@ class FileGrid(FileDropMixin, QListView):
         self.failed.add(path)
 
     def reset_thumbnails(self, *_):
+        self.redraw_timer.stop()
         self.load_timer.stop()
         self.loader.pending.clear()
         self.loader.cancel()
@@ -335,6 +347,7 @@ class FileGrid(FileDropMixin, QListView):
         self.setGridSize(QSize(cell, int(desired * .50) + 62))
 
     def hideEvent(self, event):
+        self.redraw_timer.stop()
         self.load_timer.stop()
         self.loader.pending.clear()
         self.loader.cancel()
@@ -347,6 +360,8 @@ class Window(QMainWindow):
         self.settings = settings or QSettings('Lumen', 'Files')
         self.setWindowTitle('Lumen Files')
         self.setObjectName('filesWindow')
+        from window_frost import prepare_frost_window
+        prepare_frost_window(self)
         from studio_design import font
         self.setFont(font(14))
         self.setWindowIcon(QIcon(str(ROOT / 'lumen-files.svg')))
@@ -380,6 +395,7 @@ class Window(QMainWindow):
         self.results.setHorizontalHeaderLabels([tr('Name'), tr('Größe'), tr('Typ'), tr('Geändert'), tr('Ordner')])
         self.proxy = FileFilter(self)
         self.proxy.setSourceModel(self.fs)
+        self.devices = Devices(self)
         self.build_ui()
         NavigationFilter.install(self)
         self.drive = DriveBrowser(self)
@@ -468,6 +484,7 @@ class Window(QMainWindow):
         central.setObjectName('filesSurface')
         from reader_view import ReadingView
         self.reader_stack = ReadingView(self, files=central)
+        self.reader_stack.setObjectName('filesStack')
         font = QFont(self.font()); font.setPixelSize(14); central.setFont(font)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -593,6 +610,12 @@ class Window(QMainWindow):
         self.places.customContextMenuRequested.connect(self.place_menu)
         self.populate_places()
         side.addWidget(self.places, 1)
+        self.device_action = button('', self.devices.remove_selected, 'media-eject')
+        self.device_action.setObjectName('sideAction')
+        self.device_action.hide()
+        self.places.itemSelectionChanged.connect(self.devices.update_button)
+        self.places.currentItemChanged.connect(lambda *_: self.devices.update_button())
+        side.addWidget(self.device_action)
         connections = QHBoxLayout()
         connections.setSpacing(6)
         connect = button(tr('Server verbinden'), self.connect_dialog, 'network-server')
@@ -783,6 +806,8 @@ class Window(QMainWindow):
             self.populate_places()
 
     def populate_places(self):
+        focused = self.devices.selected()
+        scroll = self.places.verticalScrollBar().value()
         self.places.clear()
         places = [(tr('Persönlicher Ordner'), str(Path.home()), 'user-home')]
         for text, location, icon in [(tr('Schreibtisch'), QStandardPaths.DesktopLocation, 'user-desktop'),
@@ -794,7 +819,7 @@ class Window(QMainWindow):
         for library in self.spaces.catalog.libraries():
             places.append((library['name'], LIBRARY + library['id'], library['icon']))
         for path in self.settings.value('favorites', [], type=list):
-            if path not in [p[1] for p in places]:
+            if isinstance(path, str) and path not in [p[1] for p in places]:
                 places.append((Path(path).name or path, path, 'folder-favorites'))
         if hasattr(self, 'offline'):
             from lumen_offline import folders
@@ -802,12 +827,15 @@ class Window(QMainWindow):
                 places.append((folder['name'] + tr(' · Offline'), folder['local'], 'folder-download'))
         if 'drive' in getattr(self, 'server_grants', ()):
             places.append(('Lumen Drive', 'lumen-drive://', 'folder-cloud'))
+        places.extend([(tr('Zuletzt verwendet'), 'recentlyused:/', 'document-open-recent'),
+                       (tr('Schlagwörter'), 'tags:/', 'tag')])
+        places.append((tr('Papierkorb'), 'trash:/', 'user-trash'))
         places.append((tr('Dateisystem'), '/', 'drive-harddisk'))
         places.append((tr('Online-Konten'), None, 'network-server'))
         self.cloud.refresh()
         places.extend((drive.paths.label, str(drive.paths.mount), 'folder-cloud')
                       for drive in self.cloud.drives.values() if drive.paths.configured())
-        seen = {path for _, path, _ in places}
+        seen = {path for _, path, _ in places} | self.devices.paths()
         for storage in QStorageInfo.mountedVolumes():
             path = storage.rootPath()
             if path == '/mnt/games':
@@ -822,20 +850,30 @@ class Window(QMainWindow):
             if path is None: item.setData(Qt.UserRole + 1, 'accounts')
             item.setToolTip(path or text)
             self.places.addItem(item)
+        self.devices.append(self.places)
         servers = self.saved_servers()
-        if servers:
-            heading = QListWidgetItem(tr('Netzwerk'))
-            heading.setFlags(Qt.NoItemFlags)
-            self.places.addItem(heading)
-            for address in servers:
-                item = QListWidgetItem(QIcon.fromTheme('network-server'), server_label(address))
-                item.setData(Qt.UserRole, address)
-                item.setToolTip(display_url(address))
-                self.places.addItem(item)
+        network_place = QListWidgetItem(QIcon.fromTheme('network-workgroup'), tr('Netzwerk'))
+        network_place.setData(Qt.UserRole, 'remote:/')
+        self.places.addItem(network_place)
+        for address in servers:
+            item = QListWidgetItem(QIcon.fromTheme('network-server'), server_label(address))
+            item.setData(Qt.UserRole, address)
+            item.setToolTip(display_url(address))
+            self.places.addItem(item)
+        volume = focused['id'] if focused else self.devices.at(self.current_location)
+        for i in range(self.places.count()):
+            item = self.places.item(i)
+            if ((volume and item.data(DEVICE_ROLE) == volume) or
+                    (not volume and item.data(Qt.UserRole) == self.current_location)):
+                self.places.setCurrentItem(item)
+                break
+        self.places.verticalScrollBar().setValue(scroll)
 
     def saved_servers(self):
         servers = []
         for address in self.settings.value('network_servers', [], type=list):
+            if not isinstance(address, str):
+                continue
             try:
                 servers.append(normalize_url(address))
             except ValueError:
@@ -846,7 +884,8 @@ class Window(QMainWindow):
         servers = self.saved_servers()
         address = normalize_url(address)
         if address not in servers:
-            self.settings.setValue('network_servers', servers + [address])
+            raw = self.settings.value('network_servers', [], type=list)
+            self.settings.setValue('network_servers', raw + [address])
         self.populate_places()
 
     def connect_dialog(self):
@@ -901,12 +940,26 @@ class Window(QMainWindow):
             self.populate_places()
 
     def activate_place(self, item):
-        if item.data(Qt.UserRole + 1) == 'accounts': self.show_accounts()
+        if item.data(DEVICE_ROLE):
+            self.devices.perform(self.devices.rows.get(item.data(DEVICE_ROLE)), 'open')
+        elif item.data(Qt.UserRole + 1) == 'accounts': self.show_accounts()
         elif item.data(Qt.UserRole): self.navigate(item.data(Qt.UserRole))
 
     def place_menu(self, position):
         item = self.places.itemAt(position)
         if not item:
+            return
+        if item.data(DEVICE_ROLE):
+            row = self.devices.rows.get(item.data(DEVICE_ROLE))
+            if row:
+                menu = QMenu(self)
+                menu.addAction(tr('Öffnen'), lambda: self.devices.perform(row, 'open'))
+                if row['mounts']:
+                    menu.addAction(tr('Aushängen'), lambda: self.devices.perform(row, 'unmount'))
+                action, title = self.devices.removal(row)
+                if action == 'remove':
+                    menu.addAction(title, lambda: self.devices.perform(row, 'remove'))
+                menu.exec(self.places.viewport().mapToGlobal(position))
             return
         if item.data(Qt.UserRole + 1) == 'accounts':
             menu = QMenu(self)
@@ -914,7 +967,7 @@ class Window(QMainWindow):
             menu.exec(self.places.viewport().mapToGlobal(position))
             return
         path = item.data(Qt.UserRole)
-        if not path:
+        if not path or is_place(path):
             return
         menu = QMenu(self)
         menu.addAction(tr('In neuem Tab öffnen'), lambda: self.new_tab(path))
@@ -931,7 +984,8 @@ class Window(QMainWindow):
         favorites = self.settings.value(key, [], type=list)
         if path in favorites:
             def remove():
-                self.settings.setValue(key, [p for p in favorites if p != path])
+                current = self.settings.value(key, [], type=list)
+                self.settings.setValue(key, [p for p in current if p != path])
                 self.populate_places()
             menu.addAction(tr('Aus gemerkten Orten entfernen'), remove)
         menu.exec(self.places.viewport().mapToGlobal(position))
@@ -1091,6 +1145,19 @@ class Window(QMainWindow):
             self.navigate(tab['history'][position], record=False, history_position=position)
 
     def navigate(self, path, record=True, history_position=None):
+        try:
+            path = resolve_desktop_location(path)
+        except ValueError:
+            self.error(tr('Ungültige Adresse.'), path)
+            self.path_edit.setText(self.current_location)
+            return
+        if is_place(path):
+            try:
+                self.open_desktop_place(path)
+            except ValueError:
+                self.error(tr('Ungültige Adresse.'), path)
+            self.path_edit.setText(self.current_location)
+            return
         self.cloud.cancel_pending()
         if is_drive(path):
             self.drive.navigate(path, record, history_position); return
@@ -1158,10 +1225,16 @@ class Window(QMainWindow):
             storage = QStorageInfo(path)
             self.disk_label.setText(tr('{0} frei\nauf {1}', size_text(storage.bytesAvailable()), storage.displayName() or tr('diesem Laufwerk')))
         self.location_badge.setText(self.cloud.label(path) if cloud else tr('Netzwerk') if remote else tr('Lokales Laufwerk'))
+        volume = self.devices.at(self.current_location)
         for i in range(self.places.count()):
-            self.places.item(i).setSelected(self.places.item(i).data(Qt.UserRole) == self.current_location)
+            item = self.places.item(i)
+            item.setSelected(item.data(DEVICE_ROLE) == volume if volume else item.data(Qt.UserRole) == self.current_location)
+        self.devices.update_button()
         self.update_count()
         self.file_stack.currentWidget().setFocus()
+        if tab.get('reveal_selection'):
+            from files_reveal import select_requested_items
+            select_requested_items(self, tab)
         self.session_save.start()
         return True
 
@@ -1426,6 +1499,41 @@ class Window(QMainWindow):
         self.reader_stack.prepare_reader()
         return self.reader_stack
 
+    def open_desktop_place(self, url, names=()):
+        if is_device_place(url):
+            from network_places import device_action
+            return device_action(self, 'folders', [url])
+        if url.startswith(('network:', 'remote:')):
+            from network_places import ROOTS, open_view
+            location = normalize_place(url)
+            if location in ROOTS:
+                open_view(self, location, names)
+            else:
+                from files_reveal import show_folders
+                show_folders(self, [location])
+            return
+        if url.startswith('trash:'):
+            return self.open_trash(normalize_place(url), names)
+        from desktop_places import open_place
+        open_place(self, url, names)
+
+    def open_trash(self, location='trash:/', names=()):
+        from files_trash import TrashDialog
+        from lumen_activation import present
+        dialog = next((view for view in self.findChildren(TrashDialog)
+                       if view.location == location and view.isVisible()), None)
+        if dialog is None:
+            dialog = TrashDialog(self, location, names)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+            def closed(_):
+                if self.trash_dialog is dialog:
+                    self.trash_dialog = None
+            dialog.finished.connect(closed)
+        else:
+            dialog.request_selection(names)
+        self.trash_dialog = dialog
+        present(dialog)
+
     def open_reading_library(self):
         try: self.reading_view().open_library()
         except Exception as error: self.error(str(error))
@@ -1440,6 +1548,12 @@ class Window(QMainWindow):
             self.navigate(path)
         elif file_kind(path) == 'image':
             self.open_gallery(path)
+        elif Path(path).suffix.lower() == '.zip':
+            from files_archive import ArchiveDialog
+            try:
+                ArchiveDialog(self, path).exec()
+            except (OSError, ValueError) as error:
+                self.error(str(error))
         elif Path(path).suffix.lower() in ('.pdf', '.epub', '.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm', '.odt', '.ods', '.odp'):
             self.open_reader(path)
         elif not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
@@ -1768,9 +1882,12 @@ class Window(QMainWindow):
         open_accounts(self)
         self.populate_places()
 
-    def show_settings(self):
+    def show_settings(self, *, wallpaper=None):
         from settings_dialog import SettingsDialog
-        dialog = SettingsDialog(self, files_settings=self.settings, page=1)
+        dialog = SettingsDialog(self, files_settings=self.settings, page=None if wallpaper else 1)
+        if wallpaper:
+            dialog.wallpaper.offer(wallpaper)
+            dialog.open_page(dialog.wallpaper_page)
         dialog.preferencesChanged.connect(self.reload_settings)
         dialog.exec()
         dialog.deleteLater()
@@ -1853,6 +1970,10 @@ class Window(QMainWindow):
         box.exec()
 
     def closeEvent(self, event):
+        if self.devices.action:
+            self.activity.setText(tr('Bitte die laufende Geräteaktion abwarten.'))
+            event.ignore()
+            return
         if hasattr(self, 'reader_stack') and not self.reader_stack.can_close():
             event.ignore(); return
         if self.drive.jobs:
@@ -1899,6 +2020,7 @@ class Window(QMainWindow):
             self.fs.setOption(QFileSystemModel.DontWatchForChanges, True)
             self.fs.deleteLater()
         self.offline.close()
+        self.devices.close()
         self.cloud.close()
         self.network.close()
         self._closed = True
@@ -1949,124 +2071,29 @@ class NavigationFilter(QObject):
         return False
 
 
-def apply_system_appearance(app, path):
-    kde = QSettings(str(path), QSettings.IniFormat)
-    palette = QPalette(app.palette())
-    for role, group, key in [
-            (QPalette.Window, 'Window', 'BackgroundNormal'),
-            (QPalette.WindowText, 'Window', 'ForegroundNormal'),
-            (QPalette.Base, 'View', 'BackgroundNormal'),
-            (QPalette.AlternateBase, 'View', 'BackgroundAlternate'),
-            (QPalette.Text, 'View', 'ForegroundNormal'),
-            (QPalette.Button, 'Button', 'BackgroundNormal'),
-            (QPalette.ButtonText, 'Button', 'ForegroundNormal'),
-            (QPalette.Highlight, 'Selection', 'BackgroundNormal'),
-            (QPalette.HighlightedText, 'Selection', 'ForegroundNormal'),
-            (QPalette.ToolTipBase, 'Tooltip', 'BackgroundNormal'),
-            (QPalette.ToolTipText, 'Tooltip', 'ForegroundNormal'),
-            (QPalette.Link, 'View', 'ForegroundLink')]:
-        value = kde.value(f'Colors:{group}/{key}')
-        if value:
-            try:
-                palette.setColor(role, QColor(*map(int, value if isinstance(value, list) else value.split(','))))
-            except (TypeError, ValueError):
-                pass
-    base, text = palette.color(QPalette.Base), palette.color(QPalette.Text)
-    for role, weight in [(QPalette.Mid, .18), (QPalette.Midlight, .035),
-                         (QPalette.Dark, .65), (QPalette.PlaceholderText, .65)]:
-        palette.setColor(role, QColor(*(round(a + (b - a) * weight) for a, b in zip(base.getRgb()[:3], text.getRgb()[:3]))))
-    palette.setColor(QPalette.Disabled, QPalette.Text, palette.color(QPalette.PlaceholderText))
-    palette.setColor(QPalette.Disabled, QPalette.ButtonText, palette.color(QPalette.PlaceholderText))
-    changed = palette != app.palette()
-    if changed:
-        # Qt resolves palette(...) when polishing a stylesheet. Drop cached widget
-        # colors before applying a different system palette to already open windows.
-        app.setStyleSheet('')
-    app.setPalette(palette)
-    # QSettings exposes keys in the INI [General] section at the root.
-    description = kde.value('font')
-    if description:
-        parts = description if isinstance(description, list) else description.split(',')
-        try:
-            font = QFont(parts[0])
-            font.setPointSizeF(float(parts[1]))
-            app.setFont(font)
-        except (IndexError, ValueError):
-            pass
-    theme = kde.value('Icons/Theme', 'breeze-dark' if base.lightness() < 128 else 'breeze')
-    # Use the installed variant so a light icon pack stays legible on dark KDE colors.
-    if theme.endswith(('-light', '-dark')):
-        variant = theme.rsplit('-', 1)[0] + ('-dark' if base.lightness() < 128 else '-light')
-        if any((Path(root) / variant / 'index.theme').exists() for root in QIcon.themeSearchPaths()):
-            theme = variant
-    QIcon.setThemeName(theme)
-    if changed or not app.styleSheet():
-        from appearance import stylesheet
-        app.setStyleSheet(stylesheet('system'))
-
-
-def create_app(appearance=None, *, reader_display=False):
-    from lumen_paths import require_test_profile
-    require_test_profile()
-    arguments = sys.argv
-    if (reader_display and os.environ.get('XDG_SESSION_TYPE') == 'wayland'
-            and os.environ.get('DISPLAY') and not os.environ.get('QT_QPA_PLATFORM')
-            and '-platform' not in arguments and '--platform' not in arguments
-            and QSettings('Lumen', 'Files').value('readerXWayland', False, type=bool)):
-        # Apply to this GUI only. PDF workers and other launched apps choose their own platform.
-        arguments = [*arguments, '-platform', 'xcb;wayland']
-    app = QApplication(arguments)
-    def dispose_windows():
-        # Qt processes deferred deletion after all aboutToQuit shutdown slots.
-        # Keep QObject owners out of interpreter-exit garbage collection.
-        for window in app.topLevelWidgets():
-            # QCompleter and Qt own their popup widgets, including parentless ones.
-            if window.windowType() not in (Qt.Popup, Qt.ToolTip):
-                window.deleteLater()
-    app.aboutToQuit.connect(dispose_windows)
-    app.setApplicationName('lumen-files')
-    app.setApplicationDisplayName('Lumen Files')
-    app.setDesktopFileName('lumen-files')
-    from lumen_i18n import install
-    install(app)
-    kde = QSettings(str(Path.home() / '.config/kdeglobals'), QSettings.IniFormat)
-    QIcon.setThemeSearchPaths([str(Path(path) / 'icons') for path in
-                             QStandardPaths.standardLocations(QStandardPaths.GenericDataLocation)]
-                             + QIcon.themeSearchPaths())
-    QIcon.setThemeName(kde.value('Icons/Theme', 'breeze-dark'))
-    from appearance import DEFAULT_DESIGN, apply_design, normalize_design
-    app.setStyle('Fusion')
-    preferences = QSettings('Lumen', 'Assistant')
-    apply_design(app, appearance or preferences.value('appearance', DEFAULT_DESIGN))
-    paths = [Path.home() / '.config/kdeglobals', Path(preferences.fileName())]
-    app.theme_watcher = QFileSystemWatcher(app)
-    def watch_theme_paths():
-        for path in paths:
-            parent = next(p for p in path.parents if p.is_dir())
-            for candidate in (parent, path):
-                if candidate.exists() and str(candidate) not in app.theme_watcher.files() + app.theme_watcher.directories():
-                    app.theme_watcher.addPath(str(candidate))
-    def update_theme(changed):
-        preferences.sync()
-        design = preferences.value('appearance', DEFAULT_DESIGN)
-        design = normalize_design(design)
-        if design != app.property('lumenDesign') or (design == 'system' and changed == str(paths[0])):
-            apply_design(app, design)
-        watch_theme_paths()
-    app.theme_watcher.fileChanged.connect(update_theme)
-    app.theme_watcher.directoryChanged.connect(update_theme)
-    app.reload_theme = lambda: update_theme('')
-    watch_theme_paths()
-    return app
-
-
 def activate_files(window, request, initial=False):
     from lumen_activation import present
     location = request.get('location')
-    if (set(request) - {'location', 'select', 'settings', 'ref', 'transfer'} or
+    if (set(request) - {'location', 'select', 'settings', 'ref', 'transfer', 'transfers', 'folders', 'reveal', 'properties'} or
             (location is not None and (not isinstance(location, str) or '\0' in location)) or
-            any(type(request.get(key, False)) is not bool for key in ('select', 'settings'))):
+            any(type(request.get(key, False)) is not bool for key in ('select', 'settings', 'transfers'))):
         raise ValueError('Invalid Files activation')
+    location = resolve_desktop_location(location)
+    for action in ('folders', 'reveal', 'properties'):
+        if action in request:
+            from files_reveal import validate_paths, show_folders, show_items, show_properties
+            paths = validate_paths(request[action], folders=action == 'folders')
+            if action == 'properties' or not any(is_place(path) for path in paths):
+                present(window)
+            {'folders': show_folders, 'properties': show_properties, 'reveal': show_items}[action](window, paths)
+            return
+    if request.get('transfers'):
+        from transfer_panel import panel
+        view = panel(window)
+        view.show()
+        view.raise_()
+        present(window)
+        return
     if request.get('transfer') is not None:
         from transfer_panel import panel
         panel(window).show_transfer(request['transfer'])
@@ -2077,17 +2104,23 @@ def activate_files(window, request, initial=False):
         ref=Registry().resolve(request['ref'])
         from drive_references import validate
         window.drive.follow_reference(validate(ref));present(window);return
+    if is_place(location):
+        if request.get('select'):
+            from files_reveal import show_items
+            show_items(window, [location])
+        else:
+            window.open_desktop_place(location)
+        return
     start = str(Path(location).parent) if location and Path(location).is_file() else location
-    if start and not initial: window.new_tab(start)
-    present(window)
+    if start and not initial and not request.get('select'):
+        window.new_tab(start)
+    # The first show already requests focus. A second, queued compositor
+    # activation can steal it back if the user immediately switches windows.
+    if not initial:
+        present(window)
     if request.get('select') and location:
-        def select_requested():
-            if window.current_path != start: return
-            index = window.proxy.mapFromSource(window.fs.index(location))
-            if index.isValid():
-                window.view.selectionModel().select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
-                window.view.scrollTo(index)
-        QTimer.singleShot(500, select_requested)
+        from files_reveal import show_items
+        show_items(window, [location])
     if request.get('settings'):
         def show_settings():
             if not QApplication.activeModalWidget(): window.show_settings()
@@ -2097,13 +2130,48 @@ def activate_files(window, request, initial=False):
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(description=tr('Lumen Files – Dateimanager mit Lumen-Integration'))
-    parser.add_argument('location', nargs='?', help=tr('Datei, Ordner oder Netzwerkadresse'))
+    parser.add_argument('locations', nargs='*', help=tr('Datei, Ordner oder Netzwerkadresse'))
     parser.add_argument('--select', action='store_true')
+    parser.add_argument('--transfers', action='store_true', help=tr('Alle Übertragungen anzeigen'))
     from transfer_followup import identifier
     parser.add_argument('--transfer', type=identifier, help=tr('Gespeicherte Übertragung anzeigen'))
     parser.add_argument('--ref', help=tr('Lumen-Verweis zum Drive-Original'))
     parser.add_argument('--settings', action='store_true', help=tr('Gemeinsame Lumen-Einstellungen öffnen'))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--reveal-items', action='store_true')
+    group.add_argument('--item-properties', action='store_true')
+    group.add_argument('--open-folders', action='store_true')
+    group.add_argument('--analyze-storage', action='store_true', help=tr('Speicher analysieren'))
     args = parser.parse_args(argv)
+    try:
+        args.locations = [resolve_desktop_location(value) for value in args.locations]
+    except ValueError as error:
+        parser.error(str(error))
+    if args.analyze_storage:
+        if len(args.locations) > 1 or args.select or args.transfers or args.transfer or args.ref or args.settings:
+            parser.error('--analyze-storage accepts a single local folder')
+        app = create_app()
+        from disk_analysis import standalone
+        return standalone(args.locations[0] if args.locations else None)
+    special = args.reveal_items or args.item_properties or args.open_folders
+    if special:
+        from files_reveal import validate_paths
+        try:
+            validate_paths(args.locations, folders=args.open_folders)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.transfer or args.transfers or args.select or args.ref or args.settings:
+            parser.error('File manager actions cannot be combined')
+    elif len(args.locations) > 1:
+        parser.error('Expected one location')
+    args.location = args.locations[0] if args.locations else None
+    if not special and is_place(args.location):
+        try:
+            args.location = normalize_place(args.location)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.transfers and (args.transfer or args.select or args.ref or args.settings or args.location is not None):
+        parser.error('--transfers must be used on its own')
     if args.transfer is not None and (args.location is not None or args.select or args.ref or args.settings):
         parser.error('--transfer cannot be combined with a location, --select, --ref or --settings')
     from lumen_migrate import migrate_user
@@ -2111,9 +2179,14 @@ def main(argv=None):
     app = create_app(reader_display=True)
     location = args.location
     if location and location.startswith('file:'): location = QUrl(location).toLocalFile()
-    if location and not (is_network_address(location) or is_drive(location) or virtual(location)):
+    if location and not (is_place(location) or is_network_address(location) or is_drive(location) or virtual(location)):
         location = str(Path(location).expanduser().absolute())
     request = {'location': location, 'select': args.select, 'settings': args.settings, 'ref':args.ref}
+    if args.transfers:
+        request = {'transfers': True}
+    if special:
+        action = 'folders' if args.open_folders else 'reveal' if args.reveal_items else 'properties'
+        request = {action: args.locations}
     if args.transfer is not None:
         request['transfer'] = args.transfer
     from files_activation import FilesActivation, open_transfer
@@ -2124,7 +2197,11 @@ def main(argv=None):
             return 0
         return activation.forward(request)
     start = str(Path(location).parent) if location and Path(location).is_file() else location
-    window = Window(start)
+    if special and location and not Path(location).is_absolute():
+        start = None
+    elif args.reveal_items or args.select:
+        start = str(Path(location).parent) if location else None
+    window = Window(None if is_place(location) else start)
     from interop_ui import install
     install(window)
     window.show()
@@ -2140,8 +2217,8 @@ def main(argv=None):
     else:
         QTimer.singleShot(0, lambda: activate_files(window, request, initial=True))
     from lumen_crash import attach
-    attach(app, window, 'files', offer_recovery=not start and not args.settings and not args.transfer)
-    if not (args.settings or args.transfer):
+    attach(app, window, 'files', offer_recovery=not start and not args.settings and not args.transfer and not args.transfers)
+    if not (args.settings or args.transfer or args.transfers or special or is_place(location)):
         from setup_dialog import offer_setup
         QTimer.singleShot(250, lambda: offer_setup(window))
     return app.exec()

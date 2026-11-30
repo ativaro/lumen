@@ -77,12 +77,8 @@ class ChatPanel(QWidget):
         self.sessions.addItem(tr('Neues Gespräch'), '')
         self.sessions.activated.connect(self.open_session)
         layout.addWidget(self.sessions)
-        import lumen_service
         self.persona = QComboBox(); self.persona.setAccessibleName(tr('Persönlichkeit für dieses Gespräch'))
         self.persona.addItem(tr('Persönlichkeit · Globale Einstellung'), '')
-        try: presets = lumen_service.persona_catalogue()['presets']
-        except (OSError, ValueError): presets = []
-        for row in presets: self.persona.addItem(row['title'], row['id'])
         self.persona.setToolTip(tr('Nur dieses Gespräch. Neue Gespräche verwenden die globale Einstellung.'))
         self.persona.activated.connect(lambda _: self.backend.set_persona(self.persona.currentData()))
         self.backend.personaChanged.connect(self.refresh_persona)
@@ -160,6 +156,11 @@ class ChatPanel(QWidget):
         self.error.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.error.hide()
         layout.addWidget(self.error)
+        self.model_setup = QPushButton(tr('KI-Anbindung einrichten …'))
+        self.model_setup.setFlat(True)
+        self.model_setup.hide()
+        self.model_setup.clicked.connect(self.configure_attachment_model)
+        layout.addWidget(self.model_setup)
         self.composer = AssistantInput()
         self.composer.installEventFilter(self)
         self.composer.setToolTip(tr('Enter sendet · Umschalt+Enter für eine neue Zeile'))
@@ -295,6 +296,7 @@ class ChatPanel(QWidget):
         self.persona.setEnabled(not remote and not self.backend.busy)
         self.dont_ask.setEnabled(not remote)
         self.execution.setEnabled(not self.backend.busy)
+        self.update_attachment_setup()
 
     def show_server_models(self, rows):
         self.server_model.clear();self.server_model.addItem(tr('Serverstandard'),'')
@@ -305,6 +307,12 @@ class ChatPanel(QWidget):
         self.persona.setCurrentIndex(max(0, self.persona.findData(self.backend.persona_choice())))
 
     def show_options(self, visible):
+        if visible and not self.action and self.persona.count() == 1:
+            from lumen_service import persona_catalogue
+            try: presets = persona_catalogue()['presets']
+            except (OSError, ValueError): presets = []
+            for row in presets: self.persona.addItem(row['title'], row['id'])
+            self.refresh_persona()
         if not hasattr(self, 'context_tools'): return
         self.sessions.setVisible(visible and not self.action)
         self.persona.setVisible(visible and not self.action)
@@ -433,8 +441,24 @@ class ChatPanel(QWidget):
             self.mode.setCurrentIndex(1 if self.settings.value('defaultMode', 'build') == 'plan' else 0)
             self.composer.setFocus()
 
+    def update_attachment_setup(self):
+        needed = getattr(self.backend, 'model_setup_required', None)
+        if needed is None:
+            needed = not (self.settings.value('model', '') or getattr(self.backend, 'selected_model', ''))
+        self.model_setup.setVisible(bool(self.paths) and needed and getattr(self.backend, 'execution', 'local') == 'local')
+        self.model_setup.setEnabled(not self.backend.busy)
+
+    def configure_attachment_model(self):
+        from setup_dialog import open_setup
+        open_setup(self, self.settings, page=1)
+        self.backend.model_setup_required = None
+        self.update_attachment_setup()
+        self.composer.setFocus()
+
     def update_context(self):
-        names = ' · '.join(Path(p).name for p in self.paths)
+        self.update_attachment_setup()
+        from clipboard_image import screen_attachment
+        names = ' · '.join(tr('Bildschirmaufnahme') if screen_attachment(p) else Path(p).name for p in self.paths)
         if getattr(self,'drive_context',None):names=' · '.join(ref['title'] for ref in self.drive_context['drive_references'])+' · Lumen Drive'
         if getattr(self,'note_context',None):names=(names+' · ' if names else '')+self.note_context['reference']['title']+' · Lumen Notes'
         if getattr(self,'drive_context',None) and any(not item['content_available'] for item in self.drive_context.get('selection',[])):

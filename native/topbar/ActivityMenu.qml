@@ -14,7 +14,45 @@ Popup {
     required property double now
     property string page:"status"
     property string section:"decision"
-    property string selectedPlayer:""
+    property string clipboardState:""
+    onClosed: clipboardState = ""
+    signal clipboardHelpRequested()
+    function openClipboard(enable, shortcut = false) {
+        if (controller.openClipboard(enable))
+            clipboardState = shortcut ? "shortcut-loading" : "loading"
+    }
+    function clipboardShortcut() {
+        if (visible && page === "clipboard") {
+            close()
+            return
+        }
+        openClipboard(false, true)
+    }
+    Connections {
+        target: menu.controller
+        function onClipboardResult(state) {
+            const shortcut = menu.clipboardState === "shortcut-loading"
+            if (!shortcut && (!menu.visible || menu.clipboardState !== "loading")) return
+            menu.clipboardState = state
+            if (state === "open" || state === "external") {
+                if (menu.visible) menu.close()
+            } else if (shortcut) {
+                menu.clipboardHelpRequested()
+                Qt.callLater(() => (state === "setup" ? enableClipboardButton : openClipboardButton).forceActiveFocus(Qt.ShortcutFocusReason))
+            }
+        }
+    }
+    readonly property bool watchingJobs: visible && page === "status" && section === "operations"
+    property var transferWindow: null
+    onWatchingJobsChanged: {
+        if (watchingJobs) {
+            transferWindow = menu.contentItem.Window.window
+            controller.watchJobs(transferWindow, true)
+        } else if (transferWindow) {
+            controller.watchJobs(transferWindow, false)
+            transferWindow = null
+        }
+    }
     property real heightLimit:600
     property bool connected:false
     readonly property bool narrow:width<650
@@ -22,15 +60,16 @@ Popup {
     readonly property var focusState:activity.focus||({state:"off",remaining:0,end:0})
     readonly property int seconds:focusState.end?Math.max(0,Math.ceil(focusState.end-now/1000)):focusState.remaining||0
     readonly property bool quiet:notifications.notificationsInhibitedUntil.getTime()>now
-    readonly property var player:controller.players.find(p=>p.id===selectedPlayer)||controller.players[0]||null
-    readonly property string title:page==="windows"?translate("Deine offenen Fenster"):page==="recent"?translate("Dort weitermachen"):translate("Auf einen Blick")
+    readonly property var player:controller.players.find(p=>p.id===controller.currentPlayer)||controller.players[0]||null
+    readonly property bool clipboardOnly: page === "clipboard"
+    readonly property string title:clipboardOnly?translate("Zwischenablage"):page==="windows"?translate("Deine offenen Fenster"):page==="recent"?translate("Dort weitermachen"):translate("Auf einen Blick")
     popupType:Popup.Item;focus:true;padding:24
     closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutsideParent
     height:Math.min(implicitHeight,heightLimit)
     background:Rectangle {color:menu.connected?"transparent":menu.colors.window;radius:menu.colors.radius||10;border.color:menu.connected?"transparent":menu.colors.border
         Rectangle {visible:menu.connected;anchors.top:parent.top;width:parent.width;height:1;color:menu.colors.border}}
-    onOpened:{controller.inspect(page==="recent"?"recent":"activity");controller.refreshMedia()}
-    onPageChanged:if(opened)controller.inspect(page==="recent"?"recent":"activity")
+    onOpened:if(!clipboardOnly){controller.inspect(page==="recent"?"recent":"activity");controller.refreshMedia()}
+    onPageChanged:if(opened && !clipboardOnly)controller.inspect(page==="recent"?"recent":"activity")
     signal geometryUpdated()
     onVisibleChanged:geometryUpdated()
     onHeightChanged:geometryUpdated()
@@ -45,8 +84,8 @@ Popup {
         viewport.contentY=Math.max(0,Math.min(Math.max(0,viewport.contentHeight-viewport.height),viewport.contentY+delta))
     }
     Connections {target:menu.contentItem.Window.window;function onActiveFocusItemChanged(){Qt.callLater(menu.revealFocus)}}
-    Connections {target:menu.controller;function onControlFinished(action,value){if(menu.opened&&!action.endsWith(":inspect"))menu.controller.inspect(menu.page==="recent"?"recent":"activity")}}
-    Timer {interval:5000;running:menu.opened;repeat:true;onTriggered:menu.controller.inspect(menu.page==="recent"?"recent":"activity")}
+    Connections {target:menu.controller;function onControlFinished(action,value){if(menu.opened && !menu.clipboardOnly && !action.endsWith(":inspect"))menu.controller.inspect(menu.page==="recent"?"recent":"activity")}}
+    Timer {interval:5000;running:menu.opened && !menu.clipboardOnly;repeat:true;onTriggered:menu.controller.inspect(menu.page==="recent"?"recent":"activity")}
     contentItem:ScrollView {
         id:scroll;clip:true;contentWidth:availableWidth;implicitHeight:body.implicitHeight
         ColumnLayout {
@@ -71,6 +110,35 @@ Popup {
                     }
                 }
                 Label {visible:menu.windows.windowModel.count===0;text:menu.translate("Keine offenen Fenster.");color:menu.colors.muted;Layout.fillWidth:true}
+            }
+            ColumnLayout {visible:menu.page==="recent" || menu.clipboardOnly;Layout.fillWidth:true;Layout.maximumWidth:800;Layout.alignment:Qt.AlignHCenter;spacing:8
+                BarButton {
+                    id: openClipboardButton
+                    visible: !menu.clipboardOnly || menu.clipboardState === "error"
+                    objectName: "openClipboardButton"
+                    colors: menu.colors
+                    glyph: "edit-paste"
+                    text: menu.translate("Zwischenablage öffnen")
+                    enabled: menu.clipboardState !== "loading" && menu.clipboardState !== "shortcut-loading"
+                    onClicked: menu.openClipboard(false)
+                }
+                Label {
+                    visible: menu.clipboardState === "setup" || menu.clipboardState === "error"
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: menu.colors.muted
+                    text: menu.translate(menu.clipboardState === "error" ? "Der lokale Verlauf ist gerade nicht erreichbar." :
+                        "Plasma merkt sich kopierte Inhalte auf diesem Rechner. Ob sie nach der Abmeldung erhalten bleiben, bestimmst du in den Verlaufseinstellungen.")
+                }
+                BarButton {
+                    id: enableClipboardButton
+                    objectName: "enableClipboardButton"
+                    visible: menu.clipboardState === "setup"
+                    colors: menu.colors
+                    primary: true
+                    text: menu.translate("Lokalen Verlauf verwenden")
+                    onClicked: menu.openClipboard(true)
+                }
             }
             ColumnLayout {visible:menu.page==="recent";Layout.fillWidth:true;Layout.maximumWidth:800;Layout.alignment:Qt.AlignHCenter;spacing:8
                 Label {text:menu.translate("Geöffnete Inhalte");color:menu.colors.muted;Layout.fillWidth:true}
@@ -117,7 +185,7 @@ Popup {
                             BarButton {objectName:"mediaNextButton";colors:menu.colors;text:menu.translate("Nächster Titel");glyph:"media-skip-forward";enabled:!!menu.player?.control&&!!menu.player.next;onClicked:menu.controller.mediaAction(menu.player.id,"Next")}
                         }
                         Repeater {model:menu.controller.players.length>1?menu.controller.players:[]
-                            BarButton {required property var modelData;colors:menu.colors;Layout.fillWidth:true;text:modelData.app;highlighted:menu.player?.id===modelData.id;onClicked:menu.selectedPlayer=modelData.id}
+                            BarButton {required property var modelData;colors:menu.colors;Layout.fillWidth:true;text:modelData.app;highlighted:menu.player?.id===modelData.id;onClicked:menu.controller.selectPlayer(modelData.id)}
                         }
                     }
                     ColumnLayout {visible:menu.section==="update";Layout.fillWidth:true;spacing:12
@@ -126,16 +194,16 @@ Popup {
                         BarButton {objectName:"openUpdaterButton";colors:menu.colors;text:menu.translate("Im Updater ansehen");glyph:"system-software-update";enabled:!menu.controller.controlBusy;onClicked:menu.controller.systemAction("activity","update")}
                     }
                     ColumnLayout {visible:menu.section==="operations";Layout.fillWidth:true;spacing:12
-                        Label {text:menu.translate("Laufende Aktivitäten");color:menu.colors.text;font.pixelSize:20;Layout.fillWidth:true}
+                        TransferSection { Layout.fillWidth:true; windows:menu.windows; controller:menu.controller; colors:menu.colors; translate:menu.translate
+                            watching: menu.watchingJobs; onLeave: menu.close() }
                         BarButton {visible:!!menu.controller.snapshot.operations?.audio;colors:menu.colors;text:menu.translate("Aufnahme in Audio Studio");glyph:"media-record";onClicked:menu.controller.launch("app","meetings")}
-                        BarButton {visible:!!menu.controller.snapshot.operations?.transfer;colors:menu.colors;text:menu.translate("Übertragungen");glyph:"folder-upload";onClicked:menu.controller.launch("transfer",menu.controller.snapshot.operations.transfer.id)}
                     }
                 }
                 ColumnLayout {Layout.fillWidth:menu.narrow;Layout.preferredWidth:menu.narrow?-1:210;Layout.alignment:Qt.AlignTop;spacing:4
                     Repeater {model:[{id:"decision",label:"Freigabe",icon:"help-about"},{id:"focus",label:"Fokuszeit",icon:"chronometer"},{id:"dnd",label:"Nicht stören",icon:"notifications-disabled"},{id:"media",label:"Wiedergabe",icon:"media-playback-start"},{id:"update",label:"Updates",icon:"system-software-update"}]
                         BarButton {required property var modelData;objectName:"activitySection_"+modelData.id;colors:menu.colors;monochrome:true;Layout.fillWidth:true;text:menu.translate(modelData.label);glyph:modelData.icon;highlighted:menu.section===modelData.id;onClicked:menu.section=modelData.id}
                     }
-                    BarButton {visible:!!menu.controller.snapshot.operations?.transfer||!!menu.controller.snapshot.operations?.audio;colors:menu.colors;Layout.fillWidth:true;text:menu.translate("Laufende Aktivitäten");glyph:"view-task";highlighted:menu.section==="operations";onClicked:menu.section="operations"}
+                    BarButton {objectName:"activitySection_operations";colors:menu.colors;Layout.fillWidth:true;text:menu.translate("Übertragungen");glyph:"folder-download";highlighted:menu.section==="operations";onClicked:menu.section="operations"}
                 }
             }
             Label {visible:!!menu.controller.error;text:menu.translate(menu.controller.error);color:menu.colors.text;wrapMode:Text.Wrap;Layout.fillWidth:true;textFormat:Text.PlainText}

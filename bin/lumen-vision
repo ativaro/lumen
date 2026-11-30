@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Capture with Spectacle, discuss the image in Lumen, remove only our temporary image.
+# Capture a region or screen and open it in Lumen.
 set -euo pipefail
 SELF_DIR="$(dirname "$(readlink -f "$0")")"
 PROMPT="${LUMEN_VISION_PROMPT:-Beschreibe das Bild. Wenn es ein Problem zeigt, erkläre die Ursache und sinnvolle nächste Schritte.}"
@@ -10,11 +10,17 @@ fi
 if [ "$mode" = clip ]; then
     exec "$SELF_DIR/lumen-agent-app" --clipboard-image --prompt="$PROMPT"
 fi
-img="$(mktemp --suffix=.png /tmp/lumen-vision-XXXXXX)"
-trap 'rm -f "$img"' EXIT
+folder="$(mktemp -d)"
+img="$folder/capture.png"
+trap 'rm -f "$img"; rmdir "$folder"' EXIT
 case "$mode" in
-    region) spectacle -b -n -r -o "$img" || exit 0 ;;
-    screen) spectacle -b -n -o "$img" || exit 0 ;;
+    region|screen)
+        capture="$SELF_DIR/lumen-region"
+        if [[ ! -x "$capture" ]]; then capture=lumen-region; fi
+        options=()
+        if [[ $mode == screen ]]; then options+=(--screen); fi
+        "$capture" "${options[@]}" "$img" || { status=$?; [[ $status == 2 ]] && exit 0; exit "$status"; }
+        ;;
     *) echo "Unbekannter Modus: $mode" >&2; exit 2 ;;
 esac
 [ -s "$img" ] || exit 0

@@ -6,12 +6,17 @@ import uuid
 from PySide6.QtCore import Qt, QTimer, QRectF, QEvent, Signal
 from PySide6.QtGui import QPixmap, QPainter, QColor, QKeySequence, QTextCursor, QTextCharFormat
 from PySide6.QtGui import QShortcut
+from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QWidget, QScrollArea, QSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit,
-    QSplitter, QVBoxLayout, QTabWidget, QListWidget, QListWidgetItem, QFileDialog, QInputDialog, QMessageBox,
+    QSplitter, QVBoxLayout, QTabWidget, QListWidget, QListWidgetItem, QInputDialog, QMessageBox,
     QStackedWidget)
 from tools_ui import ToolWindow, AudioPlayer, button, label, row
 from tools_data import synthesize
 import reader_data as reader
+
+
+def document_path(parent):
+    return choose_local_path(parent,tr('Buch oder Dokument öffnen'),str(Path.home()),tr('Lesbare Dokumente (*.pdf *.epub *.txt *.md *.html *.htm *.docx *.docm *.xlsx *.xlsm *.pptx *.pptm *.odt *.ods *.odp)'))
 
 
 class PageCanvas(QWidget):
@@ -112,7 +117,10 @@ class Reader(ToolWindow):
         self.read_split.addWidget(self.rail);self.read_split.setSizes([720,280]);self.read_split.setStretchFactor(0,1)
         self.focus_button=button(tr('Lesemodus'),self.focus_mode,'view-fullscreen');self.focus_button.setCheckable(True)
         self._compact=False;self._compact_restore=None
-        self.content.addWidget(row(button(tr('Vorlesen'),lambda:self.safe(self.speak),'audio-volume-high'),
+        from topbar_context import reader_discuss
+        self.discuss_button=button(tr('Mit Lumen besprechen'),lambda:self.safe(reader_discuss,self),'lumen')
+        self.discuss_button.setEnabled(False)
+        self.content.addWidget(row(self.discuss_button,button(tr('Vorlesen'),lambda:self.safe(self.speak),'audio-volume-high'),
             button(tr('Notizen exportieren'),lambda:self.safe(self.export_notes),'document-export'),
             self.focus_button))
         self.player=AudioPlayer();self.content.addWidget(self.player);self.player.hide()
@@ -130,7 +138,7 @@ class Reader(ToolWindow):
         self.body.installEventFilter(self)
 
     def create(self):
-        path,_=QFileDialog.getOpenFileName(self,tr('Buch oder Dokument öffnen'),str(Path.home()),tr('Lesbare Dokumente (*.pdf *.epub *.txt *.md *.html *.htm *.docx *.docm *.xlsx *.xlsm *.pptx *.pptm *.odt *.ods *.odp)'))
+        path=document_path(self)
         if path:self.open_file(path)
 
     def open_file(self,path):
@@ -187,6 +195,7 @@ class Reader(ToolWindow):
             self.page_requested=True
             return
         self.page_requested=False
+        self.discuss_button.setEnabled(False)
         key=self.current;record=self.library.get(key);index=self.page_index
         self.data=None;self.canvas.pixmap=QPixmap();self.canvas.words=[];self.canvas.update();self.text.clear()
         def done(data):
@@ -206,6 +215,7 @@ class Reader(ToolWindow):
                 self.page_number.setRange(1,data['pages']);self.page_number.setValue(self.page_index+1);self.page_count.setText(tr('von ')+str(data['pages']))
                 marks=[n for n in self.library.get(key).get('notes',[]) if n['page']==self.page_index and n.get('anchor_status')!='unresolved']
                 self.canvas.load(data,marks,self.effective_zoom())
+                self.discuss_button.setEnabled(True)
                 ocr=self.library.get(key).get('ocr_text',{}).get(str(self.page_index))
                 if ocr:data['text']=ocr
                 self.text.setPlainText(data['text']);self.highlight_text(marks)

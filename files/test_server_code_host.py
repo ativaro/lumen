@@ -5,7 +5,7 @@ import socket
 from unittest.mock import patch
 
 from PySide6.QtCore import QThread, QTimer, QUrl
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QFileDialog, QLineEdit, QMessageBox, QPlainTextEdit
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLineEdit, QMessageBox, QPlainTextEdit
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission
 
 from test_server_app_window import PrivateHostFixture, USER, DEVICE, FILE, FOLDER
@@ -172,7 +172,7 @@ class CodeHostTest(PrivateHostFixture):
 
     def test_code_uses_folder_host_and_does_not_reintroduce_the_text_only_chooser(self):
         window=self.import_window(drive=False,pilot=True,app='code')
-        with patch.object(QFileDialog,'getOpenFileNames',side_effect=AssertionError('Use complete folder host')):
+        with patch('server_audio_permissions.choose_local_files',side_effect=AssertionError('Use complete folder host')):
             self.assertEqual(permissions.choose(window,QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple),[])
         class Permission:
             def isValid(self):return True

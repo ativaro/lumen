@@ -1,0 +1,17 @@
+{
+  "Ethernet verbinden": "Connect Ethernet",
+  "Profil „{0}“": "Profile “{0}”",
+  "Ethernet-Adapter": "Ethernet adapter",
+  "Adapter auswählen …": "Select an adapter …",
+  "Ethernet-Adapter werden gesucht …": "Finding Ethernet adapters …",
+  "Kein passender Ethernet-Adapter verfügbar.": "No compatible Ethernet adapter is available.",
+  "Dieses Profil ist auf {0} bereits verbunden.": "This profile is already connected on {0}.",
+  "Beim Verbinden wird „{0}“ auf {1} getrennt.": "Connecting will disconnect “{0}” on {1}.",
+  "Auf {0} ist keine Verbindung aktiv.": "There is no active connection on {0}.",
+  "Verbindung wird hergestellt …": "Connecting …",
+  "Der Adapter ist nicht mehr für dieses Profil verfügbar.": "This adapter is no longer available for this profile.",
+  "Die Ethernet-Verbindung ist fehlgeschlagen. Prüfe Kabel und Anschluss.": "The Ethernet connection failed. Check the cable and port.",
+  "Du hast keine Berechtigung, diese Verbindung zu aktivieren.": "You do not have permission to activate this connection.",
+  "Die Verbindung auf dem Adapter hat sich geändert. Prüfe die Auswahl erneut.": "The connection on this adapter has changed. Check your selection again.",
+  "Die Verbindung wurde noch nicht bestätigt. Prüfe den aktuellen Adapterstatus.": "The connection has not been confirmed. Check the current adapter status."
+}

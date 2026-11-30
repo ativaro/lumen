@@ -66,9 +66,9 @@ class LumenOSTest(unittest.TestCase):
             main.write_text('import sys,json\nfrom pathlib import Path\n'
                             'assert Path(sys.argv[sys.argv.index("--file")+1]).read_bytes()==b"test-image"\n'
                             'print(json.dumps(sys.argv[1:]))\n')
-            capture = current / 'spectacle'
+            capture = current / 'lumen-region'
             capture.write_text('#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\n'
-                               'Path(sys.argv[sys.argv.index("-o")+1]).write_bytes(b"test-image")\n')
+                               'assert sys.argv[1]=="--screen" and len(sys.argv)==3\nPath(sys.argv[2]).write_bytes(b"test-image")\n')
             capture.chmod(0o755)
             with patch.dict(os.environ, {'XDG_DATA_HOME':str(data), 'XDG_CONFIG_HOME':str(root/'config')}), \
                  patch('pathlib.Path.home', return_value=root):
@@ -85,6 +85,63 @@ class LumenOSTest(unittest.TestCase):
                 old.write_text('#!/bin/sh\necho custom-launcher\n')
                 self.assertEqual(migrate_launchers(current), [])
                 self.assertIn('custom-launcher', old.read_text())
+
+    def test_old_screen_command_follows_the_installed_picker(self):
+        import os
+        import subprocess
+        from unittest.mock import patch
+        from lumen_migrate import migrate_vision_launchers
+        fixture = Path(__file__).resolve().parents[1]/'tests/desktop/fixtures/legacy-vision.sh'
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            old = home/'.local/bin/lumen-vision'
+            old.parent.mkdir(parents=True)
+            original = fixture.read_bytes()
+            old.write_bytes(original)
+            old.chmod(0o755)
+            installed = home/"Lumen's install"/'bin'
+            installed.mkdir(parents=True)
+            for name in ('lumen-vision', 'lumen-region'):
+                tool = installed/name
+                tool.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+                tool.chmod(0o755)
+            with patch.dict(os.environ, {'XDG_DATA_HOME': str(home/'data')}), patch.object(Path, 'home', return_value=home):
+                self.assertEqual(migrate_vision_launchers(installed), [str(old)])
+                self.assertEqual(migrate_vision_launchers(installed), [])
+                self.assertEqual(old.with_name('lumen-vision.pre-lumen').read_bytes(), original)
+                self.assertEqual(subprocess.check_output([old, 'screen', 'two words'], text=True), 'screen\ntwo words\n')
+                old.write_bytes(original + b'# custom\n')
+                self.assertEqual(migrate_vision_launchers(installed), [])
+                old.unlink()
+                old.symlink_to(fixture)
+                self.assertEqual(migrate_vision_launchers(installed), [])
+                self.assertTrue(old.is_symlink())
+
+    def test_region_launcher_attaches_only_completed_captures(self):
+        import os
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = root / 'lumen-vision'
+            shutil.copy2(Path(__file__).resolve().parents[1] / 'bin/lumen-vision', launcher)
+            region = root / 'lumen-region'
+            region.write_text('#!/bin/sh\nprintf "%s" "$1" > "$QA/target"\n'
+                              'test ! -e "$1" || exit 9\n'
+                              'printf fixture > "$1"\nexit "$RESULT"\n')
+            recipient = root / 'lumen-agent-app'
+            recipient.write_text('#!/bin/sh\ntest "$1" = --file && cp "$2" "$QA/received"\n')
+            for script in (region, recipient):
+                script.chmod(0o755)
+            for result, expected_status in ((2, 0), (1, 1), (0, 0)):
+                with self.subTest(result=result):
+                    completed = subprocess.run([str(launcher), 'region'],
+                        env=os.environ | {'QA': tmp, 'TMPDIR': tmp, 'RESULT': str(result)}, timeout=5)
+                    self.assertEqual(completed.returncode, expected_status)
+                    path = Path((root / 'target').read_text())
+                    self.assertFalse(path.parent.exists())
+                    self.assertEqual((root / 'received').exists(), result == 0)
+            self.assertEqual((root / 'received').read_bytes(), b'fixture')
 
     def test_upgrade_ignores_virtual_legacy_package_provider(self):
         from subprocess import CompletedProcess
@@ -253,7 +310,7 @@ class LumenIntegrationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}), patch('lumen_detail_routes.launch'):
             settings = QSettings(tmp + '/desktop.ini', QSettings.IniFormat)
             with patch.object(desktop, 'QSettings', return_value=settings): window = desktop.LumenWindow(tmp, file_settings=QSettings(tmp+'/files.ini', QSettings.IniFormat))
-            window.chat.backend.refresh_sessions = lambda: None
+            window.chat.backend.refresh_sessions = lambda *, overview=False: None
             try:
                 window.show()
                 for index in range(8): window.show_page(index); QTest.qWait(15)

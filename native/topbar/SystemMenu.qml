@@ -197,6 +197,7 @@ Popup {
                 Heading {text:menu.t("Verbindungen")}
                 Action {text:menu.t("WLAN");glyph:"network-wireless";onClicked:menu.section=1}
                 Action {text:menu.t("Kabel & Adapter");glyph:"network-wired";onClicked:menu.section=2}
+                Action {objectName:"manageNetworkProfiles";text:menu.t("Gespeicherte Netzwerkprofile");glyph:"configure";onClicked:menu.settings("network")}
                 Heading {text:menu.t("Privatsphäre & Freigabe")}
                 Profiles {visible:entries.length>0;entries:menu.profileTypes(["vpn","wireguard"]).filter(p=>p.active)}
                 Action {text:menu.t("VPN & Proxy");glyph:"network-vpn";onClicked:menu.section=3}
@@ -215,7 +216,7 @@ Popup {
                 Muted {visible:!!menu.data.wifiEnabled && !(menu.data.networks||[]).length;text:menu.t("Keine sichtbaren WLAN-Netze gefunden.")}
                 Action {text:menu.t("Netze neu suchen");glyph:"view-refresh";visible:!!menu.data.wifiEnabled;onClicked:menu.act("rescan")}
                 Fold {title:menu.t("Gespeicherte Netzwerke");Profiles {entries:menu.profileTypes(["802-11-wireless","wifi"])}}
-                Action {text:menu.t("Verstecktes Netzwerk oder Profil hinzufügen …");onClicked:menu.settings("network")}
+                Action {objectName:"addHiddenWifi";text:menu.t("Verstecktes WLAN hinzufügen …");onClicked:menu.settings("hidden-wifi")}
                 Muted {text:menu.t("Passwörter und Zertifikate fragt die sichere Systemanmeldung ab.")}
             }
             ColumnLayout {visible:menu.section===2 || menu.section===5;Layout.fillWidth:true;spacing:12
@@ -228,18 +229,19 @@ Popup {
                     }
                 }
                 Muted {visible:menu.section===5;text:menu.t("Die Diagnose nutzt die eingerichtete NetworkManager-Verbindungsprüfung. IP-Adressen und DNS stammen direkt von den Adaptern.")}
-                Action {text:menu.t("IP, DNS, Routen & Verbindungsprofile …");onClicked:menu.settings("network")}
+                Action {objectName:"networkIpProfiles";text:menu.t("IP, DNS und Routen …");onClicked:menu.settings("network-profiles")}
                 Action {text:menu.t("Firewall …");visible:menu.section===5;onClicked:menu.settings("firewall")}
             }
             ColumnLayout {visible:menu.section===3;Layout.fillWidth:true;spacing:12
                 Profiles {entries:menu.profileTypes(["vpn","wireguard"])}
-                Action {text:menu.t("VPN hinzufügen, importieren oder bearbeiten …");onClicked:menu.settings("network")}
+                Action {objectName:"importWireGuard";text:menu.t("WireGuard-Datei importieren …");glyph:"document-import";onClicked:menu.settings("wireguard-import")}
+                Action {objectName:"networkSystemEditor";text:menu.t("VPN-Systemeditor öffnen …");onClicked:menu.settings("network-editor")}
                 Action {text:menu.t("Proxy einstellen …");onClicked:menu.settings("proxy")}
                 Muted {text:menu.t("Automatische Verbindung, Zertifikate und Routing werden im jeweiligen Systemprofil eingestellt.")}
             }
             ColumnLayout {visible:menu.section===4;Layout.fillWidth:true;spacing:12
                 Muted {text:menu.t("Internet teilen: WLAN-Profil mit Hotspot-Modus einrichten. Dort lassen sich Name, Sicherheit und Zugangsdaten verwalten.")}
-                Action {text:menu.t("Hotspot einrichten oder bearbeiten …");glyph:"network-wireless-hotspot";onClicked:menu.settings("network")}
+                Action {objectName:"manageHotspots";text:menu.t("Hotspot einrichten oder bearbeiten …");glyph:"network-wireless-hotspot";onClicked:menu.settings("hotspot")}
                 Heading {text:menu.t("Hotspot-Profile")}
                 Profiles {entries:(menu.data.profiles||[]).filter(p=>p.hotspot)}
             }

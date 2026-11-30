@@ -185,6 +185,30 @@ class GalleryTest(unittest.TestCase):
             finally:
                 gallery.reject(); gallery.deleteLater()
 
+    def test_cached_image_is_revalidated_after_replacement(self):
+        from gallery import Gallery
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [str(Path(tmp)/name) for name in ('one.png', 'two.png')]
+            for path in paths:
+                Image.new('RGB', (64, 32), 'red').save(path)
+            gallery = Gallery(paths, paths[0])
+            gallery.show()
+            try:
+                self.wait_until(lambda: paths[1] in gallery.loader.cache)
+                gallery.jump(1)
+                previous = gallery.data['stamp']
+                gallery.jump(0)
+                fresh = Path(tmp)/'replacement.png'
+                Image.new('RGB', (80, 50), 'blue').save(fresh)
+                fresh.replace(paths[1])
+                gallery.jump(1)
+                self.assertFalse(gallery.canvas.item.pixmap().isNull())
+                self.wait_until(lambda: gallery.data and gallery.data['stamp'] != previous)
+                self.assertEqual(gallery.data['width'], 80)
+                self.assertEqual(gallery.original.toImage().pixelColor(10,10).name(), '#0000ff')
+            finally:
+                gallery.reject()
+
     def test_photo_inspector_routes_actions_and_replaces_cached_preview(self):
         from preview import Preview
         from PySide6.QtCore import Qt
