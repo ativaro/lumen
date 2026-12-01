@@ -11,6 +11,12 @@ from PySide6.QtWidgets import QApplication
 from desktop_backend import DesktopBackend, PREFIX, _workers
 
 
+def task_route(request):
+    """The person's own task and decisions go through `request_seated` (the service sends her key with them); the fake answers them
+    like the task route and says that no key was used."""
+    return patch('lumen_connect.request_seated',side_effect=lambda config,path,body,**_:(request(config,path,body),'used'))
+
+
 class ServerConversationTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -43,7 +49,7 @@ class ServerConversationTest(unittest.TestCase):
                     if path=='/bridge/tasks':return dict(id=str(uuid4()))
                     raise AssertionError(path)
                 try:
-                    with patch('lumen_connect.request',side_effect=request),patch.object(backend,'poll'):
+                    with patch('lumen_connect.request',side_effect=request),task_route(request),patch.object(backend,'poll'):
                         self.assertTrue(backend.send('Zusammenfassen',context_data=dict(note_reference=note)))
                         self.wait(lambda:not _workers and not backend.submitting)
                     tasks=[body for path,body in requests if path=='/bridge/tasks']
@@ -67,7 +73,7 @@ class ServerConversationTest(unittest.TestCase):
                 if path=='/bridge/me':return dict(id=str(uuid4()))
                 raise HTTPError(config['server']+path,413,'Do not display secret body',{},None)
             try:
-                with patch('lumen_connect.request',side_effect=request):
+                with patch('lumen_connect.request',side_effect=request),task_route(request):
                     self.assertTrue(backend.send('Two individually readable sources exceed the combined limit'))
                     self.wait(lambda:not _workers and not backend.busy)
                 self.assertEqual(backend.remote_key,'');self.assertFalse(backend.remote_active)
@@ -98,7 +104,7 @@ class ServerConversationTest(unittest.TestCase):
                     if route=='/bridge/me':return dict(id=str(uuid4()))
                     raise HTTPError(config['server']+path,status,'Not a confirmed task rejection',{},None)
                 try:
-                    with patch('lumen_connect.request',side_effect=request):
+                    with patch('lumen_connect.request',side_effect=request),task_route(request):
                         self.assertTrue(backend.send('Keep uncertain receipt'))
                         self.wait(lambda:not _workers and not backend.busy)
                     self.assertTrue(backend.remote_active)
@@ -130,7 +136,7 @@ class ServerConversationTest(unittest.TestCase):
                     parent = row.get('parent_id')
                     return ([rows[parent]] if parent else [])+[row]
                 return row
-            with patch('lumen_connect.read_config', return_value=cfg), patch('lumen_connect.request', side_effect=request), patch('assistant_backend.OpenCodeBackend.send') as local:
+            with patch('lumen_connect.read_config', return_value=cfg), patch('lumen_connect.request',side_effect=request),task_route(request), patch('assistant_backend.OpenCodeBackend.send') as local:
                 backend = DesktopBackend(tmp); backend.settings = QSettings(tmp+'/state.ini', QSettings.IniFormat)
                 errors=[]; completions=[]
                 backend.failed.connect(errors.append); backend.completed.connect(lambda *args: completions.append(args))
@@ -214,7 +220,9 @@ class NativeContextTest(unittest.TestCase):
                 if route.startswith('/bridge/context-files/'):return dict(id=str(uuid4()),version=1)
                 return dict(id=str(uuid4()))
             try:
-                with patch.object(backend,'_run',side_effect=lambda op,fn:fn(request)):
+                def call(route,body=None):return request(route,body)
+                call.seated=lambda path,body:(request(path,body),'used')
+                with patch.object(backend,'_run',side_effect=lambda op,fn:fn(call)):
                     self.assertTrue(backend.send('Read my selected file',[(str(path),'text/markdown')]))
                 self.assertNotIn(tmp,str(calls))
                 self.assertEqual(calls[1][1]['text'],path.read_text())

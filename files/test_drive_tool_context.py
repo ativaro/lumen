@@ -64,7 +64,10 @@ class DriveToolContextTest(unittest.TestCase):
         value=SimpleNamespace(session='',execution='server',busy=False,preflight=lambda *_:True,remote_key='',remote_active=False,
             remember=Mock(),server_model='',prepared_context=[],failed=Mock(),statusChanged=Mock(),messagesChanged=Mock(),messages=[],set_busy=Mock(),
             binding='bound',server_origin=self.config['server'])
-        value._run=lambda operation,fn:fn(request)
+        def call(path,body=None):return request(path,body)
+        # Her own task and decisions are the calls that may carry her key; the fake answers them like the routes.
+        call.seated=lambda path,body:(request(path,body),'used')
+        value._run=lambda operation,fn:fn(call)
         return value
 
     def capability(self, config, path, body=None):

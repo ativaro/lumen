@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import threading
@@ -169,6 +170,21 @@ def ask(request, timeout=3, limit=2 * MAX_INPUT, payload=b''):
     """The service's answer to `{'op': ..., ...}`."""
     binary, path, deadline = ensure(timeout)
     return exchange(binary, path, request, deadline, limit, payload)
+
+
+def seat_proof():
+    """The proof of the running service that a request for the person's own seat key carries
+    (native/service/src/seat.rs): a private file of the service's runtime folder, new at every start. The service
+    lends the key only to a request with it, which makes the socket as strong as the user's files. Empty when there
+    is none (no service yet, an older one)."""
+    try:
+        path = channel().parent / 'seat-proof'
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return ''
+        return path.read_text().strip()[:200]
+    except (OSError, UnicodeError):
+        return ''
 
 
 def refused(answer):

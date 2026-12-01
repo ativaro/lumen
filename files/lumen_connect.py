@@ -38,6 +38,39 @@ ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen
 CONFIG = ROOT / "connection.json"
 
 
+def seat_path():
+    """The person's own key of the desktop conversation: a file of its own beside the pairing, never part of
+    `connection.json`, from which the engine's configuration and `mcp-config` are made. Only the service reads
+    it (`native/service/src/seat.rs`)."""
+    return CONFIG.parent / "seat.json"
+
+
+def take_seat(config):
+    """The key out of the server's pairing answer, so that `config` is what `connection.json` holds."""
+    key = config.pop("seat_token", None)
+    return key if isinstance(key, str) else None
+
+
+def save_seat(config, key):
+    """Keeps the key of this pairing in `seat.json` (0600), or removes an earlier pairing's key when the server
+    issued none (an older server, or a pairing that did not ask)."""
+    if key:
+        save_private(seat_path(), json.dumps(dict(server=config["server"], device_id=config["device_id"], seat_token=key)))
+    else:
+        forget_seat()
+
+
+def forget_seat():
+    seat_path().unlink(missing_ok=True)
+
+
+def has_seat(config):
+    """Whether this desktop holds a usable key for the server of `config`. The service answers yes or no from its
+    own folder and keeps the key; an older service answers `unknown_op`, which is no."""
+    answer = lumen_service.ask(dict(op="bridge.seat", server=config["server"]))
+    return answer.get("seat") is True
+
+
 def save_private(path, text):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
@@ -74,6 +107,7 @@ def disconnect(config):
             if read_config() != config:
                 raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
             CONFIG.unlink()
+            forget_seat()
     return result
 
 
@@ -125,21 +159,64 @@ def tls_context(config):
     return context
 
 
-def request(config, path, body=None, *, timeout=15):
-    """`body` as JSON to the server (POST, or GET without one) through the service's client, and the JSON
-    answer. Raises what urllib raised: HTTPError for a status outside 2xx (a redirect too), URLError when no
-    connection comes about, TimeoutError, and ValueError for an answer above 4 MiB."""
-    answer = lumen_service.ask(
-        dict(op="bridge.request", **_connection(config), path=path,
-             body=None if body is None else json.dumps(body), timeout=timeout),
-        # Every step within `timeout`, the whole within four times it (native/service/README.md).
-        timeout=4 * timeout + 5,
-    )
+def _ask(config, path, body, timeout, seat=False):
+    """`seat`: the request is for the person's own key; it carries only that, and the proof of the running service. It
+    names no file and no server of its own choosing: the service takes the pairing and the key from its own
+    configuration folder (`native/service/src/seat.rs`). The proof is new at every start of the service, and `ask`
+    starts or replaces the service: read before that, it is the old one's or none, and the service answers
+    "not_allowed". Then it is read once more, the service running, and the request goes again; it was sent nowhere."""
+    for attempt in (1, 2):
+        answer = lumen_service.ask(
+            dict(op="bridge.request", **_connection(config), path=path,
+                 body=None if body is None else json.dumps(body), timeout=timeout,
+                 **(dict(seat=True, proof=lumen_service.seat_proof()) if seat else {})),
+            # Every step within `timeout`, the whole within four times it (native/service/README.md).
+            timeout=4 * timeout + 5,
+        )
+        if not (seat and attempt == 1 and answer.get("error") == "not_allowed"):
+            break
     if answer.get("failure") == "too_large":
         raise ValueError("Serverantwort ist zu groß.")
     if not 200 <= answer.get("status", 0) < 300:
         raise _failure(answer, config["server"] + path)
-    return json.loads(base64.b64decode(answer["body"]))
+    return answer
+
+
+class Answer(dict):
+    """The JSON answer of a request made with the seat key, and what the service did with it: `seat` is "used",
+    "missing" or "rejected" (see `request_seated`)."""
+    seat = None
+
+
+def request(config, path, body=None, *, timeout=15, seat=False):
+    """`body` as JSON to the server (POST, or GET without one) through the service's client, and the JSON
+    answer. Raises what urllib raised: HTTPError for a status outside 2xx (a redirect too), URLError when no
+    connection comes about, TimeoutError, and ValueError for an answer above 4 MiB. `seat`: the service sends
+    its seat key as the bearer when it holds one, so that the server counts what follows as the person's own; it
+    takes this only for the ticket of an app session, a task and a decision, and for any other path refuses. The
+    key never comes back; the answer says only what the service did (`Answer.seat`)."""
+    answer = _ask(config, path, body, timeout, seat)
+    value = json.loads(base64.b64decode(answer["body"]))
+    if seat and isinstance(value, dict):
+        value = Answer(value)
+        state = answer.get("seat")
+        # An older service knows no key and says nothing: that is "missing".
+        value.seat = state if state in ("used", "rejected") else "missing"
+    return value
+
+
+def request_seated(config, path, body, *, timeout=15):
+    """`request` for the person's own task, decision or ticket, with the answer's second part: whether the service
+    sent it with her key ("used"), without one because the desktop holds none ("missing"), or with the device
+    token because the Server refused the key with a 401 ("rejected"). Nothing but these three requests goes
+    with the key, and neither do the command line `task`, MCP and the synchronization."""
+    value = request(config, path, body, timeout=timeout, seat=True)
+    return value, getattr(value, "seat", None) or "missing"
+
+
+def request_task(config, body, *, timeout=15):
+    """The person's own task in the desktop conversation (`POST /bridge/tasks`), as `request_seated`."""
+    return request_seated(config, "/bridge/tasks", body, timeout=timeout)
 
 
 def _receive(config, path, file, limit, check, timeout=20):
@@ -197,6 +274,9 @@ def pairing_request(uri, action, capabilities=None):
     config, body = parse_pairing_uri(uri)
     if action == "approve" and capabilities is not None:
         body["capabilities"] = capabilities
+    if action == "approve":
+        # The person's own key of the conversation here; an older server ignores the request and issues none.
+        body["seat"] = True
     result = request(config, "/bridge/pairings/" + action, body)
     if not isinstance(result, dict):
         raise ValueError("Ungültige Serverantwort.")
@@ -209,6 +289,11 @@ def pairing_request(uri, action, capabilities=None):
             ("device_id", "token", "backup_token") if action == "approve" else ()
         )
         if not all(isinstance(result.get(k), str) and 0 < len(result[k]) <= 1000 for k in fields):
+            raise ValueError("Unvollständige Serverantwort.")
+        key = result.get("seat_token")
+        if action == "approve" and key is not None and not (
+            isinstance(key, str) and 32 <= len(key) <= 200 and all(33 <= ord(c) <= 126 for c in key)
+        ):
             raise ValueError("Unvollständige Serverantwort.")
     return result
 
@@ -402,6 +487,7 @@ def synchronize(config):
                     ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config)
                 )
                 CONFIG.unlink()
+                forget_seat()
         raise
     unified_notifications = False
     if ROOT == Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server":
@@ -999,6 +1085,8 @@ def main():
             enabled="system_read" in request(cfg, "/bridge/me").get("capabilities", []),
         )
         save_private(CONFIG, json.dumps(cfg))
+        # An exported key has no conversation key of its own; one of an earlier pairing must not outlive it.
+        forget_seat()
         print("Verbunden.")
         return
     cfg = read_config()

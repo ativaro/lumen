@@ -194,7 +194,50 @@ answered on the engines' thread, so a slow server never holds up a search or a t
 |---|---|
 | `bridge.request` with `path` (with its query), `body` (the JSON text to POST, or `null` for a GET) and `timeout` (seconds) | `{"status":200,"reason":"OK","headers":[["content-type","…"],…],"body":"<base64>"}` for every status, a redirect too (it is not followed) |
 | `bridge.receive` with `path`, `file` (absolute, must not exist yet), `limit` (bytes) and `timeout` | `{"received":<bytes so far>}` after every part, then `{"status":200,…,"size":n,"sha256":"<hex>"}`; a refusal answers like `bridge.request` |
+| `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket` and `POST /bridge/tasks/<id>/approvals/proposal\|call/<id>`; any other path, a GET or a `server` that is not the service's own pairing answers `{"error":"invalid_request"}`, a missing or wrong proof `{"error":"not_allowed"}`, and nothing is sent. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (no usable key: sent with the pairing's token) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated |
+| `bridge.seat` with `server` | `{"seat":true}` or `{"seat":false}` (whether the service holds a usable key for that server); never the key |
 | `bridge.trust` with `ca_file` | `{"pem":"<certificates>","only":true}` (the CA file alone) or `{"pem":"<the NSS store's Lumen CAs>","only":false}` (besides the system's) |
+
+**The seat key** (`src/seat.rs`) is the person's own key of the desktop conversation. The Lumen Server issues it
+when the person connects this desktop in her browser (`seat_token` in the confirmation; `lumen_connect.save_seat`
+keeps it in `seat.json`, 0600, beside `connection.json`) and takes it only where a task is created, where a decision
+of hers (yes or no to a proposal or a service call) is sent and where the ticket of an app session is issued
+(`AppSession.connect` asks for it): with it a task counts as typed by her, and so does every task of a session
+issued with it, and her yes counts; with the device token alone (which every program on the computer may hold, an MCP
+client or the local engine among them, and which can issue app sessions too) none of it does. The renewal of a
+session (`session-renew`) and every other request send the device token. A connection made with `pair --file` or an
+exported key has no `seat.json`: nobody confirms it in a browser, so it works, the conversation and every app
+window show their one calm line, and the Server counts nothing it does as hers.
+
+*What the service lends the key to.* Only the service reads the key: the file must be the user's own private regular
+file, not a link, at most 64 KiB, naming the server and device of the pairing. A request cannot choose where the key
+goes: the service reads the pairing and the key in its own configuration folder (`$XDG_CONFIG_HOME/lumen-server`),
+sends only to that server, and only the three requests above. A request must also carry the proof of the running
+service (`seat-proof`, a private file of its runtime folder, new at every start), which `lumen_service.seat_proof`
+reads for the Qt side. The proof makes the socket as strong as the user's files: a program without access to them
+(a sandbox that reaches the socket) cannot send as her. It does not tell the person's conversation from another
+program of the same user.
+
+*What this does not do.* Any program that runs as the same user and may read the user's files can read `seat.json`
+and the proof, and with the proof can ask the service to send as her; a program inside the Qt process can do the
+same. The local engine has no file system sandbox, so its tools can. The separation keeps out a program that was
+handed the device token alone (the engine's MCP entry and `mcp-config` carry only that): it cannot pass for her,
+neither at a task, nor at a yes, nor through an app session it issues itself. It still writes what the capabilities of
+the device allow: its direct MCP tool calls follow the grant of the device, not the key. No answer to the Qt side and no log
+carries the key (the service writes none of its requests; `Answer.seat` says only what it did), and the engine's
+configuration (`src/engine.rs`) and `mcp-config` are made from `connection.json`, which never holds it. When the
+person connects, the key runs once through the Python process of the connection dialog (`pairing_request`, then
+`save_seat`) before it is in `seat.json`; in operation only the service reads and sends it. The command line `task`,
+MCP and the synchronization send the device token only.
+
+*Servers that do not know the key.* A 401 for the key, whatever its text, is sent once more with the device token (and
+only then): the key was replaced by a new pairing, or the Server is older or rolled back and knows no keys, and the
+token still works there. A revoked device is refused with the token as well, so it gets two 401 and nothing more. The
+401 of a route comes before it did anything, so the repeat cannot create a task or a ticket twice. Any other answer, a
+403 or a failure, is the key's answer. The order of a roll-out is: the desktop update first (without a key it sends
+everything with the device token, and an older Server ignores the request for a key at connecting), then the Server,
+then connect once more. Rolled back to a Server that knows no keys, the conversation and the windows keep working with
+the device token (their changes are proposals, as without a key); `seat.json` can stay.
 
 A failure is `{"failure":"<kind>","reason":"…","errno":n|null}` with the kinds `url` (no plain HTTPS
 address, user info included), `ca` (CA file unreadable or without a certificate), `connect` (name,

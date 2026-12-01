@@ -99,6 +99,12 @@ class ChatPanel(QWidget):
         self.server_retry = QPushButton(tr('Serververbindung prüfen'))
         self.server_retry.clicked.connect(self.backend.poll)
         self.server_retry.hide(); layout.addWidget(self.server_retry)
+        # One calm line while the conversation has no key of her own (DesktopBackend.seat_notice).
+        self.seat_hint = label('', 'muted')
+        self.seat_hint.setWordWrap(True)
+        self.seat_hint.hide(); layout.addWidget(self.seat_hint)
+        if hasattr(self.backend, 'seatChanged'):
+            self.backend.seatChanged.connect(self.show_seat_hint)
         if hasattr(self.backend, 'executionChanged'):
             self.backend.executionChanged.connect(self.execution_changed)
         else:
@@ -290,6 +296,7 @@ class ChatPanel(QWidget):
         self.execution.setCurrentIndex(1 if remote else 0)
         self.execution.setToolTip(self.backend.server_origin + '\n' + tr('Nachrichten und ausdrücklich ausgewählte Textanhänge werden an diesen Server übertragen.') if remote else tr('Dieses Gerät'))
         self.server_retry.setVisible(remote)
+        self.show_seat_hint()
         self.server_model.setVisible(remote)
         self.server_model.setEnabled(not self.backend.busy)
         self.mode.setEnabled(not remote and not self.backend.busy)
@@ -297,6 +304,11 @@ class ChatPanel(QWidget):
         self.dont_ask.setEnabled(not remote)
         self.execution.setEnabled(not self.backend.busy)
         self.update_attachment_setup()
+
+    def show_seat_hint(self):
+        notice = self.backend.seat_notice() if hasattr(self.backend, 'seat_notice') else ''
+        self.seat_hint.setText(notice)
+        self.seat_hint.setVisible(bool(notice))
 
     def show_server_models(self, rows):
         self.server_model.clear();self.server_model.addItem(tr('Serverstandard'),'')

@@ -44,6 +44,8 @@ class SearchController(QObject):
         self.backend.settings = self.settings
         if hasattr(self.backend, 'executionChanged'):
             self.backend.executionChanged.connect(self.stateChanged)
+        if hasattr(self.backend, 'seatChanged'):
+            self.backend.seatChanged.connect(self.stateChanged)
         from rich_controller import RichController
         self.rich = panel.rich if panel else RichController(self.backend, self, file_results=True)
         if not panel: self.rich.submitted.connect(self.submit_view)
@@ -163,6 +165,8 @@ class SearchController(QObject):
     theme = Property('QVariantMap', lambda self: self._theme, notify=themeChanged)
     execution = Property(str, lambda self: getattr(self.backend, 'execution', 'local'), notify=stateChanged)
     serverOrigin = Property(str, lambda self: getattr(self.backend, 'server_origin', ''), notify=stateChanged)
+    # One calm line while the server conversation has no key of the person's own (DesktopBackend.seat_notice).
+    seatNotice = Property(str, lambda self: self.backend.seat_notice() if hasattr(self.backend, 'seat_notice') else '', notify=stateChanged)
     mode = Property(str, lambda self: self._mode, notify=stateChanged)
     autoApprove = Property(bool, lambda self: self._auto_approve, notify=stateChanged)
     learn = Property(bool, lambda self: self._learn, notify=stateChanged)

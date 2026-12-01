@@ -84,6 +84,8 @@ def accept_pairing(uri, capabilities=None):
         if client.CONFIG.exists():
             raise ValueError("Eine vorhandene Verbindung wird nicht ersetzt.")
         config = client.pairing_request(uri, "approve", capabilities)
+        # The person's own key of the conversation goes to a file of its own, never into `connection.json`.
+        seat = client.take_seat(config)
         UUID(config["device_id"])
         if not all(
             isinstance(config.get(k), str) and 32 <= len(config[k]) <= 200 for k in ("token", "backup_token")
@@ -99,6 +101,10 @@ def accept_pairing(uri, capabilities=None):
             enabled="system_read" in config.get("capabilities", []),
         )
         client.save_private(client.CONFIG, json.dumps(config))
+        try:
+            client.save_seat(config, seat)
+        except OSError:
+            pass  # Paired all the same: the conversation then sends with the device token and says so.
     sync_errors = []
     try:
         from sync_settings import prepare_connection

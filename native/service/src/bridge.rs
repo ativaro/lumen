@@ -760,19 +760,121 @@ fn seconds(request: &Value) -> Duration {
     )
 }
 
+fn uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// The requests that may carry the seat key: creating a task, the ticket of an app session, and the person's
+/// decision on a proposal or a service call of a task (`/bridge/tasks/<id>/approvals/proposal|call/<id>`).
+fn seat_path(path: &str) -> bool {
+    matches!(path, "/bridge/tasks" | "/bridge/apps/session-ticket")
+        || matches!(
+            path.split('/').collect::<Vec<_>>()[..],
+            ["", "bridge", "tasks", task, "approvals", "proposal" | "call", id] if uuid(task) && uuid(id)
+        )
+}
+
+/// A request the person makes in the desktop application: sent with her seat key when the desktop holds one
+/// (`state` "used"), with the device token when it holds none ("missing"), or when the Server answers the key with
+/// a 401 ("rejected": the key was replaced elsewhere, the Server is older or rolled back and knows no keys, or the
+/// device was revoked, in which case the token is refused as well and that second 401 is the answer). A 401 comes
+/// before the Server did anything, so the one repeat cannot create the task or the ticket twice. Every other
+/// answer is the key's answer, an error included: a failure is not "the key is missing". What the key does not get
+/// is unwatched, as before it.
+async fn seated(
+    connection: &Connection,
+    key: Option<String>,
+    path: &str,
+    body: Option<Vec<u8>>,
+    t: Duration,
+) -> Result<(Reply, &'static str), Failure> {
+    let Some(key) = key else {
+        return Ok((request(connection, path, body, t).await?, "missing"));
+    };
+    let with_key = Connection {
+        server: connection.server.clone(),
+        token: key,
+        ca_file: connection.ca_file.clone(),
+        home: connection.home.clone(),
+    };
+    let reply = request(&with_key, path, body.clone(), t).await?;
+    if reply.status != 401 {
+        return Ok((reply, "used"));
+    }
+    Ok((request(connection, path, body, t).await?, "rejected"))
+}
+
+/// `bridge.request` with `seat`: for the requests of the person's own desktop only, from the pairing and the
+/// key of the service's own folder; the request chooses neither server, token nor file. `Err`: its answer.
+async fn seat_request(
+    own: &crate::seat::Own,
+    request: &Value,
+    path: &str,
+    body: Option<Vec<u8>>,
+) -> Result<Value, &'static str> {
+    if request["seat"] != json!(true) || body.is_none() || !seat_path(path) {
+        return Err("invalid_request");
+    }
+    if !crate::seat::proof_ok(own, request["proof"].as_str().unwrap_or_default()) {
+        return Err("not_allowed");
+    }
+    let link = crate::seat::link(own).ok_or("invalid_request")?;
+    // The request names the pairing it means, only so that a changed pairing is noticed, never to choose one.
+    if request["server"].as_str() != Some(link.server.as_str()) {
+        return Err("invalid_request");
+    }
+    let connection = Connection {
+        server: link.server.clone(),
+        token: link.token.clone(),
+        ca_file: link.ca_file.clone(),
+        home: std::env::var_os("HOME").map(Into::into),
+    };
+    let key = crate::seat::key(own, &link);
+    Ok(
+        match seated(&connection, key, path, body, seconds(request)).await {
+            Ok((reply, state)) => {
+                let mut answer = reply.answer();
+                answer["seat"] = json!(state);
+                answer
+            }
+            Err(failure) => failure.answer(),
+        },
+    )
+}
+
 /// Answers one `bridge.*` request on its connection.
 pub async fn serve(stream: tokio::net::UnixStream, request: Value) {
+    serve_as(stream, request, &crate::seat::Own::process()).await;
+}
+
+/// `serve` with what the service knows of itself (the seat key's folder and proof) given.
+async fn serve_as(stream: tokio::net::UnixStream, request: Value, own: &crate::seat::Own) {
     let connection = Connection::of(&request);
     let (mut read, mut write) = stream.into_split();
     let answer = match request["op"].as_str().unwrap_or_default() {
         "bridge.request" => {
             let body = request["body"].as_str().map(|b| b.as_bytes().to_vec());
             let path = request["path"].as_str().unwrap_or_default();
-            match self::request(&connection, path, body, seconds(&request)).await {
-                Ok(reply) => reply.answer(),
-                Err(failure) => failure.answer(),
+            if request.get("seat").is_some() {
+                seat_request(own, &request, path, body)
+                    .await
+                    .unwrap_or_else(|error| json!({ "error": error }))
+            } else {
+                match self::request(&connection, path, body, seconds(&request)).await {
+                    Ok(reply) => reply.answer(),
+                    Err(failure) => failure.answer(),
+                }
             }
         }
+        // Whether this desktop holds a usable seat key, for the server the request names; the key never leaves.
+        "bridge.seat" => json!({"seat": crate::seat::link(own)
+            .filter(|link| request["server"].as_str() == Some(link.server.as_str()))
+            .and_then(|link| crate::seat::key(own, &link))
+            .is_some()}),
         "bridge.trust" => match trusted(&connection.ca_file, connection.home.as_deref()).await {
             Ok((certificates, only)) => json!({"pem": pem(&certificates), "only": only}),
             Err(failure) => failure.answer(),
@@ -923,6 +1025,8 @@ mod tests {
     struct Script {
         answer: Vec<u8>,
         hold: bool,
+        /// What a request that carries the seat key is answered with instead (a server that refuses keys).
+        to_key: Option<Vec<u8>>,
     }
 
     fn reply(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
@@ -993,8 +1097,12 @@ mod tests {
                     let mut body = vec![0; length];
                     stream.read_exact(&mut body).await.unwrap();
                     head.push_str(&String::from_utf8_lossy(&body));
-                    let _ = seen.send(head);
-                    let _ = stream.get_mut().write_all(&script.answer).await;
+                    let answer = match &script.to_key {
+                        Some(answer) if head.contains(&format!("Bearer {SEAT_KEY}")) => answer,
+                        _ => &script.answer,
+                    };
+                    let _ = seen.send(head.clone());
+                    let _ = stream.get_mut().write_all(answer).await;
                     let _ = stream.get_mut().flush().await;
                     if script.hold {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1028,6 +1136,7 @@ mod tests {
                 b"{\"ok\":true}",
             ),
             hold: false,
+            to_key: None,
         };
         let (server, mut heads) = fake(&certificates, script).await;
         let c = connection(&server, certificates.path("ca.pem"));
@@ -1079,6 +1188,7 @@ mod tests {
             let script = Script {
                 answer: reply(status, headers, b"{\"detail\":\"refused\"}"),
                 hold: false,
+                to_key: None,
             };
             let (server, mut heads) = fake(&certificates, script).await;
             let c = connection(&server, certificates.path("ca.pem"));
@@ -1100,6 +1210,7 @@ mod tests {
         let script = Script {
             answer: reply("200 OK", "", &large),
             hold: false,
+            to_key: None,
         };
         let (server, _heads) = fake(&certificates, script).await;
         let c = connection(&server, certificates.path("ca.pem"));
@@ -1111,6 +1222,7 @@ mod tests {
         let script = Script {
             answer: reply("200 OK", "", &large[1..]),
             hold: false,
+            to_key: None,
         };
         let (server, _heads) = fake(&certificates, script).await;
         let c = connection(&server, certificates.path("ca.pem"));
@@ -1119,6 +1231,7 @@ mod tests {
         let script = Script {
             answer: Vec::new(),
             hold: true,
+            to_key: None,
         };
         let (server, _heads) = fake(&certificates, script).await;
         let c = connection(&server, certificates.path("ca.pem"));
@@ -1133,6 +1246,7 @@ mod tests {
         let script = Script {
             answer: Vec::new(),
             hold: false,
+            to_key: None,
         };
         let (server, _heads) = fake(&certificates, script).await;
         let c = connection(&server, certificates.path("ca.pem"));
@@ -1148,6 +1262,7 @@ mod tests {
         let script = Script {
             answer: reply("200 OK", "", b"{}"),
             hold: false,
+            to_key: None,
         };
         let (server, _heads) = fake(&certificates, script).await;
         let other = connection(&server, certificates.path("other.pem"));
@@ -1201,6 +1316,7 @@ mod tests {
         let answer = || Script {
             answer: reply("200 OK", "", b"{}"),
             hold: false,
+            to_key: None,
         };
         let (server, _heads) = presenting(&certificates, "self", answer()).await;
         let pinned = connection(&server, certificates.path("self.pem"));
@@ -1335,6 +1451,362 @@ mod tests {
         seen
     }
 
+    const SEAT_KEY: &str = "synthetic-seat-key-0123456789-abcdefghijklmnop";
+    const PAIRED_TOKEN: &str = "synthetic-device-token-0123456789-abcdefghi";
+    const SEAT_DEVICE: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964ff";
+    const PROOF: &str = "proof-of-this-run";
+    const TASK: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964aa";
+    const DECISION: &str = "6f9619ff-8b86-d011-b42d-00cf4fc964bb";
+
+    /// Runs one request through `serve_as` with what the service knows of itself.
+    async fn receive_as(request: Value, own: crate::seat::Own) -> Vec<Value> {
+        let (client, service) = tokio::net::UnixStream::pair().unwrap();
+        let work = tokio::spawn(async move { serve_as(service, request, &own).await });
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let mut seen = Vec::new();
+        while let Ok(Some(text)) = lines.next_line().await {
+            seen.push(serde_json::from_str(&text).unwrap());
+        }
+        work.await.unwrap();
+        seen
+    }
+
+    /// The service's own folder: the pairing for `server`, and with `key` the seat key beside it, both private.
+    fn own_with(certificates: &Certificates, server: &str, key: bool) -> crate::seat::Own {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = certificates.folder.join("config");
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, value: Value| {
+            let path = folder.join(name);
+            std::fs::write(&path, value.to_string()).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write(
+            "connection.json",
+            json!({"server": server, "device_id": SEAT_DEVICE, "token": PAIRED_TOKEN,
+                "ca_file": certificates.path("ca.pem")}),
+        );
+        if key {
+            write(
+                "seat.json",
+                json!({"server": server, "device_id": SEAT_DEVICE, "seat_token": SEAT_KEY}),
+            );
+        } else {
+            let _ = std::fs::remove_file(folder.join("seat.json"));
+        }
+        crate::seat::Own {
+            config: Some(folder),
+            proof: Some(PROOF.into()),
+        }
+    }
+
+    /// What a Python caller sends: the connection it read (server, token, CA), the request, and the proof.
+    fn seated_request(server: &str, certificates: &Certificates, path: &str) -> Value {
+        json!({"op": "bridge.request", "server": server, "token": "the-callers-own-token",
+            "ca_file": certificates.path("ca.pem"), "path": path, "body": "{\"prompt\":\"x\"}",
+            "timeout": 3, "seat": true, "proof": PROOF})
+    }
+
+    async fn script(
+        certificates: &Certificates,
+        status: &str,
+        body: &[u8],
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        fake(
+            certificates,
+            Script {
+                answer: reply(status, "content-type: application/json\r\n", body),
+                hold: false,
+                to_key: None,
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn the_persons_request_goes_with_the_key_of_the_services_own_pairing_and_the_key_never_comes_back()
+     {
+        let certificates = Certificates::new("seat-used");
+        let (server, mut heads) = script(&certificates, "200 OK", b"{\"id\":\"t\"}").await;
+        let own = own_with(&certificates, &server, true);
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(200), json!("used"))
+        );
+        let head = heads.recv().await.unwrap();
+        assert!(
+            head.contains(&format!("authorization: Bearer {SEAT_KEY}\r\n")),
+            "{head}"
+        );
+        assert!(
+            !head.contains("the-callers-own-token") && !head.contains(PAIRED_TOKEN),
+            "{head}"
+        );
+        assert!(heads.try_recv().is_err());
+        assert!(!lines[0].to_string().contains(SEAT_KEY));
+        // Whether there is a key: yes or no, never the key.
+        let own = own_with(&certificates, &server, true);
+        let state = receive_as(json!({"op": "bridge.seat", "server": server}), own).await;
+        assert_eq!(state[0]["seat"], json!(true));
+        assert!(!state[0].to_string().contains(SEAT_KEY));
+        let own = own_with(&certificates, &server, true);
+        let other = receive_as(
+            json!({"op": "bridge.seat", "server": "https://other.test"}),
+            own,
+        )
+        .await;
+        assert_eq!(other[0]["seat"], json!(false));
+        let own = own_with(&certificates, &server, false);
+        let without = receive_as(json!({"op": "bridge.seat", "server": server}), own).await;
+        assert_eq!(without[0]["seat"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn a_request_cannot_choose_where_the_key_goes_and_needs_the_proof_of_this_run() {
+        let certificates = Certificates::new("seat-chosen");
+        let (server, mut heads) = script(&certificates, "200 OK", b"{}").await;
+        let (elsewhere, mut elsewhere_heads) = script(&certificates, "200 OK", b"{}").await;
+        // Naming another server, however it is dressed, is refused and sends nothing, and so is a wrong, an old
+        // or a missing proof, or a pairing the service does not have.
+        let mut cases = Vec::new();
+        cases.push(seated_request(&elsewhere, &certificates, "/bridge/tasks"));
+        for proof in [
+            json!("wrong"),
+            json!(""),
+            json!(null),
+            json!("proof-of-this-run "),
+        ] {
+            let mut request = seated_request(&server, &certificates, "/bridge/tasks");
+            request["proof"] = proof;
+            cases.push(request);
+        }
+        let mut without = seated_request(&server, &certificates, "/bridge/tasks");
+        without.as_object_mut().unwrap().remove("proof");
+        cases.push(without);
+        for request in cases {
+            let own = own_with(&certificates, &server, true);
+            let lines = receive_as(request.clone(), own).await;
+            assert!(
+                lines[0]["error"] == json!("invalid_request")
+                    || lines[0]["error"] == json!("not_allowed"),
+                "{request}"
+            );
+            assert!(lines[0].get("status").is_none());
+        }
+        let own = crate::seat::Own {
+            config: Some(certificates.folder.join("nowhere")),
+            proof: Some(PROOF.into()),
+        };
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(lines[0]["error"], json!("invalid_request"));
+        assert!(
+            heads.try_recv().is_err() && elsewhere_heads.try_recv().is_err(),
+            "nothing reached a server"
+        );
+        // The caller's own token and CA file do not matter: without a key the service sends its pairing's token.
+        let own = own_with(&certificates, &server, false);
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(lines[0]["seat"], json!("missing"));
+        let head = heads.recv().await.unwrap();
+        assert!(
+            head.contains(&format!("authorization: Bearer {PAIRED_TOKEN}\r\n")),
+            "{head}"
+        );
+        assert!(
+            !head.contains("the-callers-own-token") && !head.contains(SEAT_KEY),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_desktop_without_a_key_works_against_any_server_with_the_device_token_alone() {
+        // The desktop update comes before the Server's (and before the person connects once more): with no
+        // key, the task, the ticket and a decision all go with the pairing's token, as an older Server expects.
+        let certificates = Certificates::new("seat-none");
+        let (server, mut heads) = script(&certificates, "200 OK", b"{}").await;
+        let decision = format!("/bridge/tasks/{TASK}/approvals/call/{DECISION}");
+        for path in [
+            "/bridge/tasks",
+            "/bridge/apps/session-ticket",
+            decision.as_str(),
+        ] {
+            let own = own_with(&certificates, &server, false);
+            let lines = receive_as(seated_request(&server, &certificates, path), own).await;
+            assert_eq!(
+                (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+                (json!(200), json!("missing")),
+                "{path}"
+            );
+            let head = heads.recv().await.unwrap();
+            assert!(
+                head.contains(&format!("authorization: Bearer {PAIRED_TOKEN}\r\n"))
+                    && !head.contains(SEAT_KEY),
+                "{head}"
+            );
+        }
+        // And a service that has no service folder at all (no pairing) sends nothing.
+        let own = crate::seat::Own {
+            config: None,
+            proof: Some(PROOF.into()),
+        };
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(lines[0]["error"], json!("invalid_request"));
+        assert!(heads.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_401_for_the_key_sends_the_request_once_more_with_the_device_token() {
+        let general = reply(
+            "401 Unauthorized",
+            "content-type: application/json\r\n",
+            "{\"detail\":\"Gerät nicht verbunden oder Zugriff beendet.\"}".as_bytes(),
+        );
+        // A Server that knows no keys (older, or rolled back) refuses the key with its general 401 and takes the
+        // device token: the request goes through, once with the key and once with the pairing's token.
+        let certificates = Certificates::new("seat-old-server");
+        let (server, mut heads) = fake(
+            &certificates,
+            Script {
+                answer: reply(
+                    "200 OK",
+                    "content-type: application/json\r\n",
+                    b"{\"id\":\"t\"}",
+                ),
+                hold: false,
+                to_key: Some(general.clone()),
+            },
+        )
+        .await;
+        let own = own_with(&certificates, &server, true);
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(200), json!("rejected"))
+        );
+        assert!(
+            heads
+                .recv()
+                .await
+                .unwrap()
+                .contains(&format!("Bearer {SEAT_KEY}"))
+        );
+        assert!(
+            heads
+                .recv()
+                .await
+                .unwrap()
+                .contains(&format!("Bearer {PAIRED_TOKEN}"))
+        );
+        assert!(heads.try_recv().is_err());
+        // A revoked device is refused with the key and with the token: two 401, nothing more.
+        let certificates = Certificates::new("seat-revoked");
+        let (server, mut heads) = fake(
+            &certificates,
+            Script {
+                answer: general,
+                hold: false,
+                to_key: None,
+            },
+        )
+        .await;
+        let own = own_with(&certificates, &server, true);
+        let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(401), json!("rejected"))
+        );
+        heads.recv().await.unwrap();
+        assert!(
+            heads
+                .recv()
+                .await
+                .unwrap()
+                .contains(&format!("Bearer {PAIRED_TOKEN}"))
+        );
+        assert!(heads.try_recv().is_err(), "a third request");
+        // Any other answer is the key's answer, an error too: no second request.
+        for (name, status, body) in [
+            ("seat-forbidden", "403 Forbidden", "{\"detail\":\"x\"}"),
+            ("seat-conflict", "409 Conflict", "{}"),
+            ("seat-failure", "500 Internal Server Error", "{}"),
+        ] {
+            let certificates = Certificates::new(name);
+            let (server, mut heads) = script(&certificates, status, body.as_bytes()).await;
+            let own = own_with(&certificates, &server, true);
+            let lines =
+                receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
+            assert_eq!(lines[0]["seat"], json!("used"), "{name}");
+            assert_eq!(
+                lines[0]["status"].as_u64().unwrap().to_string(),
+                status[..3],
+                "{name}"
+            );
+            heads.recv().await.unwrap();
+            assert!(heads.try_recv().is_err(), "{name}: a second request");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ticket_and_a_decision_may_carry_the_key_and_nothing_else_may() {
+        let certificates = Certificates::new("seat-paths");
+        let (server, mut heads) = script(&certificates, "200 OK", b"{}").await;
+        let decision = format!("/bridge/tasks/{TASK}/approvals/proposal/{DECISION}");
+        let call = format!("/bridge/tasks/{TASK}/approvals/call/{DECISION}");
+        for path in [
+            "/bridge/apps/session-ticket",
+            decision.as_str(),
+            call.as_str(),
+        ] {
+            let own = own_with(&certificates, &server, true);
+            let lines = receive_as(seated_request(&server, &certificates, path), own).await;
+            assert_eq!(
+                (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+                (json!(200), json!("used")),
+                "{path}"
+            );
+            let head = heads.recv().await.unwrap();
+            assert!(
+                head.starts_with(&format!("POST {path} HTTP/1.1\r\n")),
+                "{head}"
+            );
+            assert!(
+                head.contains(&format!("authorization: Bearer {SEAT_KEY}\r\n"))
+                    && !head.contains(PAIRED_TOKEN),
+                "{head}"
+            );
+        }
+        let near = format!("/bridge/tasks/{TASK}/approvals/other/{DECISION}");
+        let bad = format!("/bridge/tasks/not-an-id/approvals/proposal/{DECISION}");
+        let deeper = format!("{decision}/more");
+        for path in [
+            "/bridge/me",
+            "/bridge/tasks/x",
+            "/mcp/",
+            "/bridge/tasks?x=1",
+            "/bridge/apps/session-renew",
+            "/api/auth/desktop/exchange",
+            "/bridge/sync",
+            "/bridge/tasks/",
+            "/bridge/disconnect",
+            near.as_str(),
+            bad.as_str(),
+            deeper.as_str(),
+        ] {
+            let own = own_with(&certificates, &server, true);
+            let lines = receive_as(seated_request(&server, &certificates, path), own).await;
+            assert_eq!(lines[0]["error"], json!("invalid_request"), "{path}");
+        }
+        let own = own_with(&certificates, &server, true);
+        let mut read = seated_request(&server, &certificates, "/bridge/tasks");
+        read["body"] = Value::Null;
+        assert_eq!(
+            receive_as(read, own).await[0]["error"],
+            json!("invalid_request")
+        );
+        assert!(heads.try_recv().is_err(), "nothing else reached the server");
+    }
+
     #[tokio::test]
     async fn a_download_streams_into_a_new_file_and_leaves_nothing_on_failure() {
         let certificates = Certificates::new("download");
@@ -1342,6 +1814,7 @@ mod tests {
         let script = Script {
             answer: reply("200 OK", "", &payload),
             hold: false,
+            to_key: None,
         };
         let (server, mut heads) = fake(&certificates, script).await;
         let file = certificates.folder.join(".receive-1");
@@ -1397,6 +1870,7 @@ mod tests {
             Script {
                 answer: cut,
                 hold: false,
+                to_key: None,
             },
         )
         .await;
@@ -1413,6 +1887,7 @@ mod tests {
             Script {
                 answer: refusal,
                 hold: false,
+                to_key: None,
             },
         )
         .await;
@@ -1428,6 +1903,7 @@ mod tests {
             Script {
                 answer: held,
                 hold: true,
+                to_key: None,
             },
         )
         .await;

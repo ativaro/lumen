@@ -87,7 +87,7 @@ class SessionTest(unittest.TestCase):
     def setUp(self):
         self.binding = host.Binding(ORIGIN, USER, DEVICE, 'compose')
         self.config = dict(server=ORIGIN, device_id=DEVICE, token='native-only-fixture')
-        self.native_calls, self.web_calls = [], []
+        self.native_calls, self.web_calls, self.native_options = [], [], []
         self.clock = 10
         self.exchange = dict(user_id=USER, device_id=DEVICE, app='compose', access='read',
                              csrf='csrf-fixture', expires=(NOW + timedelta(seconds=900)).isoformat())
@@ -103,6 +103,7 @@ class SessionTest(unittest.TestCase):
 
     def native_request(self, config, path, body=None, **kwargs):
         self.native_calls.append((dict(config), path, body))
+        self.native_options.append((path, kwargs))
         if path == '/bridge/me':
             return dict(id=USER, device_id=DEVICE, capabilities=['translate'])
         if path == '/bridge/apps/session-renew':
@@ -117,6 +118,36 @@ class SessionTest(unittest.TestCase):
 
     def session(self):
         return host.AppSession(self.config, self.binding, now=lambda: NOW, clock=lambda: self.clock)
+
+    def test_only_the_ticket_asks_the_service_to_present_the_persons_key(self):
+        """The key is presented by the service, never passed through here; only the ticket asks for it."""
+        session = self.session(); session.connect()
+        options = dict((path, kwargs) for path, kwargs in self.native_options)
+        self.assertIs(options['/bridge/apps/session-ticket'].get('seat'), True)
+        self.assertFalse(options['/bridge/me'].get('seat'))
+        self.clock = 860
+        session.check()
+        renewals = [kwargs for path, kwargs in self.native_options if path == '/bridge/apps/session-renew']
+        self.assertTrue(renewals and not any(kwargs.get('seat') for kwargs in renewals))
+        self.assertNotIn('native-only-fixture', json.dumps([kwargs for _, kwargs in self.native_options]))
+
+    def test_the_session_keeps_what_the_service_did_with_the_ticket(self):
+        """Every window shows its one calm line from it (seat_notice.py): "used", "missing" or "rejected"."""
+        from lumen_connect import Answer
+        for state in ('used', 'missing', 'rejected'):
+            def request(config, path, body=None, **kwargs):
+                value = self.native_request(config, path, body, **kwargs)
+                if path.endswith('/session-ticket'):
+                    value = Answer(value); value.seat = state
+                return value
+            with patch.object(host.lumen_connect, 'request', side_effect=request):
+                session = self.session(); session.connect()
+            self.assertEqual(session.seat, state)
+        # A service that says nothing (an older one, a fake): unknown, so no line.
+        session = self.session()
+        self.assertIsNone(session.seat)
+        session.connect()
+        self.assertIsNone(session.seat)
 
     def test_exchange_and_me_use_separate_credentials(self):
         session = self.session(); session.connect()

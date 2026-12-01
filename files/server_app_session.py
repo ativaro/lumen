@@ -148,6 +148,9 @@ class AppSession:
         self._generation = 0
         self.uncertain = False
         self.state = 'disconnected'
+        # What the service did with the ticket: "used" (the person's own key), "missing" or "rejected" (issued
+        # with the device token, so that the Server does not count its tasks as hers); None until it is known.
+        self.seat = None
         self.access = 'read'
 
     @property
@@ -244,9 +247,12 @@ class AppSession:
                     or APPS[self.binding.app][1] not in me.get('capabilities', [])):
                 raise SessionError('identity')
             verifier = secrets.token_urlsafe(32)
+            # The service presents the person's own key of this desktop with the ticket when it holds one: only a
+            # session issued with it is hers for the server (its tasks are watched); the key never reaches here.
             ticket = lumen_connect.request(self._config, '/bridge/apps/session-ticket',
-                {'app':self.binding.app, 'challenge':hashlib.sha256(verifier.encode()).hexdigest()}, timeout=10)
+                {'app':self.binding.app, 'challenge':hashlib.sha256(verifier.encode()).hexdigest()}, timeout=10, seat=True)
             if generation != self._generation:raise SessionError('disconnected')
+            self.seat = getattr(ticket, 'seat', None)
             if not re.fullmatch(r'[A-Za-z0-9_-]{43}', ticket.get('ticket', '')):raise SessionError()
             self._ttl(ticket.get('expires'), 30)
             result, headers = self._http('/api/auth/desktop/exchange',
