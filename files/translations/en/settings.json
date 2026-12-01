@@ -156,7 +156,6 @@
   "Fenstern ausweichen": "Dodge windows",
   "Fenster dürfen verdecken": "Windows can cover",
   "Nicht vollständig verfügbar: ": "Partially unavailable: ",
-  "Die Systemintegration kann bei einer Lumen-Systemaktion auch bei ausgeschaltetem Autostart bedarfsweise starten.": "System integration can start on demand for a Lumen system action even when autostart is off.",
   " Uhrzeit": " time",
   "Zeit übernehmen": "Apply time",
   "Übernommen.": "Applied.",
@@ -607,5 +606,6 @@
   "GTK-Stil übernommen.": "GTK style applied.",
   "Der GTK-Stil hat sich geändert. Lade die Auswahl neu.": "The GTK style changed elsewhere. Reload the selection.",
   "GTK hat die Änderung nicht bestätigt. Lade die Einstellungen neu.": "GTK could not confirm the change. Reload the settings.",
-  "Die gespeicherten GTK-Stile unterscheiden sich. Mit „Übernehmen“ gleichst du sie ab.": "The saved GTK styles differ. Choose Apply to use the selected style for both."
+  "Die gespeicherten GTK-Stile unterscheiden sich. Mit „Übernehmen“ gleichst du sie ab.": "The saved GTK styles differ. Choose Apply to use the selected style for both.",
+  "Optional und standardmäßig aus. Läuft als root, solange eingeschaltet, und lässt jeden lokalen Prozess die Systemübersicht lesen und den Systemwächter anstoßen.": "Optional and off by default. While on, it runs as root and lets any local process read the system summary and start the system monitor."
 }
