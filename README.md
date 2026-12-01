@@ -4,6 +4,18 @@ Lumen Desktop is a set of applications for KDE Plasma 6. You can work with files
 
 Already installed? [Find a guide by task](docs/README.md).
 
+<!-- Screenshots pending. Shot list: docs/screenshots/README.md. Remove these comment markers once the images exist.
+
+## See it in action
+
+| | |
+| --- | --- |
+| ![A conversation that quotes the line of a configuration file opened from Files](docs/screenshots/conversation-config.png) | ![A pending tool request waiting for approval before a service restart](docs/screenshots/conversation-approval.png) |
+| ![Lumen Files content search with matches and surrounding text](docs/screenshots/files-content-search.png) | ![Lumen Reader with an outline, a highlight and a margin note](docs/screenshots/reader-annotations.png) |
+| ![Model settings with processing limited to a local service](docs/screenshots/settings-local-only.png) | ![The Troubleshooter after a local check without a model](docs/screenshots/system-troubleshooter.png) |
+
+-->
+
 ## Ask about your desktop
 
 In a local conversation you can ask which provider and model received the request, whether memory is enabled, where a setting lives, and why a specific task failed. Lumen can look up the model's advertised token limits. It reports unavailable account quotas and reset times as unknown. Ask what's new to read the release notes shipped with the running installation.
