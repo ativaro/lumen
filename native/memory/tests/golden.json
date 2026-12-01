@@ -3,7 +3,8 @@
   "server": "lumen-server 50d57c35: rust/src/memory_rank.rs, note_unicode.rs, memory_lifecycle.rs fingerprint, the body check of memory_retrieval.rs, Entry and eligible of worker/encoder.rs",
   "desktop": "lumen-desktop 61ff3bff: files/memory_core.py (search with limit 5000, project \"p\"), lumen_memory.fingerprint, the query check of Memory.snippet; entries valid when Entry(**raw) succeeds",
   "fusion": "25.11.2026: the fused orders of random-3, random-6, random-12 and random-15 come from lumen-memory, where a row scored below 0.35 keeps its word rank only with the whole query or two thirds of its terms",
-  "compound": "Alphabetic hyphen compounds additionally match their component words, after the literal title in exact-title."
+  "compound": "Alphabetic hyphen compounds additionally match their component words, after the literal title in exact-title.",
+  "related": "30.11.2026: the orders of exact-title come from lumen-memory, where a word also matches a related one (the first six characters of one reappear in the other): the row \"kaffee maschine\" joins for \"Kaffee-Maschine reinigen\""
  },
  "texts": [
   "",
