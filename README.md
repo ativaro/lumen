@@ -114,6 +114,18 @@ Memory has separate controls for recalling stored entries, learning from convers
 
 [All desktop guides](docs/README.md)
 
+## How Lumen is built
+
+<!-- DRAFT. Replace every [OPEN: …] with a confirmed fact or delete the sentence before publishing. -->
+
+Lumen is developed by [OPEN: who, for example "one developer"] since [OPEN: start date]. Most of the code is written with OpenAI Codex, and some with Claude. The commit history shows this: commits by `opencode-agent` and `Codex` come from agent sessions, and `Co-Authored-By: Claude` marks commits written with Claude.
+
+**Review.** [OPEN: who reviews each change before it reaches `main`, and what that review covers, for example reading the diff, running the app, checking the security notes.]
+
+**Testing.** `scripts/test-desktop.sh` runs every test file (233 in `files/`, 12 in `tests/`) in a throwaway home folder with its own session bus and fails a file that leaves a process behind. The same script is the CI gate in `.forgejo/workflows/desktop-gate.yml`, which also checks the Rust lock files with `cargo audit`. That workflow runs on the project's Forgejo instance, not on GitHub. [OPEN: whether every release passes this gate, and which manual checks you do, on which hardware and Plasma version.]
+
+**Source.** [OPEN: where development happens and how changes reach this repository, for example "developed in a private repository; reviewed releases are published here".]
+
 ## Repository layout
 
 Lumen's own code and assets:
