@@ -51,19 +51,14 @@ A CI image needs: Python 3 with pytest 9, PySide6 with Qt WebEngine, PyGObject
 (GLib/Gio typelibs), Pillow, NumPy, dbus-python and markdown-it-py; dbus
 (`dbus-run-session`), git, openssl, ffmpeg, desktop-file-utils, tesseract with
 German and English data, coreutils and `/usr/bin/python3`; Rust with cargo and a
-C toolchain for the two native builds; cargo-audit and npm for the workflow's
+C toolchain for the two native builds; cargo-audit and npm for a
 dependency audit (a step of its own, with network access); the Liberation and DejaVu fonts (the PDF
 engine's substitutes), the Breeze icon theme, the AT-SPI typelib and the
 `de_DE.UTF-8` locale. rclone and a desktop with kio-fuse are optional; the tests
 that need them say so when they skip. Run as an
 unprivileged user (Qt WebEngine and the permission tests expect one) and give the
 container a larger `/dev/shm` (e.g. `--shm-size=1g`). `packaging/ci/Dockerfile`
-builds that image (see the pinned image in the workflow), and
-`.forgejo/workflows/desktop-gate.yml` runs the gate in it on the cluster's Forgejo
-runner for every push and pull request. Pulling the private image needs the
-repository variable `DESKTOP_CI_REGISTRY` (registry hostname) and the secrets
-`REGISTRY_USERNAME` and `REGISTRY_PASSWORD`. After a rebuild,
-push the image and pin its new digest in the workflow.
+builds that image.
 
 For connected-device file checksums, build and run the native test against its temporary share:
 
