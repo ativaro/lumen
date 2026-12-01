@@ -137,15 +137,16 @@ Lumen's own code and assets:
 | `native/` | C++ and Rust programs: the topbar, file and desktop integration (`file-dialog/`), the desktop service (`service/`), the document reader (`document-core/`), memory search, sentence encoder, persona and engine control. Build scripts are `native/build-*.sh`. |
 | `plasmoid/`, `clipboard-plasmoid/`, `jobs-plasmoid/` | Plasma widgets. |
 | `data/`, `desktop/`, `icons/` | Desktop entries, shortcut and service definitions, the KWin script, themes, wallpapers and icons. Third-party artwork is credited in `desktop/CREDITS.md`. |
-| `system/`, `systemd/` | The system helper `lumen-agentd`, the watchdog and their systemd and D-Bus files. |
+| `system/`, `systemd/` | The optional system helper `lumen-agentd` (off by default), the watchdog and their systemd and D-Bus files. |
 | `opencode-command/`, `opencode-skill/`, `shell/` | Commands, skills and shell integration added to OpenCode and your shell. |
 | `packaging/`, `distro/` | Arch package, AUR draft, install transaction and license tooling. |
+| `contrib/` | Optional extras that no installer runs. |
 | `tests/`, `scripts/` | Desktop checks and the test runner `scripts/test-desktop.sh`. |
 | `docs/` | Guides by task. |
 
 Bundled dependencies: `native/document-core/vendor/` and `native/service/vendor/` contain the Rust crates that `Cargo.lock` pins, copied so the build works offline. Cargo checks each crate against the checksums recorded in its `.cargo-checksum.json`. They account for about 13,500 of the 15,000 tracked files. Their licenses are listed in [Third-party notices](THIRD_PARTY_NOTICES.md).
 
-`install-system.sh` and `etc/sudoers.d/` are an optional, manual tweak. Neither installer runs them. Run as root, the script lets sudo reuse your password for 15 minutes across terminals and background processes and adds a graphical password prompt to `/etc/sudo.conf`. `--uninstall` removes the sudoers file but leaves the `/etc/sudo.conf` line.
+`contrib/sudo-cache/` holds an optional, manual sudo tweak. Neither installer runs it. See [contrib/sudo-cache/README.md](contrib/sudo-cache/README.md) for what it changes and why you probably do not need it.
 
 ## License
 

@@ -109,13 +109,28 @@ The Arch package installs under `/usr` and `/etc`. In addition to the user-level
 
 | Change | Source | Removed by |
 | --- | --- | --- |
-| System service `lumen-agentd` running as root, with a system D-Bus policy and D-Bus activation. The package does not enable it. Any local process can start it through D-Bus. It offers a system summary, the last watchdog findings and a request to run the watchdog. | [PKGBUILD#L118](packaging/arch/PKGBUILD#L118), [#L191-L194](packaging/arch/PKGBUILD#L191-L194), [#L259-L262](packaging/arch/PKGBUILD#L259-L262), [org.lumen.Agent.conf](system/dbus-1/org.lumen.Agent.conf), [lumen-agentd.py#L1-L19](system/lumen-agentd.py#L1-L19) | Disabled before removal ([lumen.install#L93-L95](packaging/arch/lumen.install#L93-L95)), files removed by `pacman -R` |
-| System timer `lumen-watch.timer`, not enabled. | [PKGBUILD#L193-L194](packaging/arch/PKGBUILD#L193-L194) | Disabled before removal |
-| User units for all accounts in `/usr/lib/systemd/user`, not enabled. | [PKGBUILD#L196-L209](packaging/arch/PKGBUILD#L196-L209), [#L255-L256](packaging/arch/PKGBUILD#L255-L256) | `notify`, `digest`, `nightly` and `jobs` are disabled globally and for logged-in users ([lumen.install#L96-L100](packaging/arch/lumen.install#L96-L100)). `topbar`, `search-ready` and `server-connector` are not in that list. Files removed by `pacman -R`. |
-| Login items in `/etc/xdg/autostart` for every user: the KRunner plugin and the file version watcher. | [PKGBUILD#L185-L188](packaging/arch/PKGBUILD#L185-L188) | `pacman -R` |
-| Folder `/var/lib/lumen`. | [PKGBUILD#L276](packaging/arch/PKGBUILD#L276) | Kept with its contents ([lumen.install#L103-L106](packaging/arch/lumen.install#L103-L106)) |
+| System service `lumen-agentd` running as root, with a system D-Bus policy. Off by default and not started on demand: it runs only after you turn it on (see [Optional extras](#optional-extras)). | [PKGBUILD#L117](packaging/arch/PKGBUILD#L117), [#L191](packaging/arch/PKGBUILD#L191), [#L258-L261](packaging/arch/PKGBUILD#L258-L261), [org.lumen.Agent.conf](system/dbus-1/org.lumen.Agent.conf), [lumen-agentd.py#L1-L19](system/lumen-agentd.py#L1-L19) | Disabled before removal ([lumen.install#L97-L98](packaging/arch/lumen.install#L97-L98)), files removed by `pacman -R` |
+| System timer `lumen-watch.timer`, not enabled. | [PKGBUILD#L192-L193](packaging/arch/PKGBUILD#L192-L193) | Disabled before removal |
+| User units for all accounts in `/usr/lib/systemd/user`, not enabled. | [PKGBUILD#L195-L207](packaging/arch/PKGBUILD#L195-L207), [#L254-L255](packaging/arch/PKGBUILD#L254-L255) | `notify`, `digest`, `nightly` and `jobs` are disabled globally and for logged-in users ([lumen.install#L99-L103](packaging/arch/lumen.install#L99-L103)). `topbar`, `search-ready` and `server-connector` are not in that list. Files removed by `pacman -R`. |
+| Login items in `/etc/xdg/autostart` for every user: the KRunner plugin and the file version watcher. | [PKGBUILD#L184-L187](packaging/arch/PKGBUILD#L184-L187) | `pacman -R` |
+| Folder `/var/lib/lumen`. | [PKGBUILD#L275](packaging/arch/PKGBUILD#L275) | Kept with its contents ([lumen.install#L106-L109](packaging/arch/lumen.install#L106-L109)) |
 
 The package changes no user settings during installation. The OpenCode entry is added when a user runs `lumen-setup`. Run `lumen-setup --uninstall` as that user before `sudo pacman -R lumen`.
+
+### Optional extras
+
+Neither installer enables these. Turn them on only if you want them.
+
+**System integration (`lumen-agentd`, package only).** A small service that runs as root. While it runs, any local process can read a system summary (CPU, memory, disk, GPU, failed units) and the last watchdog findings, and can ask it to run the system watchdog once. Settings → Services & reports uses it to start a system check. Without it, Lumen works normally and the check button tells you the service is off.
+
+```sh
+sudo systemctl enable --now lumen-agentd.service   # turn on
+sudo systemctl disable --now lumen-agentd.service  # turn off
+```
+
+You can also switch it in Settings → Services & reports. Versions before this change could start it on demand through D-Bus. That activation file is gone, so a service you never enabled stays off after the upgrade.
+
+**Global sudo cache (`contrib/sudo-cache/`).** A manual tweak for people who let OpenCode run `sudo`. It makes sudo remember your password for your whole user for 15 minutes, so every process you run can use sudo without asking in that time. Lumen does not need it. Read [contrib/sudo-cache/README.md](contrib/sudo-cache/README.md) before you use it.
 
 ## Interface language
 
