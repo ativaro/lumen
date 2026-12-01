@@ -1,0 +1,265 @@
+# Maintainer: [OFFEN: Name <E-Mail>]
+#
+# AUR package for Lumen Desktop. Draft: build it with makepkg and check it with
+# namcap before the first upload. distro/aur/make-aur.sh fills _commit and
+# sha256sums for the release tag. Keep package() in step with packaging/arch/PKGBUILD.
+
+pkgname=lumen-desktop
+pkgver=1.2.0.241
+pkgrel=1
+# Release tag v1.2.0-241: the last component of pkgver is the release build.
+_tag="v${pkgver%.*}-${pkgver##*.}"
+# Commit that _tag points to. Lumen records it as the installed source revision.
+_commit=0000000000000000000000000000000000000000
+_srcdir="lumen-${_tag#v}"
+pkgdesc="KDE Plasma 6 apps for files, documents, audio and system checks, with an optional AI assistant"
+arch=('x86_64' 'aarch64')
+url="https://github.com/ativaro/lumen"
+license=('GPL-3.0-only' 'MIT' 'Apache-2.0' 'ISC' 'BSD-2-Clause' 'BSD-3-Clause' 'Unicode-3.0' 'Zlib' 'OFL-1.1')
+depends=('bash' 'git' 'python' 'pyside6' 'python-gobject' 'python-pillow' 'python-markdown-it-py' 'openssl' 'layer-shell-qt' 'libdbusmenu-glib' 'qt6-declarative' 'kirigami' 'plasma-workspace' 'union' 'kitemmodels' 'kwindowsystem' 'kglobalaccel' 'kconfig' 'kservice' 'kio' 'ki18n' 'kdnssd' 'kxmlgui' 'kcmutils' 'kcolorscheme' 'kdecoration' 'kiconthemes' 'ksvg' 'fontconfig' 'libxkbcommon' 'libcanberra' 'gtk3' 'gsettings-desktop-schemas' 'libarchive' 'qt6-svg' 'libxcursor' 'libx11' 'libxrandr' 'sqlite' 'dbus' 'udisks2' 'libnm>=1.40' 'systemd' 'gst-plugins-good' 'gst-plugin-pipewire' 'ffmpeg' 'xdg-desktop-portal-kde')
+makedepends=('cmake' 'layer-shell-qt' 'libdbusmenu-glib' 'pkgconf' 'python' 'qt6-base' 'qt6-declarative' 'rust')
+optdepends=(
+    'bubblewrap: isolated browser sessions for the connected Lumen server'
+    'nodejs: optional Playwright browser automation runtime'
+    'npm: install the pinned optional browser automation dependencies'
+    'qt6-webengine: Shared Lumen Server apps'
+    'rclone: Cloud account login and file access in Lumen Files'
+    'fuse3: Cloud filesystems in Lumen Files'
+    'opencode: AI engine (or existing standalone OpenCode installation)'
+    'whisper-cpp: existing offline dictation engine (or use the setup wizard)'
+    'pipewire-audio: microphone recording for offline dictation'
+    'polkit: native authorization for optional setup packages'
+    'restic: encrypted device backups to the connected Lumen server'
+    'cmake: optional user-local speech engine build in the setup wizard'
+    'gcc: optional user-local speech engine build in the setup wizard'
+    'make: optional user-local speech engine build in the setup wizard'
+    'qt6-tools: KWin window layout through qdbus6'
+    'libnotify: watchdog/digest notifications'
+    'nvidia-utils: GPU metrics'
+    'lm_sensors: native temperature, fan and power readings'
+    'python-dbus: KRunner, screen companion and native Lumen shortcut settings'
+    'dolphin: service menu integration'
+    'wireplumber: native volume controls in the Lumen bar'
+    'libpulse: Lumen Sound mixer, app rules and audio outputs'
+    'networkmanager: native network connections, WLAN, VPN and diagnostics in the Lumen bar'
+    'bluez: Bluetooth device pairing and connections'
+    'libkscreen: display setup and timed resolution and scale previews'
+    'systemsettings: advanced desktop, network and audio settings'
+    'plasma-pa: volume-key handling and on-screen audio indicators in Plasma sessions'
+    'tesseract: local text recognition in images and scans'
+    'tesseract-data-deu: German OCR'
+    'tesseract-data-eng: English OCR'
+    'kio-fuse: Lumen Files network folders (SMB/SFTP/WebDAV/NFS)'
+    'kio-extras: Lumen Files network protocols and recently used locations'
+    'baloo: Browse indexed file tags in Lumen Files'
+    'kde-cli-tools: file properties and native SMB authentication'
+)
+provides=('opencode-lumen')
+# The AUR name "lumen" belongs to an unrelated package. Pacman still refuses to
+# install over a self-built "lumen" package because the files overlap.
+backup=('etc/xdg/autostart/lumen-krunner-runner.desktop')
+install=lumen.install
+# Rust links ring's C objects with a different linker from GCC's LTO plugin.
+options=('!lto')
+source=("lumen-desktop-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz")
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000')
+
+build() {
+    cd "$srcdir/$_srcdir"
+    local stage="$srcdir/stage"
+    rm -rf "$stage"
+    install -d "$stage/usr/bin" "$stage/usr/share/lumen/files"
+    bash native/build-file-integration.sh "$stage/usr/bin/lumen-file-integration" "$stage/usr/share/lumen/files/liblumenshortcutcapture.so"
+    bash native/build-capture.sh "$stage/usr/bin/lumen-window-capture"
+    bash native/build-region.sh "$stage/usr/bin/lumen-region"
+    bash native/build-topbar.sh "$stage/usr/bin/lumen-topbar" "$stage/usr/share/lumen/files/liblumenfrost.so"
+    (
+        # rust-lld needs machine code in native dependencies such as ring. makepkg
+        # can otherwise pass GCC-only LTO bytecode to the Rust link step.
+        export CFLAGS="${CFLAGS:-} -fno-lto" CXXFLAGS="${CXXFLAGS:-} -fno-lto"
+        bash native/build-document.sh "$stage/usr/bin/lumen-document"
+        bash native/build-service.sh "$stage/usr/bin/lumen-service"
+    )
+}
+
+package() {
+    local srcroot="$srcdir/$_srcdir"
+
+    # ---- program binaries -------------------------------------------------
+    install -d "$pkgdir/usr/bin"
+    for binary in "$srcroot/bin/"*; do
+        if [[ -f "$binary" ]]; then install -m0755 "$binary" "$pkgdir/usr/bin/"; fi
+    done
+
+    # Native programs built in build().
+    cp -a "$srcdir/stage/." "$pkgdir/"
+
+    # system daemon + watchdog + notifier
+    install -m0755 "$srcroot/system/lumen-agentd.py" "$pkgdir/usr/bin/lumen-agentd"
+    install -m0755 "$srcroot/system/lumen-watch" "$pkgdir/usr/bin/lumen-watch"
+    install -m0755 "$srcroot/system/lumen-notify" "$pkgdir/usr/bin/lumen-notify"
+
+    install -d "$pkgdir/usr/share/lumen"
+    ln -s /usr/bin/python3 "$pkgdir/usr/share/lumen/system-python"
+    # The release tarball has no Git metadata. Name the tagged commit and its public source.
+    LUMEN_SOURCE_REVISION="$_commit" LUMEN_SOURCE_URL="$url.git" \
+        /usr/bin/python3 "$srcroot/packaging/source-identity.py" "$srcroot" --kind system > "$pkgdir/usr/share/lumen/install.json"
+
+    # ---- native desktop app -------------------------------------------
+    install -d "$pkgdir/usr/share/lumen/agent-app"
+    install -m0644 "$srcroot/agent-app/main.py" "$pkgdir/usr/share/lumen/agent-app/"
+
+    # ---- desktop integration (system-wide) --------------------------------
+    # Templates use %INSTALL_BIN%; substitute to /usr/bin for a system install.
+    sub() { sed 's|%INSTALL_BIN%|/usr/bin|g' "$1" > "$2"; }
+
+    install -d "$pkgdir/usr/share/applications" "$pkgdir/usr/share/kglobalaccel"
+    sub "$srcroot/data/applications/lumen.desktop" "$pkgdir/usr/share/applications/lumen.desktop"
+    sub "$srcroot/data/applications/lumen-toggle.desktop" "$pkgdir/usr/share/applications/lumen-toggle.desktop"
+    sub "$srcroot/data/applications/lumen-ask.desktop" "$pkgdir/usr/share/applications/lumen-ask.desktop"
+    sub "$srcroot/data/applications/lumen-ask-sel.desktop" "$pkgdir/usr/share/applications/lumen-ask-sel.desktop"
+    sub "$srcroot/data/applications/lumen-companion.desktop" "$pkgdir/usr/share/applications/lumen-companion.desktop"
+    sub "$srcroot/data/applications/lumen-server-connect.desktop" "$pkgdir/usr/share/applications/lumen-server-connect.desktop"
+    sub "$srcroot/data/applications/lumen-window-capture.desktop" "$pkgdir/usr/share/applications/lumen-window-capture.desktop"
+    sub "$srcroot/data/applications/lumen-region.desktop" "$pkgdir/usr/share/applications/lumen-region.desktop"
+    sub "$srcroot/data/applications/lumen-vision.desktop" "$pkgdir/usr/share/applications/lumen-vision.desktop"
+    sub "$srcroot/data/applications/lumen-sel.desktop" "$pkgdir/usr/share/applications/lumen-sel.desktop"
+    sub "$srcroot/data/applications/lumen-files.desktop" "$pkgdir/usr/share/applications/lumen-files.desktop"
+    local shortcut target
+    for shortcut in "$srcroot"/data/kglobalaccel/*.desktop; do
+        target="$pkgdir/usr/share/kglobalaccel/${shortcut##*/}"
+        sub "$shortcut" "$target"
+        chmod 0755 "$target"
+    done
+    sub "$srcroot/data/applications/lumen-calculator.desktop" "$pkgdir/usr/share/applications/lumen-calculator.desktop"
+    install -m0755 "$pkgdir/usr/share/applications/lumen-calculator.desktop" "$pkgdir/usr/share/kglobalaccel/"
+    sub "$srcroot/data/applications/lumen-screenshot.desktop" "$pkgdir/usr/share/applications/lumen-screenshot.desktop"
+    install -m0755 "$pkgdir/usr/share/applications/lumen-screenshot.desktop" "$pkgdir/usr/share/kglobalaccel/"
+    sub "$srcroot/data/applications/org.lumen.ScreenRecording.desktop" "$pkgdir/usr/share/applications/org.lumen.ScreenRecording.desktop"
+    install -m0755 "$pkgdir/usr/share/applications/org.lumen.ScreenRecording.desktop" "$pkgdir/usr/share/kglobalaccel/"
+    sub "$srcroot/data/applications/lumen-open.desktop" "$pkgdir/usr/share/applications/lumen-open.desktop"
+    sub "$srcroot/data/applications/lumen-search.desktop" "$pkgdir/usr/share/applications/lumen-search.desktop"
+    sub "$srcroot/data/applications/org.lumen.Desktop.desktop" "$pkgdir/usr/share/applications/org.lumen.Desktop.desktop"
+    sub "$srcroot/data/applications/lumen-apps.desktop" "$pkgdir/usr/share/applications/lumen-apps.desktop"
+    sub "$srcroot/data/applications/lumen-updater.desktop" "$pkgdir/usr/share/applications/lumen-updater.desktop"
+    sub "$srcroot/data/applications/lumen-notification.desktop" "$pkgdir/usr/share/applications/lumen-notification.desktop"
+    sub "$srcroot/data/applications/lumen-search-preview.desktop" "$pkgdir/usr/share/applications/lumen-search-preview.desktop"
+
+    for tool in meetings household workbench radio vault inbox photos reader sound wissen translate system; do
+        sub "$srcroot/data/applications/lumen-$tool.desktop" "$pkgdir/usr/share/applications/lumen-$tool.desktop"
+    done
+
+    install -m0755 "$pkgdir/usr/share/applications/lumen-system.desktop" "$pkgdir/usr/share/kglobalaccel/"
+
+    install -d "$pkgdir/usr/share/kio/servicemenus"
+    for entry in "$srcroot/data/kio-servicemenus/"*.desktop; do
+        sub "$entry" "$pkgdir/usr/share/kio/servicemenus/${entry##*/}"
+        chmod 0755 "$pkgdir/usr/share/kio/servicemenus/${entry##*/}"
+    done
+
+    install -d "$pkgdir/usr/share/krunner/dbusplugins"
+    install -m0644 "$srcroot/data/krunner-dbusplugins/lumen-runner.desktop" "$pkgdir/usr/share/krunner/dbusplugins/"
+
+    install -d "$pkgdir/usr/share/dbus-1/services"
+    sub "$srcroot/data/dbus-1-services/org.lumen.runner.service" "$pkgdir/usr/share/dbus-1/services/org.lumen.runner.service"
+    sub "$srcroot/data/dbus-1-services/org.lumen.Desktop.service" "$pkgdir/usr/share/dbus-1/services/org.lumen.Desktop.service"
+
+    install -d "$pkgdir/etc/xdg/autostart"
+    install -m0644 "$srcroot/desktop/lumen-krunner-runner.desktop" "$pkgdir/etc/xdg/autostart/lumen-krunner-runner.desktop"
+
+    sub "$srcroot/data/autostart/lumen-versions.desktop" "$pkgdir/etc/xdg/autostart/lumen-versions.desktop"
+
+    # ---- systemd ----------------------------------------------------------
+    install -d "$pkgdir/usr/lib/systemd/system"
+    install -m0644 "$srcroot/system/systemd/lumen-agentd.service" "$pkgdir/usr/lib/systemd/system/"
+    install -m0644 "$srcroot/system/systemd/lumen-watch.service" "$pkgdir/usr/lib/systemd/system/"
+    install -m0644 "$srcroot/system/systemd/lumen-watch.timer" "$pkgdir/usr/lib/systemd/system/"
+
+    install -d "$pkgdir/usr/lib/systemd/user"
+    sub "$srcroot/system/systemd/user/lumen-server-connector.service" "$pkgdir/usr/lib/systemd/user/lumen-server-connector.service"
+    install -m0644 "$srcroot/system/systemd/user/lumen-notify.service" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-notify.path" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-digest.service" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-digest.timer" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-nightly.service" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-nightly.timer" "$pkgdir/usr/lib/systemd/user/"
+    install -m0644 "$srcroot/system/systemd/user/lumen-jobs.timer" "$pkgdir/usr/lib/systemd/user/"
+    sub "$srcroot/system/systemd/user/lumen-jobs.service" "$pkgdir/usr/lib/systemd/user/lumen-jobs.service"
+    # substitute %INSTALL_BIN% in the user unit templates we just copied
+    for u in lumen-digest.service lumen-nightly.service; do
+        sub "$srcroot/system/systemd/user/$u" "$pkgdir/usr/lib/systemd/user/$u"
+    done
+
+    # ---- shell integration ------------------------------------------------
+    install -d "$pkgdir/usr/share/lumen/shell"
+    install -m0644 "$srcroot/shell/lumen.bash" "$pkgdir/usr/share/lumen/shell/"
+    install -m0644 "$srcroot/shell/lumen.fish" "$pkgdir/usr/share/lumen/shell/"
+
+    ln -s lumen "$pkgdir/usr/share/opencode-lumen"
+
+    # ---- Lumen Files (file manager) ---------------------------------------
+    install -d "$pkgdir/usr/share/lumen/files"
+    for module in "$srcroot/files/"*.py; do
+        [[ "$(basename "$module")" == test_* ]] || install -m0644 "$module" "$pkgdir/usr/share/lumen/files/"
+    done
+    # Users cannot write caches beside these system modules. Build reproducible
+    # bytecode with installed paths and let Python validate it against the source.
+    /usr/bin/python3 -m compileall -q -l --invalidation-mode checked-hash \
+        -d /usr/share/lumen/files "$pkgdir/usr/share/lumen/files"
+    install -m0644 "$srcroot/files/"*.qss "$pkgdir/usr/share/lumen/files/"
+    install -m0644 "$srcroot/files/"*.svg "$pkgdir/usr/share/lumen/files/"
+    if [[ -f "$srcroot/files/google-drive-client.json" ]]; then
+        install -m0644 "$srcroot/files/google-drive-client.json" "$pkgdir/usr/share/lumen/files/"
+    fi
+    for asset in translations qml fonts notes_icons memory-runtime browser-runtime; do
+        cp -R "$srcroot/files/$asset" "$pkgdir/usr/share/lumen/files/"
+    done
+    install -m0755 "$srcroot/bin/lumen-files" "$pkgdir/usr/bin/lumen-files"
+    install -m0755 "$srcroot/bin/lumen-open" "$pkgdir/usr/bin/lumen-open"
+
+    # Portable artwork and fresh-desktop setup; no developer-machine configuration.
+    install -d "$pkgdir/usr/share/lumen/desktop"
+    cp -R "$srcroot/desktop/." "$pkgdir/usr/share/lumen/desktop/"
+
+    local placement="$pkgdir/usr/share/kwin/scripts/lumen-window-placement"
+    install -d "$placement"
+    cp -R "$srcroot/data/kwin/scripts/lumen-window-placement/." "$placement/"
+
+    # System notification history remains in Plasma, without a topbar applet.
+    local host="$pkgdir/usr/share/plasma/plasmoids/org.lumen.notificationhost"
+    install -d "$host"
+    cp -R "$srcroot/plasmoid/." "$host/"
+    local component
+    for component in clipboard jobs; do
+        install -d "$pkgdir/usr/share/plasma/plasmoids/org.lumen.$component"
+        cp -R "$srcroot/$component-plasmoid/." "$pkgdir/usr/share/plasma/plasmoids/org.lumen.$component/"
+    done
+    sub "$srcroot/system/systemd/user/lumen-topbar.service" "$pkgdir/usr/lib/systemd/user/lumen-topbar.service"
+    sub "$srcroot/system/systemd/user/lumen-search-ready.service" "$pkgdir/usr/lib/systemd/user/lumen-search-ready.service"
+
+    # ---- system D-Bus policy ----------------------------------------------
+    # No D-Bus activation file: lumen-agentd runs only after an administrator
+    # enables it (systemctl enable --now lumen-agentd.service).
+    install -d "$pkgdir/usr/share/dbus-1/system.d"
+    install -m0644 "$srcroot/system/dbus-1/org.lumen.Agent.conf" "$pkgdir/usr/share/dbus-1/system.d/"
+
+    # ---- opencode commands / skill (system-wide share) --------------------
+    install -d "$pkgdir/usr/share/lumen/opencode-command"
+    install -m0644 "$srcroot/opencode-command/"*.md "$pkgdir/usr/share/lumen/opencode-command/" 2>/dev/null || true
+    for skill in lumen-admin lumen-projects; do
+        install -Dm0644 "$srcroot/opencode-skill/$skill/SKILL.md" "$pkgdir/usr/share/lumen/opencode-skill/$skill/SKILL.md"
+    done
+
+    # ---- icons ------------------------------------------------------------
+    install -d "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -m0644 "$srcroot/icons/hicolor/scalable/apps/"*.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/"
+
+    # ---- state directory (owned by root, world-readable findings) ---------
+    install -d -m0755 "$pkgdir/var/lib/lumen"
+
+    # ---- license ----------------------------------------------------------
+    install -d "$pkgdir/usr/share/licenses/lumen"
+    install -m0644 "$srcroot/LICENSE" "$srcroot/THIRD_PARTY_NOTICES.md" "$pkgdir/usr/share/licenses/lumen/"
+    install -m0644 "$srcroot/desktop/COPYING.GPL-3.0" "$srcroot/desktop/CREDITS.md" "$srcroot/desktop/COPYING.LGPL-3.0" "$pkgdir/usr/share/licenses/lumen/"
+    /usr/bin/python3 "$srcroot/packaging/third-party.py" "$pkgdir/usr/share/licenses/lumen/THIRD_PARTY_LICENSES.txt"
+}

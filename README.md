@@ -4,19 +4,52 @@ Lumen Desktop is a set of applications for KDE Plasma 6. You can work with files
 
 Already installed? [Find a guide by task](docs/README.md).
 
+<!-- Screenshots pending. Shot list: docs/screenshots/README.md. Remove these comment markers once the images exist.
+
+## See it in action
+
+| | |
+| --- | --- |
+| ![A conversation that quotes the line of a configuration file opened from Files](docs/screenshots/conversation-config.png) | ![A pending tool request waiting for approval before a service restart](docs/screenshots/conversation-approval.png) |
+| ![Lumen Files content search with matches and surrounding text](docs/screenshots/files-content-search.png) | ![Lumen Reader with an outline, a highlight and a margin note](docs/screenshots/reader-annotations.png) |
+| ![Model settings with processing limited to a local service](docs/screenshots/settings-local-only.png) | ![The Troubleshooter after a local check without a model](docs/screenshots/system-troubleshooter.png) |
+
+-->
+
 ## Ask about your desktop
 
 In a local conversation you can ask which provider and model received the request, whether memory is enabled, where a setting lives, and why a specific task failed. Lumen can look up the model's advertised token limits. It reports unavailable account quotas and reset times as unknown. Ask what's new to read the release notes shipped with the running installation.
 
 ## Install
 
-Use **Arch Linux or CachyOS with KDE Plasma 6**. Open a terminal in your graphical session as your regular user. If Git is missing, install it with `sudo pacman -S --needed git`. From a directory where you want to create a new `lumen` folder, run:
+Use **Arch Linux or CachyOS with KDE Plasma 6**. Both ways below compile the native components on your computer. [What the installer changes](INSTALL.md#what-the-installer-changes) lists every file, service and setting each one touches and how it is removed.
+
+### Arch package (recommended)
+
+The package installs Lumen system-wide, so pacman tracks every file and removes it again. Run as your regular user:
+
+<!-- When the AUR package lumen-desktop is published, list it here first. -->
+
+```bash
+sudo pacman -S --needed base-devel git
+git clone --branch v1.2.0-241 --single-branch https://github.com/ativaro/lumen.git
+cd lumen && ./packaging/arch/build-package.sh --install
+lumen-setup-wizard
+```
+
+The build script creates a source archive from the checked-out release and runs makepkg.
+
+### User installation
+
+This installs Lumen for your account only, under `~/.local/share/lumen`. It asks for your password to install missing packages. Open a terminal in your graphical session as your regular user. If Git is missing, install it with `sudo pacman -S --needed git`. From a directory where you want to create a new `lumen` folder, run:
 
 ```bash
 git clone --branch main --single-branch https://github.com/ativaro/lumen.git && bash lumen/bootstrap.sh
 ```
 
-The installer builds the native components and opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
+### First start
+
+The user installer opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
 
 ## Conversations and desktop search
 
@@ -80,6 +113,40 @@ In Settings, you can choose a local-only model connection or allow configured re
 Memory has separate controls for recalling stored entries, learning from conversations and accepting suggestions automatically. You can inspect a suggestion and its source, edit a saved preference or forget it. Open **Settings → Capabilities & extensions** to inspect configured tool connections, OpenCode plugins and available skills. Tools that change files or the system follow their configured permissions. [Personal memory](WISSEN.md) · [Desktop tool access](MCP.md)
 
 [All desktop guides](docs/README.md)
+
+## How Lumen is built
+
+<!-- DRAFT. Replace every [OPEN: …] with a confirmed fact or delete the sentence before publishing. -->
+
+Lumen is developed by [OPEN: who, for example "one developer"] since [OPEN: start date]. Most of the code is written with OpenAI Codex, and some with Claude. The commit history shows this: commits by `opencode-agent` and `Codex` come from agent sessions, and `Co-Authored-By: Claude` marks commits written with Claude.
+
+**Review.** [OPEN: who reviews each change before it reaches `main`, and what that review covers, for example reading the diff, running the app, checking the security notes.]
+
+**Testing.** `scripts/test-desktop.sh` runs every test file (233 in `files/`, 12 in `tests/`) in a throwaway home folder with its own session bus and fails a file that leaves a process behind. The same script is the CI gate in `.forgejo/workflows/desktop-gate.yml`, which also checks the Rust lock files with `cargo audit`. That workflow runs on the project's Forgejo instance, not on GitHub. [OPEN: whether every release passes this gate, and which manual checks you do, on which hardware and Plasma version.]
+
+**Source.** [OPEN: where development happens and how changes reach this repository, for example "developed in a private repository; reviewed releases are published here".]
+
+## Repository layout
+
+Lumen's own code and assets:
+
+| Folder | Contents |
+| --- | --- |
+| `files/` | The Python and QML applications: Files, Reader, Compose, Settings, the conversation views and their tests (`test_*.py`). Translations are in `files/translations/`. |
+| `agent-app/`, `bin/` | Application entry point and the launcher scripts that are installed as commands. |
+| `native/` | C++ and Rust programs: the topbar, file and desktop integration (`file-dialog/`), the desktop service (`service/`), the document reader (`document-core/`), memory search, sentence encoder, persona and engine control. Build scripts are `native/build-*.sh`. |
+| `plasmoid/`, `clipboard-plasmoid/`, `jobs-plasmoid/` | Plasma widgets. |
+| `data/`, `desktop/`, `icons/` | Desktop entries, shortcut and service definitions, the KWin script, themes, wallpapers and icons. Third-party artwork is credited in `desktop/CREDITS.md`. |
+| `system/`, `systemd/` | The optional system helper `lumen-agentd` (off by default), the watchdog and their systemd and D-Bus files. |
+| `opencode-command/`, `opencode-skill/`, `shell/` | Commands, skills and shell integration added to OpenCode and your shell. |
+| `packaging/`, `distro/` | Arch package, AUR draft, install transaction and license tooling. |
+| `contrib/` | Optional extras that no installer runs. |
+| `tests/`, `scripts/` | Desktop checks and the test runner `scripts/test-desktop.sh`. |
+| `docs/` | Guides by task. |
+
+Bundled dependencies: `native/document-core/vendor/` and `native/service/vendor/` contain the Rust crates that `Cargo.lock` pins, copied so the build works offline. Cargo checks each crate against the checksums recorded in its `.cargo-checksum.json`. They account for about 13,500 of the 15,000 tracked files. Their licenses are listed in [Third-party notices](THIRD_PARTY_NOTICES.md).
+
+`contrib/sudo-cache/` holds an optional, manual sudo tweak. Neither installer runs it. See [contrib/sudo-cache/README.md](contrib/sudo-cache/README.md) for what it changes and why you probably do not need it.
 
 ## License
 

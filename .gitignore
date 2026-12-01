@@ -39,7 +39,6 @@ packaging/arch/*.tar.gz.sha256
 packaging/arch/.SRCINFO
 
 # AUR generated tree
-distro/aur/PKGBUILD
 distro/aur/*.install
 distro/aur/.SRCINFO
 distro/aur/*.tar.gz
