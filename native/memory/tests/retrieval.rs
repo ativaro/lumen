@@ -4,19 +4,21 @@
 mod measure;
 use measure::{SETS, Set, measure, report};
 
-/// Recall@5, MRR@5 and exact Recall@5 per half: measured on 25.11.2026 minus 0.02, rounded down
-/// (eingestellt 0.579, 0.502, 0.975; zurückgehalten 0.593, 0.531, 1.000).
-const FLOORS: [(f64, f64, f64); 2] = [(0.55, 0.48, 0.95), (0.57, 0.51, 0.98)];
+/// Recall@5, MRR@5, exact and compound Recall@5 per half: measured on 30.11.2026 with related words
+/// minus 0.02, rounded down (eingestellt 0.654, 0.558, 1.000, 1.000; zurückgehalten 0.667, 0.564,
+/// 1.000, 0.750). Without related words compound was 0.125 and 0.375.
+const FLOORS: [(f64, f64, f64, f64); 2] = [(0.63, 0.53, 0.98, 0.98), (0.64, 0.54, 0.98, 0.73)];
 
 #[test]
 fn word_search_meets_its_floors() {
-    for ((name, json), (recall, mrr, exact)) in SETS.into_iter().zip(FLOORS) {
+    for ((name, json), (recall, mrr, exact, compound)) in SETS.into_iter().zip(FLOORS) {
         let set = Set::load(json);
         let sums = measure(&set, |_, ranking| ranking.ordered(None, &[], true));
         eprintln!("{}", report(&format!("Wortsuche, {name}"), &sums));
         assert!(sums["all"].recall() >= recall, "{name}");
         assert!(sums["all"].mrr() >= mrr, "{name}");
         assert!(sums["exact"].recall() >= exact, "{name}");
+        assert!(sums["compound"].recall() >= compound, "{name}");
     }
 }
 
