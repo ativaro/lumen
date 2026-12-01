@@ -22,13 +22,34 @@ In a local conversation you can ask which provider and model received the reques
 
 ## Install
 
-Use **Arch Linux or CachyOS with KDE Plasma 6**. Open a terminal in your graphical session as your regular user. If Git is missing, install it with `sudo pacman -S --needed git`. From a directory where you want to create a new `lumen` folder, run:
+Use **Arch Linux or CachyOS with KDE Plasma 6**. Both ways below compile the native components on your computer. [What the installer changes](INSTALL.md#what-the-installer-changes) lists every file, service and setting each one touches and how it is removed.
+
+### Arch package (recommended)
+
+The package installs Lumen system-wide, so pacman tracks every file and removes it again. Run as your regular user:
+
+<!-- When the AUR package lumen-desktop is published, list it here first. -->
+
+```bash
+sudo pacman -S --needed base-devel git
+git clone --branch v1.2.0-241 --single-branch https://github.com/ativaro/lumen.git
+cd lumen && ./packaging/arch/build-package.sh --install
+lumen-setup-wizard
+```
+
+The build script creates a source archive from the checked-out release and runs makepkg.
+
+### User installation
+
+This installs Lumen for your account only, under `~/.local/share/lumen`. It asks for your password to install missing packages. Open a terminal in your graphical session as your regular user. If Git is missing, install it with `sudo pacman -S --needed git`. From a directory where you want to create a new `lumen` folder, run:
 
 ```bash
 git clone --branch main --single-branch https://github.com/ativaro/lumen.git && bash lumen/bootstrap.sh
 ```
 
-The installer builds the native components and opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
+### First start
+
+The user installer opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
 
 ## Conversations and desktop search
 

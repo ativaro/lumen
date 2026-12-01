@@ -29,13 +29,16 @@ Start **Lumen** from the application menu. You can return to the wizard through 
 
 ## Install the package
 
-For a system-wide Arch package, start in the checkout as a regular user:
+For a system-wide Arch package, build it from a release checkout as a regular user:
 
 ```bash
 sudo pacman -S --needed base-devel git
-./packaging/arch/build-package.sh --install
+git clone --branch v1.2.0-241 --single-branch https://github.com/ativaro/lumen.git
+cd lumen && ./packaging/arch/build-package.sh --install
 lumen-setup-wizard
 ```
+
+The build script refuses a checkout with uncommitted changes, so the package always matches a commit.
 
 The package declares its desktop dependencies, including `plasma-workspace`. Its installer may request administrator authorization. To apply the Lumen layout from a terminal instead of the wizard, use `lumen-desktop-setup --apply --replace-panels` inside the target user's Plasma session. This replaces that user's panels. For the user-only path use bootstrap above.
 
