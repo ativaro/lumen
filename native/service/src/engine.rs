@@ -373,10 +373,10 @@ pub fn read_pairing(request: &Map<String, Value>) -> Value {
 }
 
 /// A pairing and the text of its file.
-type Pairing = (Map<String, Value>, String);
+pub(crate) type Pairing = (Map<String, Value>, String);
 
 /// The pairing in `path` and its text, by the rules of [`pairing`].
-fn pairing_file(path: &Path) -> Result<Option<Pairing>, ()> {
+pub(crate) fn pairing_file(path: &Path) -> Result<Option<Pairing>, ()> {
     let mut file = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -1050,6 +1050,32 @@ mod tests {
         assert_eq!(same, stamp);
         pair(&root, json!({"token": "replacement-token"}));
         assert_ne!(configuration(&env(&root, "{}")).unwrap().1, stamp);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_seat_key_beside_the_pairing_never_reaches_the_engines_configuration() {
+        let root = folder("seat");
+        pair(&root, json!({}));
+        let (_, plain) = configuration(&env(&root, "{}")).unwrap();
+        let key = "synthetic-seat-key-0123456789-abcdefghijklmnop";
+        let seat = root.join("config/lumen-server/seat.json");
+        std::fs::write(
+            &seat,
+            json!({"server": "https://staging.invalid", "device_id": "a5c704e4-c826-479b-bcde-41b2c8dc8efb",
+                "seat_token": key})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&seat, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // Not in the configuration the engine and its MCP client get, and not in the binding's stamp either.
+        let (config, stamp) = configuration(&env(&root, "{}")).unwrap();
+        assert!(!Value::Object(config).to_string().contains(key));
+        assert_eq!(stamp, plain);
+        // Even a key written into the pairing file itself would not be copied: only named fields are.
+        pair(&root, json!({"seat_token": key}));
+        let (config, _) = configuration(&env(&root, "{}")).unwrap();
+        assert!(!Value::Object(config).to_string().contains(key));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

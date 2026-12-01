@@ -22,6 +22,7 @@ mod memory;
 mod notebook;
 mod persona;
 mod recall;
+mod seat;
 mod self_info;
 mod store;
 mod texts;
@@ -483,6 +484,8 @@ fn serve() -> Result<(), String> {
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).map_err(failed)?;
     std::fs::set_permissions(&socket, Permissions::from_mode(0o600)).map_err(failed)?;
+    // The proof of this run for the requests that carry the person's seat key (`seat.rs`).
+    seat::issue_proof(&folder).map_err(failed)?;
     let engines = engines(&folder, socket.clone())?;
     // A thread waits for connections and hands those of this user over at once; requests that
     // arrive while the model loads wait in the channel. Others are closed unanswered.
@@ -554,6 +557,7 @@ fn serve() -> Result<(), String> {
                     // Socket and lock go before the answer, so a service started after it
                     // finds both free.
                     let _ = std::fs::remove_file(&socket);
+                    seat::drop_proof(&folder);
                     let _ = lock.unlock();
                 }
                 let _ = stream.write_all(answer.to_string().as_bytes());
@@ -572,6 +576,7 @@ fn serve() -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_file(&socket);
+    seat::drop_proof(&folder);
     let (done, ended) = std::sync::mpsc::channel();
     if engines.send(Job::Shutdown(done)).is_ok() {
         let _ = ended.recv_timeout(Duration::from_secs(15));

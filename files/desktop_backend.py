@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from assistant_backend import OpenCodeBackend
 from lumen_conversation_binding import connection, PREFIX
 from lumen_i18n import tr
+import seat_notice
 
 # Daemon HTTP workers let a window/process close without cancelling the server job.
 # The reply object stays alive until the worker finishes; Qt disconnects closed UIs.
@@ -36,6 +37,7 @@ def message_rows(rows):
 class DesktopBackend(OpenCodeBackend):
     executionChanged = Signal()
     serverModelsChanged = Signal(object)
+    seatChanged = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -44,6 +46,7 @@ class DesktopBackend(OpenCodeBackend):
         self.prepared_context = []
         self.server_origin = ''
         self.binding = ''
+        self.seat = 'used'  # what the service last reported: 'used', 'missing' or 'rejected' (seat_notice.py)
         self.remote_active = False
         self.remote_key = ''
         self.cancel_requested = False
@@ -65,6 +68,7 @@ class DesktopBackend(OpenCodeBackend):
                 self.failed.emit(tr('Bitte Lumen Desktop zuerst mit einem Lumen Server verbinden.'))
                 return False
             self.server_origin, self.binding = config['server'], binding
+            self.seat = 'used' if self._has_seat(config) else 'missing'
         self.shutdown()
         self.execution = target
         self.new_conversation()
@@ -73,6 +77,22 @@ class DesktopBackend(OpenCodeBackend):
         self.refresh_sessions()
         if target == 'server': self._run('models', lambda request: request('/bridge/models'))
         return True
+
+    @staticmethod
+    def _has_seat(config):
+        try:
+            from lumen_connect import has_seat
+            return has_seat(config)
+        except (OSError, ValueError, KeyError):
+            return False
+
+    def seat_notice(self):
+        return seat_notice.text(self.seat) if self.execution == 'server' else ''
+
+    def _seated(self, state):
+        if self.seat != state:
+            self.seat = state
+            self.seatChanged.emit()
 
     def pending(self):
         self.settings.sync()
@@ -99,11 +119,16 @@ class DesktopBackend(OpenCodeBackend):
         origin = self.server_origin
         def work():
             try:
-                from lumen_connect import request
+                from lumen_connect import request, request_seated
                 config, current = connection()
                 if current != binding:
                     raise ValueError('Connection changed')
-                result = function(lambda path, body=None: request(config, path, body))
+                def call(path, body=None):
+                    return request(config, path, body)
+                # Her own task and her decisions go with her own key through the service (which lends it to nothing
+                # else); every other call keeps the device token. The state says what the service did.
+                call.seated = lambda path, body: request_seated(config, path, body)
+                result = function(call)
                 return generation, operation, result, False
             except HTTPError as error:
                 rejected = operation == 'submit' and bool(submission[2]) and error.code == 413 and error.geturl() == origin + '/bridge/tasks'
@@ -142,6 +167,8 @@ class DesktopBackend(OpenCodeBackend):
                 self.overviewHistoryFailed.emit(tr('Serververlauf konnte nicht geladen werden.'))
                 return
             operation = 'sessions'
+        if operation == 'submit' and not error and isinstance(data, dict) and 'seat' in data:
+            self._seated(data.pop('seat'))
         if operation == 'submit':
             if not error and data.get('rejected_submission') is not None and data['rejected_submission'] != (self.binding, self.session, self.remote_key):
                 return
@@ -156,7 +183,9 @@ class DesktopBackend(OpenCodeBackend):
                 if operation=='models':self.serverModelsChanged.emit([])
                 elif operation=='approval_reply':
                     self.permission_replies.clear()
-                    self.failed.emit(tr('Freigabe nicht bestätigt. Serverstatus erneut prüfen.'))
+                    # The Server confirms only with the person's own key of this desktop.
+                    self.failed.emit(tr('Freigabe nicht bestätigt. Sie gilt nur mit dem Schlüssel der Person; zuerst die Verbindung wiederherstellen.')
+                                     if self.seat != 'used' else tr('Freigabe nicht bestätigt. Serverstatus erneut prüfen.'))
                 return
             if operation in ('sessions', 'sessions_more'):
                 self.failed.emit(tr('Serververlauf konnte nicht geladen werden.'))
@@ -393,7 +422,8 @@ class DesktopBackend(OpenCodeBackend):
                 file=request('/bridge/context-files/'+str(uuid5(receipt,str(index))),item)
                 refs.append(dict(id=file['id'],kind='file',revision=file['version']))
             if drive_refs and connection()[1]!=self.binding:raise ValueError('Connection changed')
-            return request('/bridge/tasks', dict(body, attachments=refs))
+            answer, state = request.seated('/bridge/tasks', dict(body, attachments=refs))
+            return dict(answer, seat=state)
         self.submitting = True
         self._run('submit', submit)
         return True
@@ -422,7 +452,7 @@ class DesktopBackend(OpenCodeBackend):
         kind,identity=request_id.split(':',1);identity=str(UUID(identity))
         self.permission_replies.add(request_id)
         task=self.identity()
-        self._run('approval_reply',lambda request:request('/bridge/tasks/'+task+'/approvals/'+kind+'/'+identity,dict(allow=bool(allow))))
+        self._run('approval_reply',lambda request:request.seated('/bridge/tasks/'+task+'/approvals/'+kind+'/'+identity,dict(allow=bool(allow))))
 
     def _cancel(self):
         identity = self.identity()

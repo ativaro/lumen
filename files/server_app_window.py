@@ -11,6 +11,7 @@ import time
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, QDateTime, QFileSystemWatcher, Signal, QLockFile, Slot, QSettings
+from PySide6.QtGui import QPalette
 from PySide6.QtNetwork import QNetworkCookie, QSslCertificate
 from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QLabel, QPushButton, QStackedWidget, QMessageBox
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
@@ -294,7 +295,15 @@ class ServerAppWindow(QMainWindow):
         from lumen_apps import startup_preference
         app_key=APP_NAMES.get(self._binding.app,('', 'lumen-translate'))[1].removeprefix('lumen-')
         restore(self,self._window_settings,self._geometry_key,DEFAULT_SIZES.get(self._binding.app,(1400,900)),startup_preference(app_key,'restoreGeometry',self._window_settings))
-        self.stack = QStackedWidget(); self.setCentralWidget(self.stack)
+        self.stack = QStackedWidget()
+        # One calm line above the app while its session was issued without the person's own key of this desktop
+        # (seat_notice.py): the Server then does not count what Lumen does here as hers. The existing muted label
+        # of the desktop's widgets, in the palette's placeholder colour; no extra bar when there is nothing to say.
+        self.seat_hint = QLabel();self.seat_hint.setWordWrap(True);self.seat_hint.setObjectName('muted')
+        self.seat_hint.setForegroundRole(QPalette.ColorRole.PlaceholderText)
+        self.seat_hint.setContentsMargins(PAGE_MARGIN,PAGE_SPACING//2,PAGE_MARGIN,PAGE_SPACING//2);self.seat_hint.hide()
+        container = QWidget();frame = QVBoxLayout(container);frame.setContentsMargins(0,0,0,0);frame.setSpacing(0)
+        frame.addWidget(self.seat_hint);frame.addWidget(self.stack,1);self.setCentralWidget(container)
         self.status_page = QWidget(); layout = QVBoxLayout(self.status_page)
         layout.setContentsMargins(PAGE_MARGIN,PAGE_MARGIN,PAGE_MARGIN,PAGE_MARGIN);layout.setSpacing(PAGE_SPACING)
         layout.addWidget(AppHeader(self._app_title))
@@ -546,6 +555,7 @@ class ServerAppWindow(QMainWindow):
         if not self._pilot_current():self._invalidate_pilot();return
         self.retry.setEnabled(True)
         if not worker.ok or not self.session.usable:self.block(self.session.state);return
+        self._show_seat_hint()
         if self._loaded:
             if not self._cookie_valid():self.block('cookie');return
             self._live=True;self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
@@ -561,6 +571,11 @@ class ServerAppWindow(QMainWindow):
         self.page.runJavaScript('void 0',QWebEngineScript.ScriptWorldId.ApplicationWorld)
         self.profile.cookieStore().loadAllCookies()
         self.profile.cookieStore().setCookie(cookies[0],QUrl(self.session.binding.origin))
+
+    def _show_seat_hint(self):
+        import seat_notice
+        text = seat_notice.text(self.session.seat, window=True)
+        self.seat_hint.setText(text);self.seat_hint.setVisible(bool(text))
 
     def _cookie_valid(self):
         cookie=self._profile_cookie
