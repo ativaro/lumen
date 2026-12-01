@@ -17,6 +17,8 @@ use tokio::{
 /// What the local engine sends back for one request.
 enum Reply {
     Json(Value),
+    /// A JSON answer after a pause: a prompt that stays open meanwhile.
+    Delayed(Duration, Value),
     Raw(u16, &'static str, Vec<u8>),
     /// An event stream: each piece after a pause, then the flag is raised and the connection closes.
     Stream(Vec<Vec<u8>>, Option<Arc<AtomicBool>>),
@@ -90,6 +92,15 @@ async fn answer(mut stream: TcpStream, handler: Arc<Handler>) {
             vec![value.to_string().into_bytes()],
             None,
         ),
+        Reply::Delayed(pause, value) => {
+            tokio::time::sleep(pause).await;
+            (
+                200,
+                "application/json",
+                vec![value.to_string().into_bytes()],
+                None,
+            )
+        }
         Reply::Raw(status, kind, body) => (status, kind, vec![body], None),
         Reply::Stream(pieces, sent) => (200, "text/event-stream", pieces, sent),
     };
@@ -364,6 +375,61 @@ async fn empty_reply_completes_only_for_a_named_prompt() {
         }
         assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
     }
+}
+
+/// An engine whose message queries are all refused (404): the structured prompt answers after a
+/// pause, `prompt_async` at once. The counter is the number of refused queries.
+fn refusing(count: Arc<AtomicUsize>) -> Arc<Handler> {
+    Arc::new(
+        move |request: &Request| match (request.method.as_str(), request.target.as_str()) {
+            ("POST", "/session/s/message") => Reply::Delayed(
+                Duration::from_millis(1500),
+                json!({"info":{"role":"assistant","time":{"completed":1},"structured":{"answer":"ok"}},"parts":[]}),
+            ),
+            ("POST", "/session/s/prompt_async") => Reply::Json(json!({})),
+            ("GET", "/session/s/message") => {
+                count.fetch_add(1, Ordering::SeqCst);
+                Reply::Raw(404, "application/json", vec![])
+            }
+            other => panic!("unexpected request {other:?}"),
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_failed_progress_poll_does_not_end_an_open_structured_prompt() {
+    let refused = Arc::new(AtomicUsize::new(0));
+    let engine = client(&engine(refusing(refused.clone())).await);
+    let payload = json!({"format":{"type":"json_schema","schema":{"type":"object"}}});
+    let value = response(
+        &engine,
+        "/session/s",
+        payload,
+        None::<Instant>,
+        false,
+        &Watch::default(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+    assert_eq!(value["info"]["structured"]["answer"], "ok");
+    // The poll ran while the prompt was open, and failed.
+    assert!(refused.load(Ordering::SeqCst) >= 1);
+}
+
+#[tokio::test]
+async fn a_failed_poll_still_ends_a_prompt_async_reply() {
+    // Without the synchronous prompt the poll is the only channel: a refused one ends the reply.
+    let engine = client(&engine(refusing(Arc::default())).await);
+    let result = response(
+        &engine,
+        "/session/s",
+        json!({}),
+        None::<Instant>,
+        false,
+        &Watch::default(),
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), FAILED);
 }
 
 #[tokio::test]
