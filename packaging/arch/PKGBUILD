@@ -254,11 +254,11 @@ package() {
     sub "$srcroot/system/systemd/user/lumen-topbar.service" "$pkgdir/usr/lib/systemd/user/lumen-topbar.service"
     sub "$srcroot/system/systemd/user/lumen-search-ready.service" "$pkgdir/usr/lib/systemd/user/lumen-search-ready.service"
 
-    # ---- system D-Bus policy + activation ---------------------------------
+    # ---- system D-Bus policy ----------------------------------------------
+    # No D-Bus activation file: lumen-agentd runs only after an administrator
+    # enables it (systemctl enable --now lumen-agentd.service).
     install -d "$pkgdir/usr/share/dbus-1/system.d"
     install -m0644 "$srcroot/system/dbus-1/org.lumen.Agent.conf" "$pkgdir/usr/share/dbus-1/system.d/"
-    install -d "$pkgdir/usr/share/dbus-1/system-services"
-    install -m0644 "$srcroot/system/dbus-1/system-services/org.lumen.Agent.service" "$pkgdir/usr/share/dbus-1/system-services/"
 
     # ---- opencode commands / skill (system-wide share) --------------------
     install -d "$pkgdir/usr/share/lumen/opencode-command"
