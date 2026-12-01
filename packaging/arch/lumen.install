@@ -81,7 +81,10 @@ Rückgabe der übernommenen Tasten vor dem Entfernen des Pakets:
   lumen-desktop-setup --restore-screenshot-shortcuts
   lumen-desktop-setup --restore-recording-shortcuts
 
-Falls der D-Bus-Dienst aktiv ist, neue Dateien übernehmen:
+Die Systemintegration (lumen-agentd, root) startet nicht mehr bei Bedarf über D-Bus.
+Sie läuft nur, wenn sie eingeschaltet ist. Bewusst einschalten:
+  sudo systemctl enable --now lumen-agentd.service
+Falls sie eingeschaltet ist, neue Dateien übernehmen:
   sudo systemctl restart lumen-agentd.service
   systemctl --user try-restart lumen-notify.path
 Kein D-Bus-Neustart nötig – Policy-Änderungen werden automatisch geladen.

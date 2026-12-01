@@ -118,16 +118,24 @@ class SystemStatus(QWidget):
     def run_watch(self):
         self.watch_button.setEnabled(False)
         self.report_status.setText(tr('Wächter-Prüfung wird angefordert …'))
-        system_install = Path('/usr/share/dbus-1/system-services/org.lumen.Agent.service').exists()
+        # The package ships lumen-agentd without D-Bus activation: it answers only
+        # after an administrator enabled it, so ask systemd before calling it.
+        system_install = Path('/usr/lib/systemd/system/lumen-agentd.service').exists()
         def finished(code, out):
             self.watch_button.setEnabled(True)
             self.refresh_system()
             okay = code == 0 and (not system_install or out == 'b true')
             self.report_status.setText(tr('Prüfung angefordert. Der Bericht wird automatisch aktualisiert.') if okay
                                        else tr('Prüfung konnte nicht gestartet werden. Der Wächter-Dienst ist möglicherweise nicht verfügbar.'))
+        def checked(code, out):
+            if code == 0:
+                self.run_job('busctl', ['--system', '--timeout=10s', 'call', 'org.lumen.Agent',
+                                      '/org/lumen/Agent', 'org.lumen.Agent', 'RefreshWatch'], finished)
+                return
+            self.watch_button.setEnabled(True)
+            self.report_status.setText(tr('Die Systemintegration ist ausgeschaltet. Einschalten unter Einstellungen › Dienste & Berichte oder mit: sudo systemctl enable --now lumen-agentd.service'))
         if system_install:
-            self.run_job('busctl', ['--system', '--timeout=10s', 'call', 'org.lumen.Agent',
-                                  '/org/lumen/Agent', 'org.lumen.Agent', 'RefreshWatch'], finished)
+            self.run_job('systemctl', ['is-active', '--quiet', 'lumen-agentd.service'], checked)
         else:
             self.run_job(str(Path(os.environ.get('LUMEN_BIN_DIR', '/usr/bin')) / 'lumen-watch'), [], finished, 300000)
 
