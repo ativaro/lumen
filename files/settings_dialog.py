@@ -1080,17 +1080,17 @@ class SettingsDialog(QDialog):
         unit, scope = service['unit'], service['scope']
         active = service.get('ActiveState') == 'active'
         enabled = service.get('UnitFileState') in ('enabled', 'enabled-runtime')
-        switch_off = enabled if unit == 'lumen-agentd.service' else active or enabled
+        switch_off = active or enabled
         row = QHBoxLayout()
         row.addWidget(text(f'{service["title"]}\n{tr("Aktiv") if active else tr("Inaktiv")} · {tr("Autostart an") if enabled else tr("Autostart aus")}'), 1)
-        title = (tr('Autostart aus') if enabled else tr('Autostart ein')) if unit == 'lumen-agentd.service' else (tr('Ausschalten') if switch_off else tr('Einschalten'))
+        title = tr('Ausschalten') if switch_off else tr('Einschalten')
         item = button(title, lambda: self.perform('service', {'scope': scope, 'unit': unit, 'enabled': not switch_off}, self.reload))
         item.setEnabled(service.get('LoadState') == 'loaded' and service.get('UnitFileState') != 'static')
         item.setToolTip(unit)
         row.addWidget(item)
         self.service_rows.addLayout(row)
         if unit == 'lumen-agentd.service':
-            self.service_rows.addWidget(text(tr('Die Systemintegration kann bei einer Lumen-Systemaktion auch bei ausgeschaltetem Autostart bedarfsweise starten.')))
+            self.service_rows.addWidget(text(tr('Optional und standardmäßig aus. Läuft als root, solange eingeschaltet, und lässt jeden lokalen Prozess die Systemübersicht lesen und den Systemwächter anstoßen.')))
         if unit in ('lumen-digest.timer', 'lumen-nightly.timer'):
             schedule = QHBoxLayout()
             clock = QTimeEdit()

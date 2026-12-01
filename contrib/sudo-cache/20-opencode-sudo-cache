@@ -1,0 +1,11 @@
+# OPTIONAL, NOT INSTALLED BY LUMEN. Read contrib/sudo-cache/README.md first.
+#
+# Cache sudo credentials user-wide (not tied to a TTY) so GUI askpass works,
+# and keep the timestamp for 15 minutes. This weakens sudo: for 15 minutes
+# after you enter your password, every process of your user, including AI
+# agents and scripts in other terminals, can run sudo without asking.
+#
+# Installed to /etc/sudoers.d/20-opencode-sudo-cache by install-sudo-cache.sh.
+# Validate before installing:  visudo -cf <this-file>
+Defaults timestamp_type=global
+Defaults timestamp_timeout=15
