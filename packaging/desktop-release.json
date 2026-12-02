@@ -1,6 +1,9 @@
 {
-  "version": "1.2.0-241",
+  "version": "1.2.0-242",
   "changes": [
+    "Connect the desktop to your server once more after this update: Settings → Server & Connection → Disconnect and keep data, then pair again. The conversation and app windows then act as you; until then Lumen proposes changes instead of making them.",
+    "Let Lumen work on long requests without a time limit. A missed progress update no longer ends a running answer.",
+    "Find memories by related words: parts of a compound, hyphenated forms and inflections now match.",
     "Create a personal Ethernet profile in Lumen Settings. Choose the wired adapter when you connect.",
     "Ask Lumen from KRunner with ai followed by your question. Its helper starts on the first Lumen query.",
     "Open Search directly with Super+Space. The Lumen topbar prepares its window when you sign in.",
