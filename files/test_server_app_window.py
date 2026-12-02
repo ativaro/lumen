@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -31,6 +32,7 @@ USER='73000000-0000-4000-8000-000000000001'
 DEVICE='73000000-0000-4000-8000-000000000002'
 FOLDER='73000000-0000-4000-8000-000000000003'
 FILE='73000000-0000-4000-8000-000000000004'
+SEAT_KEY='synthetic-seat-key-0123456789-abcdefghijklmnop'
 
 
 class PrivateHostFixture(unittest.TestCase):
@@ -42,6 +44,12 @@ class PrivateHostFixture(unittest.TestCase):
         runtime = cls.enterClassContext(tempfile.TemporaryDirectory(prefix='lumen-run-'))
         cls.enterClassContext(patch.dict(os.environ, XDG_RUNTIME_DIR=runtime))
         cls.enterClassContext(patch.object(lumen_service, '_checked', None))
+        # The pairing and the person's key sit where the service reads them, in its own configuration folder, as they
+        # do in the product: the service is started below with this folder, and the Python side reads the same one.
+        config_home = cls.enterClassContext(tempfile.TemporaryDirectory(prefix='lumen-cfg-'))
+        cls.enterClassContext(patch.dict(os.environ, XDG_CONFIG_HOME=config_home))
+        cls.enterClassContext(patch.object(lumen_connect, 'ROOT', Path(config_home) / 'lumen-server'))
+        cls.enterClassContext(patch.object(lumen_connect, 'CONFIG', Path(config_home) / 'lumen-server' / 'connection.json'))
         cls.temp=tempfile.TemporaryDirectory(dir=root);cls.root=Path(cls.temp.name)
         settings=patch('server_app_window.QSettings',side_effect=lambda *args:QSettings(str(cls.root/'window-settings.ini'),QSettings.Format.IniFormat))
         settings.start();cls.addClassCleanup(settings.stop)
@@ -60,7 +68,7 @@ class PrivateHostFixture(unittest.TestCase):
                     '-set_serial','2','-extfile',str(cls.root/'leaf.ext'),'-out',str(leaf)]]
         for command in commands:
             subprocess.run(['openssl',*command],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-        cls.calls=[];cls.revoked=False;cls.challenge='';cls.hold_write=False
+        cls.calls=[];cls.ticket_bearers=[];cls.revoked=False;cls.challenge='';cls.hold_write=False
         cls.write_started=threading.Event();cls.release_write=threading.Event()
         cls.upload_started=threading.Event();cls.release_upload=threading.Event()
         cls.inventory_started=threading.Event();cls.release_inventory=threading.Event()
@@ -111,6 +119,7 @@ class PrivateHostFixture(unittest.TestCase):
                             else:status=404;data={}
                     else:status=404;data={}
                 elif self.path=='/bridge/apps/session-ticket':
+                    cls.ticket_bearers.append(self.headers.get('Authorization'))
                     cls.challenge=body['challenge'];data=dict(ticket='t'*43,expires=(datetime.now(timezone.utc)+timedelta(seconds=29)).isoformat())
                 elif self.path=='/bridge/apps/session-renew':
                     status=503 if cls.renewal_unavailable else 403 if cls.revoked or not self.headers.get('Authorization') or body!={'app':cls.app_kind,'session_hash':hashlib.sha256(('c'*43).encode()).hexdigest()} else 200
@@ -164,7 +173,8 @@ class PrivateHostFixture(unittest.TestCase):
 
     def setUp(self):
         type(self).app_kind='compose';type(self).hold_check=False
-        type(self).preview_document=None
+        type(self).preview_document=None;type(self).ticket_bearers=[]
+        self.pair();self.addCleanup(shutil.rmtree,lumen_connect.CONFIG.parent,True)
         type(self).renewal_unavailable=False
         type(self).revoked=False;type(self).hold_write=False
         type(self).native_user=USER;type(self).native_areas=['translate'];type(self).native_revision=7
@@ -193,6 +203,14 @@ class PrivateHostFixture(unittest.TestCase):
                     w._worker is not None) for w in self.windows])+' calls='+repr(self.calls[-8:]))
             self.app.processEvents();QTest.qWait(20)
 
+    def pair(self,seat=True):
+        """The paired Server as the product keeps it: `connection.json` and, once the person has connected the desktop in her
+        browser, her own key beside it (`seat.json`), in the folder the service reads. `seat=False`: a pairing from before the key."""
+        self.config=dict(server=self.origin,device_id=DEVICE,token='native-only-fixture',ca_file=str(self.cert))
+        shutil.rmtree(lumen_connect.CONFIG.parent,ignore_errors=True)
+        lumen_connect.save_private(lumen_connect.CONFIG,json.dumps(self.config))
+        lumen_connect.save_seat(self.config,SEAT_KEY if seat else None)
+
     def js(self,window,source,world=0):
         result=[];window.page.runJavaScript(source,world,lambda value:result.append(value))
         self.wait(lambda:bool(result));return result[0]
@@ -211,11 +229,7 @@ class PrivateHostFixture(unittest.TestCase):
     def import_window(self,drive=True,*,pilot=False,app='compose'):
         type(self).native_areas=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos'}[app]]+(['drive'] if drive else [])
         temp=tempfile.TemporaryDirectory(dir=self.root);self.addCleanup(temp.cleanup)
-        self.import_root=Path(temp.name);(self.import_root/'config').mkdir()
-        self.config=dict(server=self.origin,device_id=DEVICE,token='native-only-fixture',ca_file=str(self.cert))
-        changed=patch.object(lumen_connect,'CONFIG',self.import_root/'config/connection.json')
-        changed.start();self.addCleanup(changed.stop)
-        lumen_connect.save_private(lumen_connect.CONFIG,json.dumps(self.config))
+        self.import_root=Path(temp.name)
         env=patch.dict(os.environ,{'LUMEN_TOOLS_DATA':str(self.import_root/'tools')})
         env.start();self.addCleanup(env.stop)
         window=self.window(pilot=pilot,app=app);window.timer.stop();self.wait(lambda:window._worker is None)
@@ -1081,6 +1095,39 @@ class WindowTest(PrivateHostFixture):
         window.profile.destroyed.connect(lambda:destroyed.append('profile'))
         window.close();self.wait(lambda:not storage.exists())
         self.assertTrue(window._disposed);self.assertEqual(destroyed,['page','profile'])
+
+    def test_the_ticket_goes_with_the_persons_key_and_the_window_stays_quiet(self):
+        window=self.window()
+        self.assertEqual(self.ticket_bearers,['Bearer '+SEAT_KEY]);self.assertEqual(window.session.seat,'used')
+        self.assertTrue(window.seat_hint.isHidden())
+
+    def test_a_desktop_not_connected_once_more_since_the_update_keeps_its_windows_working(self):
+        """The update comes before the person connects the desktop once more: her pairing has no key. The service finds the
+        pairing, sends the ticket with the device token as before, and the window works and says in one calm line what to do."""
+        import seat_notice
+        self.pair(seat=False)
+        window=self.window()
+        self.assertEqual(self.ticket_bearers,['Bearer native-only-fixture'])
+        self.assertTrue(window.session.usable and window._loaded)
+        self.assertEqual((window.session.seat,window.seat_hint.text()),('missing',seat_notice.text('missing',window=True)))
+        self.assertFalse(window.seat_hint.isHidden())
+
+    def test_a_window_whose_pairing_the_service_does_not_hold_still_gets_its_session(self):
+        """The pairing is not in the service's own folder (a profile of its own): nothing to lend, so the ticket goes as any
+        other request, with the caller's token, and the window works."""
+        shutil.rmtree(lumen_connect.CONFIG.parent)
+        window=self.window()
+        self.assertEqual(self.ticket_bearers,['Bearer native-only-fixture'])
+        self.assertTrue(window.session.usable and window._loaded);self.assertEqual(window.session.seat,'missing')
+
+    def test_a_service_started_after_the_proof_was_read_still_lends_the_key_to_the_next_request(self):
+        """`ask` starts or replaces the service, whose proof is new at every start; a proof read before that is refused by a
+        service that holds the key. The real service and the real client: the request is not lost, and it goes with the key."""
+        lumen_service.ask(dict(op='hello'));lumen_service.ask(dict(op='quit'))
+        self.assertEqual(lumen_service.seat_proof(),'')
+        ticket,state=lumen_connect.request_seated(self.config,'/bridge/apps/session-ticket',dict(app='compose',challenge='c'*64),timeout=10)
+        self.assertEqual((state,len(ticket['ticket'])),('used',43))
+        self.assertEqual(self.ticket_bearers,['Bearer '+SEAT_KEY])
 
 
 if __name__=='__main__':unittest.main()
