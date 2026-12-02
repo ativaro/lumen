@@ -808,8 +808,15 @@ async fn seated(
     Ok((request(connection, path, body, t).await?, "rejected"))
 }
 
-/// `bridge.request` with `seat`: for the requests of the person's own desktop only, from the pairing and the
-/// key of the service's own folder; the request chooses neither server, token nor file. `Err`: its answer.
+/// `bridge.request` with `seat`: for the requests of the person's own desktop only. The key is lent to the
+/// service's own pairing alone: server, token, CA and key come from the service's own configuration folder, and
+/// the request chooses none of them. Where there is nothing to lend, the request is an ordinary one and goes with
+/// what the caller names, as a request without `seat` does, answered with `"seat":"missing"`: the pairing is not
+/// in this folder (a profile of its own, a connection changed meanwhile, another server) or the desktop holds no
+/// key (it has not been connected once more since the update). Only a key to lend needs the proof of this run; a
+/// proof that is not it (the caller read it before the service started or was replaced) sends nothing and is
+/// answered `"seat":"stale"`, so that the caller reads the proof again and asks once more. `Err`: a malformed
+/// request.
 async fn seat_request(
     own: &crate::seat::Own,
     request: &Value,
@@ -819,21 +826,24 @@ async fn seat_request(
     if request["seat"] != json!(true) || body.is_none() || !seat_path(path) {
         return Err("invalid_request");
     }
-    if !crate::seat::proof_ok(own, request["proof"].as_str().unwrap_or_default()) {
-        return Err("not_allowed");
-    }
-    let link = crate::seat::link(own).ok_or("invalid_request")?;
-    // The request names the pairing it means, only so that a changed pairing is noticed, never to choose one.
-    if request["server"].as_str() != Some(link.server.as_str()) {
-        return Err("invalid_request");
-    }
-    let connection = Connection {
-        server: link.server.clone(),
-        token: link.token.clone(),
-        ca_file: link.ca_file.clone(),
-        home: std::env::var_os("HOME").map(Into::into),
+    // The request names the pairing it means, only so that another one is noticed, never to choose one.
+    let link = crate::seat::link(own)
+        .filter(|link| request["server"].as_str() == Some(link.server.as_str()));
+    let (connection, key) = match &link {
+        Some(link) => (
+            Connection {
+                server: link.server.clone(),
+                token: link.token.clone(),
+                ca_file: link.ca_file.clone(),
+                home: std::env::var_os("HOME").map(Into::into),
+            },
+            crate::seat::key(own, link),
+        ),
+        None => (Connection::of(request), None),
     };
-    let key = crate::seat::key(own, &link);
+    if key.is_some() && !crate::seat::proof_ok(own, request["proof"].as_str().unwrap_or_default()) {
+        return Ok(json!({"seat": "stale"}));
+    }
     Ok(
         match seated(&connection, key, path, body, seconds(request)).await {
             Ok((reply, state)) => {
@@ -1567,10 +1577,8 @@ mod tests {
         let certificates = Certificates::new("seat-chosen");
         let (server, mut heads) = script(&certificates, "200 OK", b"{}").await;
         let (elsewhere, mut elsewhere_heads) = script(&certificates, "200 OK", b"{}").await;
-        // Naming another server, however it is dressed, is refused and sends nothing, and so is a wrong, an old
-        // or a missing proof, or a pairing the service does not have.
+        // A wrong, an old or a missing proof sends nothing: the answer asks the caller to read the proof again.
         let mut cases = Vec::new();
-        cases.push(seated_request(&elsewhere, &certificates, "/bridge/tasks"));
         for proof in [
             json!("wrong"),
             json!(""),
@@ -1587,23 +1595,68 @@ mod tests {
         for request in cases {
             let own = own_with(&certificates, &server, true);
             let lines = receive_as(request.clone(), own).await;
-            assert!(
-                lines[0]["error"] == json!("invalid_request")
-                    || lines[0]["error"] == json!("not_allowed"),
-                "{request}"
-            );
-            assert!(lines[0].get("status").is_none());
+            assert_eq!(lines[0]["seat"], json!("stale"), "{request}");
+            assert!(lines[0].get("status").is_none() && lines[0].get("error").is_none());
         }
+        assert!(
+            heads.try_recv().is_err() && elsewhere_heads.try_recv().is_err(),
+            "nothing reached a server"
+        );
+        // Naming another server, however it is dressed, is no way to the key: the request goes there as any
+        // request of the caller's own goes, with the caller's token, and the answer says there was no key.
+        let own = own_with(&certificates, &server, true);
+        let lines = receive_as(
+            seated_request(&elsewhere, &certificates, "/bridge/tasks"),
+            own,
+        )
+        .await;
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(200), json!("missing"))
+        );
+        let head = elsewhere_heads.recv().await.unwrap();
+        assert!(
+            head.contains("authorization: Bearer the-callers-own-token\r\n"),
+            "{head}"
+        );
+        assert!(
+            !head.contains(SEAT_KEY) && !head.contains(PAIRED_TOKEN),
+            "{head}"
+        );
+        // The same for a service that finds no pairing in its own folder.
         let own = crate::seat::Own {
             config: Some(certificates.folder.join("nowhere")),
             proof: Some(PROOF.into()),
         };
         let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
-        assert_eq!(lines[0]["error"], json!("invalid_request"));
-        assert!(
-            heads.try_recv().is_err() && elsewhere_heads.try_recv().is_err(),
-            "nothing reached a server"
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(200), json!("missing"))
         );
+        let head = heads.recv().await.unwrap();
+        assert!(
+            head.contains("authorization: Bearer the-callers-own-token\r\n")
+                && !head.contains(SEAT_KEY),
+            "{head}"
+        );
+        assert!(heads.try_recv().is_err() && elsewhere_heads.try_recv().is_err());
+        // Where there is no key to lend the proof is of no concern: a desktop that was not connected once more
+        // since the update works, whatever proof the caller read.
+        for proof in [json!("wrong"), json!(null)] {
+            let mut request = seated_request(&server, &certificates, "/bridge/tasks");
+            request["proof"] = proof;
+            let own = own_with(&certificates, &server, false);
+            let lines = receive_as(request, own).await;
+            assert_eq!(
+                (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+                (json!(200), json!("missing"))
+            );
+            let head = heads.recv().await.unwrap();
+            assert!(
+                head.contains(&format!("authorization: Bearer {PAIRED_TOKEN}\r\n")),
+                "{head}"
+            );
+        }
         // The caller's own token and CA file do not matter: without a key the service sends its pairing's token.
         let own = own_with(&certificates, &server, false);
         let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
@@ -1645,13 +1698,21 @@ mod tests {
                 "{head}"
             );
         }
-        // And a service that has no service folder at all (no pairing) sends nothing.
+        // And a service that has no configuration folder at all (no pairing) sends the caller's own request.
         let own = crate::seat::Own {
             config: None,
-            proof: Some(PROOF.into()),
+            proof: None,
         };
         let lines = receive_as(seated_request(&server, &certificates, "/bridge/tasks"), own).await;
-        assert_eq!(lines[0]["error"], json!("invalid_request"));
+        assert_eq!(
+            (lines[0]["status"].clone(), lines[0]["seat"].clone()),
+            (json!(200), json!("missing"))
+        );
+        let head = heads.recv().await.unwrap();
+        assert!(
+            head.contains("authorization: Bearer the-callers-own-token\r\n"),
+            "{head}"
+        );
         assert!(heads.try_recv().is_err());
     }
 

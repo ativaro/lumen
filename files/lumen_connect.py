@@ -160,21 +160,26 @@ def tls_context(config):
 
 
 def _ask(config, path, body, timeout, seat=False):
-    """`seat`: the request is for the person's own key; it carries only that, and the proof of the running service. It
-    names no file and no server of its own choosing: the service takes the pairing and the key from its own
-    configuration folder (`native/service/src/seat.rs`). The proof is new at every start of the service, and `ask`
-    starts or replaces the service: read before that, it is the old one's or none, and the service answers
-    "not_allowed". Then it is read once more, the service running, and the request goes again; it was sent nowhere."""
-    for attempt in (1, 2):
-        answer = lumen_service.ask(
+    """`seat`: the request is for the person's own key (the ticket of an app session, a task, a decision). It carries
+    only that and the proof of the running service; the service takes pairing and key from its own folder
+    (`native/service/src/seat.rs`) and, where it has none to lend, sends the request as any other, with the device
+    token. The proof is new at every start of the service, and `ask` starts or replaces the service: read before that,
+    it is the old one's or none, and a service that holds a key answers `seat: "stale"` and sends nothing. Then the
+    proof is read again, the service running, and the request goes once more; refused again, it goes as an ordinary
+    request. Nothing was sent before, so nothing is sent twice."""
+    def send(seated):
+        return lumen_service.ask(
             dict(op="bridge.request", **_connection(config), path=path,
                  body=None if body is None else json.dumps(body), timeout=timeout,
-                 **(dict(seat=True, proof=lumen_service.seat_proof()) if seat else {})),
+                 **(dict(seat=True, proof=lumen_service.seat_proof()) if seated else {})),
             # Every step within `timeout`, the whole within four times it (native/service/README.md).
             timeout=4 * timeout + 5,
         )
-        if not (seat and attempt == 1 and answer.get("error") == "not_allowed"):
-            break
+    answer = send(seat)
+    if seat and answer.get("seat") == "stale":
+        answer = send(True)
+        if answer.get("seat") == "stale":
+            answer = send(False)
     if answer.get("failure") == "too_large":
         raise ValueError("Serverantwort ist zu groß.")
     if not 200 <= answer.get("status", 0) < 300:

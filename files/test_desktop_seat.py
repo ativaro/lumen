@@ -155,28 +155,30 @@ class TheKeyGoesOnlyWithTheRequestsOfTheServicesOwnPairingTest(Folder):
 
     def test_the_first_request_after_the_service_started_reads_the_proof_again(self):
         """Review 01.12.2026, K1: `ask` starts or replaces the service, whose proof is new at every start. A proof read
-        before that is the old one's or none, and the service refuses it; the request goes once more with the new one."""
+        before that is the old one's or none: a service that holds a key answers `seat: "stale"` (an answer, not an
+        `error`, which `lumen_service.decode` would raise) and sends nothing; the request goes once more with the new one."""
         config = dict(server=SERVER, device_id=str(uuid4()), token=TOKEN)
         proofs = iter(['', 'proof-of-this-run', 'a-third-one'])
         asked = []
 
         def ask(request, **kw):
             asked.append(request)
-            return answer(dict(id='t'), seat='used') if request['proof'] == 'proof-of-this-run' else dict(error='not_allowed')
+            if not request.get('seat'):
+                return answer(dict(id='t'))
+            return answer(dict(id='t'), seat='used') if request['proof'] == 'proof-of-this-run' else dict(seat='stale')
 
         with patch.object(client.lumen_service, 'ask', side_effect=ask), patch.object(client.lumen_service, 'seat_proof', side_effect=lambda: next(proofs)):
             self.assertEqual(client.request_task(config, dict(prompt='x', idempotency_key='k')), (dict(id='t'), 'used'))
         self.assertEqual([request['proof'] for request in asked], ['', 'proof-of-this-run'])
-        # A service that refuses twice is refused once more, not asked a third time; a request without the key never repeats.
+        # A service that refuses the proof twice gets the request as an ordinary one, with the device token and no
+        # proof, once: nothing is lost, and the answer says the key was not used. A request without the key never repeats.
         asked.clear()
         with patch.object(client.lumen_service, 'ask', side_effect=ask), patch.object(client.lumen_service, 'seat_proof', return_value='stale'):
-            with self.assertRaises(ValueError):
-                client.request_task(config, dict(prompt='x', idempotency_key='k'))
-            self.assertEqual(len(asked), 2)
+            self.assertEqual(client.request_task(config, dict(prompt='x', idempotency_key='k')), (dict(id='t'), 'missing'))
+            self.assertEqual([('seat' in request, 'proof' in request) for request in asked], [(True, True), (True, True), (False, False)])
+            self.assertEqual(asked[-1]['token'], TOKEN)
             asked.clear()
-            with patch.object(client.lumen_service, 'ask', side_effect=lambda request, **kw: asked.append(request) or dict(error='not_allowed')):
-                with self.assertRaises(ValueError):
-                    client.request(config, '/bridge/me')
+            client.request(config, '/bridge/me')
             self.assertEqual(len(asked), 1)
 
     def test_the_answer_says_what_the_service_did_and_an_older_service_says_nothing(self):
