@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 ASSETS = ('translations', 'qml', 'fonts', 'notes_icons', 'memory-runtime')
@@ -72,6 +73,44 @@ def check_krunner(data, config, bindir):
     assert 'Hidden=true' in mask.read_text().splitlines()
 
 
+def check_runner_preferences(program, env):
+    result = subprocess.run([str(program), '--list'], env=env, capture_output=True,
+                            text=True, check=True, timeout=10)
+    settings = json.loads(result.stdout)
+    assert settings['favorites'] == ['old-search-plugin', 'krunner_services', 'offline-search-plugin']
+    matching = [row for row in settings['modules'] if row['id'] == 'lumen-runner']
+    assert len(matching) == 1 and matching[0]['enabled'] is False
+
+
+def check_network_removal(root, bindir, env):
+    name = 'settings_profile_removal.py'
+    assert (root/'files'/name).read_bytes() == (REPO/'files'/name).read_bytes()
+    # An older helper rejects the operation as invalid. The installed pair
+    # must recognize it even in this test profile with no NetworkManager bus.
+    output = subprocess.check_output(
+        [bindir/'lumen-network-profiles', '--prepare-removal', '00000000-0000-4000-8000-000000000001'],
+        env=env, text=True, timeout=10)
+    assert json.loads(output) == {'error': 'unavailable'}, output
+
+
+def check_zip_creation(bindir, env):
+    # Exercise the packaged reader as well as an independent ZIP implementation.
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / 'Grün'
+        folder.mkdir()
+        (folder / 'empty').mkdir()
+        (folder / 'note.txt').write_bytes(b'one\ntwo\n')
+        archive = Path(tmp) / 'result.zip'
+        helper = bindir / 'lumen-document'
+        subprocess.run([helper, 'zip', 'create', archive, folder], env=env,
+                       check=True, capture_output=True, timeout=15)
+        with zipfile.ZipFile(archive) as reader:
+            assert reader.read('Grün/note.txt') == b'one\ntwo\n'
+            assert reader.getinfo('Grün/empty/').is_dir()
+        listing = subprocess.check_output([helper, 'zip', 'list', archive], env=env, timeout=15)
+        assert any(row[0] == 'Grün/note.txt' and row[3] for row in json.loads(listing)['entries'])
+
+
 def check_search_startup(run, root):
     run([str(REPO/'bin/lumen-python'), '-c',
          'import sys; from pathlib import Path; from test_topbar_question import TopbarQuestionTest; '
@@ -119,11 +158,21 @@ assistant.setValue('search/places', False)
 assistant.sync()
 assert assistant.status() == QSettings.NoError
 """])
+        # Disabled modules and favorite slots survive an installation, including missing plugins.
+        runner_config = home/'config/krunnerrc'
+        runner_choices = (b'[Plugins]\nlumen-runnerEnabled=false\nother-runnerEnabled=false\n\n'
+                          b'[Plugins][Favorites]\nplugins=old-search-plugin,krunner_services,offline-search-plugin\n\n'
+                          b'[Runners][other-runner]\nKeep=1\n')
+        runner_config.write_bytes(runner_choices)
         run(command)
+        assert runner_config.read_bytes() == runner_choices
         prefix = home/'data/lumen'
         count = check(prefix, home/'data/applications')
         check_search_session(home/'data', home/'config/systemd/user', prefix/'bin')
         check_krunner(home/'data', home/'config', prefix/'bin')
+        check_runner_preferences(prefix/'bin/lumen-runner-modules', env)
+        check_network_removal(prefix, prefix/'bin', env)
+        check_zip_creation(prefix/'bin', env)
         check_search_startup(run, prefix)
         check_saved_places(run, prefix)
         # A normal app update must retain data and disabled timers.
@@ -137,6 +186,7 @@ assert assistant.status() == QSettings.NoError
         for group, key, value in placement_config:
             run(['kwriteconfig6', '--file', 'kwinrc', '--group', group, '--key', key, value])
         run(command)
+        assert runner_config.read_bytes() == runner_choices
         assert before == {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in preserved}
         for group, key, value in placement_config:
             saved = subprocess.check_output(['kreadconfig6', '--file', 'kwinrc', '--group', group, '--key', key],
@@ -156,6 +206,10 @@ assert assistant.status() == QSettings.NoError
         check(package/'usr/share/lumen', package/'usr/share/applications')
         check_search_session(package/'usr/share', package/'usr/lib/systemd/user', Path('/usr/bin'))
         check_krunner(package/'usr/share', package/'etc/xdg', Path('/usr/bin'))
+        check_runner_preferences(package/'usr/bin/lumen-runner-modules',
+                                 env | {'XDG_DATA_HOME': str(package/'usr/share')})
+        check_network_removal(package/'usr/share/lumen', package/'usr/bin', env)
+        check_zip_creation(package/'usr/bin', env)
         check_search_startup(run, package/'usr/share/lumen')
         check_saved_places(run, package/'usr/share/lumen')
         assert not (package/'usr/share/lumen/vault-lab').exists()

@@ -46,6 +46,11 @@ fn selection(
 }
 
 pub fn handle(id: &str, save: bool) -> Result<Value> {
+    let _lock = if save {
+        Some(super::profile_lock("lumen-network-removal.lock")?)
+    } else {
+        None
+    };
     let request = if save {
         Some(ip_settings::request()?)
     } else {

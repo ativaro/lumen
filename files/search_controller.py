@@ -9,6 +9,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QProcess, QS
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette, QColor
 from lumen_i18n import tr, worker_process
 from desktop_backend import DesktopBackend as OpenCodeBackend
+from lumen_conversation_binding import has_pairing
 from appearance_tokens import COLORS, RADII, DEFAULT_DESIGN, normalize_design
 from lumen_tracking import TaskTracker
 from lumen_jobs import Job
@@ -165,8 +166,11 @@ class SearchController(QObject):
     theme = Property('QVariantMap', lambda self: self._theme, notify=themeChanged)
     execution = Property(str, lambda self: getattr(self.backend, 'execution', 'local'), notify=stateChanged)
     serverOrigin = Property(str, lambda self: getattr(self.backend, 'server_origin', ''), notify=stateChanged)
-    # One calm line while the server conversation has no key of the person's own (DesktopBackend.seat_notice).
-    seatNotice = Property(str, lambda self: self.backend.seat_notice() if hasattr(self.backend, 'seat_notice') else '', notify=stateChanged)
+    # One calm line of the conversation: this device answers because the Lumen Server was out of reach, or the server
+    # conversation has no key of the person's own (DesktopBackend.notice).
+    notice = Property(str, lambda self: self.backend.notice() if hasattr(self.backend, 'notice') else '', notify=stateChanged)
+    # Whether this desktop is paired with a Lumen Server, so that the choice of where a conversation runs means something.
+    paired = Property(bool, lambda self: has_pairing(), notify=stateChanged)
     mode = Property(str, lambda self: self._mode, notify=stateChanged)
     autoApprove = Property(bool, lambda self: self._auto_approve, notify=stateChanged)
     learn = Property(bool, lambda self: self._learn, notify=stateChanged)
@@ -544,7 +548,6 @@ class SearchController(QObject):
                 self.cancel_scan()
                 self._conversation = True; self.panel.submit(query)
                 self.stateChanged.emit(); self.focusRequested.emit(); return
-            if self.note_context and not self.backend.set_execution('server'): return
             if hasattr(self.backend, 'preflight') and not self.backend.preflight(self._attachments): return
             self.cancel_scan(); self._conversation = True; self.last_prompt = query; self._error = ''
             self.set_hint(tr('Gespräch · Antworten und Rückfragen bleiben in dieser Suche.'))
@@ -716,7 +719,7 @@ class SearchController(QObject):
         if self.backend.busy: return
         self.voice.stop()
         if self.panel: self.panel.new_conversation();self.panel.paths=[];self.panel.update_context()
-        else: self.backend.new_conversation()
+        else: self.backend.start_conversation()
         self._conversation = False
         self.reload_settings(refresh_search=False)
         self.note_context={}
@@ -819,7 +822,7 @@ class SearchController(QObject):
         chat = state.get('chat')
         if not isinstance(chat, dict) or not isinstance(chat.get('messages', []), list): raise ValueError(tr('Keine gültige Sitzungssicherung.'))
         self.backend.new_conversation(chat.get('directory') or self.directory)
-        if chat.get('execution') == 'server': self.set_execution('server')
+        if chat.get('execution') in ('local', 'server'): self.set_execution(chat['execution'])
         self.backend.session = str(chat.get('session', '')); self.backend.messages = chat.get('messages', [])
         if not self.backend.session: self.backend.set_persona(chat.get('persona', ''))
         self._attachments=[p for p in chat.get('paths',[]) if isinstance(p,str) and p.startswith('/')][:24]

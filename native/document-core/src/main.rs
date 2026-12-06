@@ -420,7 +420,18 @@ fn pdf_translate() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("zip")) {
+            eprintln!("[zip-name] A filename is not valid UTF-8");
+        } else {
+            eprintln!("A command argument is not valid UTF-8");
+        }
+        return ExitCode::FAILURE;
+    };
     if args.first().is_some_and(|s| s == "zip") {
         return match archive::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,

@@ -217,6 +217,10 @@ class OpenCodeBackend(QObject):
         self.personaChanged.emit()
         return True
 
+    def start_conversation(self, directory=None):
+        """The person begins a conversation (`DesktopBackend` decides where it runs)."""
+        return self.new_conversation(directory)
+
     def new_conversation(self, directory=None):
         if self.busy:
             return False

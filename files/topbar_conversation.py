@@ -24,7 +24,7 @@ class ConversationPipe(QObject):
     def snapshot(self):
         c=self.controller
         value={name:getattr(c,name) for name in ('messages','busy','status','error','session','theme','query',
-                'permissions','questions','voiceActive','voiceStatus','voiceSetupRequired','execution','serverOrigin')}
+                'permissions','questions','voiceActive','voiceStatus','voiceSetupRequired','execution','serverOrigin','paired','notice')}
         value['messages']=copy.deepcopy(value['messages'])
         value['note']=c.note_context
         value['title']=next((s['title'] for s in c.sessions if s['id'] and s['id']==c.session),c.text('Gespräch mit Lumen'))
@@ -75,6 +75,10 @@ class ConversationPipe(QObject):
                     note=validate_note(note)
                 c.note_context=note;c.set_query(prompt);c.submit(True)
                 if c.query.strip()==prompt.strip():raise ValueError(c.error or c.text('Die Frage konnte nicht gesendet werden.'))
+            elif method=='execution':
+                if len(args)!=1 or args[0] not in ('local','server'):raise ValueError('Invalid execution')
+                if c.busy:raise ValueError(c.text('Bitte den laufenden Vorgang zuerst abschließen oder abbrechen.'))
+                c.set_execution(args[0])
             elif method=='width':
                 if len(args)!=1 or type(args[0]) not in (int,float) or not 120<=args[0]<=10000:raise ValueError('Invalid content width')
                 self.width=args[0]

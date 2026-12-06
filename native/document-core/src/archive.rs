@@ -1,4 +1,5 @@
-//! Preview metadata, then unpack selected ZIP members into a new private directory.
+//! Create, inspect, and unpack ZIP archives.
+mod create;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs::{DirBuilder, File, OpenOptions};
@@ -8,9 +9,21 @@ use std::path::Path;
 use zip::{CompressionMethod, ZipArchive};
 
 const MAX_ENTRIES: usize = 10_000;
+const MAX_NAME_BYTES: usize = 1024 * 1024;
+const MAX_NAME_LEN: usize = 4096;
+const MAX_DEPTH: usize = 64;
 const MAX_FILE: u64 = 200 * 1024 * 1024;
 const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn safe_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
+        && !name.contains('\\')
+        && !name.chars().any(char::is_control)
+}
 
 fn stamp(file: &File) -> Result<String> {
     let m = file.metadata()?;
@@ -25,12 +38,23 @@ fn stamp(file: &File) -> Result<String> {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    if let [op, output, sources @ ..] = args
+        && op == "create"
+    {
+        return create::run(Path::new(output), sources).map_err(|error| {
+            if error.to_string().starts_with("[zip-") {
+                error
+            } else {
+                format!("[zip-io] {error}").into()
+            }
+        });
+    }
     let (op, path) = match args {
         [op, path] if op == "list" => (op, path),
         [op, path, _, _, _, ..] if op == "extract" => (op, path),
         _ => {
             return Err(
-                "Expected zip list FILE or zip extract FILE STAMP NEW-DIRECTORY INDEX...".into(),
+                "Expected zip create NEW-FILE INPUT..., zip list FILE or zip extract FILE STAMP NEW-DIRECTORY INDEX...".into(),
             );
         }
     };
@@ -52,14 +76,13 @@ pub fn run(args: &[String]) -> Result<()> {
         let e = zip.by_index_data(index)?;
         let name = e.name()?.trim_end_matches('/').to_string();
         name_bytes += name.len();
-        if name_bytes > 1024 * 1024 || name.len() > 4096 || name.split('/').count() > 64 {
+        if name_bytes > MAX_NAME_BYTES
+            || name.len() > MAX_NAME_LEN
+            || name.split('/').count() > MAX_DEPTH
+        {
             return Err("ZIP directory exceeds the preview limit".into());
         }
-        let valid = !name.contains('\\')
-            && !name.chars().any(char::is_control)
-            && name
-                .split('/')
-                .all(|s| !s.is_empty() && s != "." && s != ".." && s.len() <= 255)
+        let valid = name.split('/').all(safe_component)
             && matches!(
                 e.unix_mode().unwrap_or(0) & 0o170000,
                 0 | 0o040000 | 0o100000

@@ -239,7 +239,7 @@ class TheConversationTellsWhenItHasNoKeyTest(unittest.TestCase):
         config = dict(server=SERVER, token=TOKEN, device_id=str(uuid4()))
         calls = [] if requests is None else requests
 
-        def request(cfg, path, body=None):
+        def request(cfg, path, body=None, **_):
             calls.append(('request', path))
             return dict(items=[], id=str(uuid4()), version=1)
 

@@ -20,7 +20,7 @@ PAGES = (
     ('--notice-rules', 'notice_rules_page', 'Mitteilungen pro App', 'benachrichtigungen popups absender notifications popup sender'),
     ('--event-sounds', 'event_sounds_page', 'Ereignistöne', 'ereigniston benachrichtigungston mitteilungston notification event sounds alerts'),
     ('--sound-theme', 'sound_theme_page', 'Systemklänge', 'klangschema systemtöne stummschalten klangdesign klangpaket installieren sound theme system sounds mute install sound package'),
-    ('--search-settings', 'search', 'Lumen-Suche', 'suchquellen suchverlauf suchoptionen ortssuche search sources bookmark search preferences'),
+    ('--search-settings', 'search', 'Lumen-Suche', 'suche suchquellen suchverlauf suchoptionen ortssuche search sources bookmark search preferences'),
     ('--displays', 'displays_page', 'Bildschirme', 'monitor displays monitors monitore identifizieren identify bildschirmnummern bildschirmauflösung auflösung skalierung resolution scaling refresh rate spiegeln spiegelung beamer projektor mirror projector aktive active einschalten ausschalten enable disable'),
     ('--night-light', 'night_light_page', 'Nachtlicht', 'nachtmodus blaulichtfilter farbtemperatur bildschirmfarben night light blue light filter color temperature'),
     ('--day-night', 'day_night_page', 'Tages- und Nachtzeiten', 'sonnenaufgang sonnenuntergang tagesbeginn nachtbeginn dämmerung sunrise sunset day night cycle twilight'),
@@ -43,12 +43,18 @@ PAGES = (
     ('--proxy', 'proxy_page', 'Netzwerk-Proxy', 'proxy pac'),
     ('--wallpaper', 'wallpaper_page', 'Hintergrundbild', 'hintergrund wallpaper desktop background'),
     ('--bluetooth', 'bluetooth_page', 'Bluetooth', 'koppeln kopplung pairing'),
-    ('--network-profiles', 'network_profiles_page', 'Netzwerkverbindungen', 'netzwerk wlan wifi wi-fi ethernet dns routing ip network connections vpn wireguard import automatisch verbinden connect automatically'),
+    ('--network-profiles', 'network_profiles_page', 'Netzwerkverbindungen', 'netzwerk wlan wifi wi-fi ethernet dns routing ip network connections vpn wireguard import automatisch verbinden connect automatically netzwerkprofil profil entfernen vergessen forget remove profile'),
     ('--hotspot', 'hotspot_page', 'WLAN-Hotspot', 'hotspot tethering access point internet teilen share'),
     ('--default-apps', 'default_apps_page', 'Standardprogramme', 'standardbrowser standardmail default apps browser'),
     ('--autostart', 'autostart_page', 'Autostart', 'anmeldeprogramme anmeldeskripte abmeldeskripte skripte sitzung login logout scripts startup applications'),
     ('--online-accounts', 'accounts_page', 'Online-Konten', 'cloud konten accounts webdav dropbox onedrive google drive'),
     ('--troubleshooter', 'troubleshooter_page', 'Lumen Troubleshooter', 'diagnose fehlerbehebung diagnostics troubleshooting'),
+)
+
+# Dialog results have their own title but open over the corresponding settings page.
+DESTINATIONS = PAGES + (
+    ('--krunner-modules', 'search', 'KRunner-Module',
+     'plasma suchergebnisse suchmodule favoriten reihenfolge priorität searches plugins favorites favourites order priority'),
 )
 
 
@@ -57,7 +63,7 @@ def requested_page(dialog, arguments):
     if flags.intersection({'--hidden-wifi', '--import-wireguard'}):
         flags.add('--network-profiles')
     # Preserve the launcher's precedence if older callers supply multiple flags.
-    for flag, target, _, _ in reversed(PAGES):
+    for flag, target, _, _ in reversed(DESTINATIONS):
         if flag in flags:
             return dialog.app_pages[target] if target in ('search', 'notification') else getattr(dialog, target)
     return None
@@ -72,7 +78,7 @@ def words(text):
 @lru_cache(maxsize=1)
 def search_index():
     rows = []
-    for flag, _, title, aliases in PAGES:
+    for flag, _, title, aliases in DESTINATIONS:
         name = tr(title)
         title_words = words(name)
         alias_words = frozenset(words(aliases))

@@ -360,6 +360,11 @@ def build_file_menu(self, paths):
         safety.addAction(tr('Offline verfügbar …'),lambda:self.drive.settings(True))
         safety.addAction(tr('Synchronisation und Offline-Verfügbarkeit …'),lambda:self.drive.settings(False))
     else:
+        from files_zip_create import local_path, remote_roots, start_zip
+        archive_roots = remote_roots(self)
+        if all(local_path(p, archive_roots) for p in paths):
+            organize.addAction(QIcon.fromTheme('package-x-generic'), tr('ZIP-Archiv erstellen …'),
+                               lambda: start_zip(self, paths))
         if all(Path(p).suffix.lower() == '.pdf' for p in paths):
             self.add_workshop_action(organize, paths)
         organize.addAction(tr('Zur Sammelfläche hinzufügen'), lambda: self.spaces.collect(paths))

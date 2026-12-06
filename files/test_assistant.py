@@ -32,6 +32,224 @@ class AssistantTest(unittest.TestCase):
             QTest.qWait(10)
         self.assertTrue(condition(), 'Assistant request timed out')
 
+    def test_a_long_request_wraps_in_full_and_keeps_both_answers_in_view(self):
+        from assistant import ChatPanel
+        from PySide6.QtCore import QPoint, QPointF, QSettings
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QPushButton, QTextEdit
+        from studio_chat import StudioChat
+        for kind, command in ((ChatPanel, 'cat ' + 'x' * 600 + ' END'), (StudioChat, 'cat ' + 'y' * 15990 + ' END')):
+            with self.subTest(kind.__name__), tempfile.TemporaryDirectory() as tmp:
+                panel = kind(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
+                try:
+                    panel.resize(700, 800)
+                    panel.show()
+                    patterns = ['Command', command, '\tindented <b>not markup</b>']
+                    panel.show_requests([dict(id='tool:long', permission='server', patterns=patterns)], [])
+                    QTest.qWait(150)
+                    area = panel.requests
+                    self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                    buttons = area.widget().findChildren(QPushButton)
+                    self.assertEqual([b.text() for b in buttons], ['Ablehnen', 'Einmal erlauben'])
+                    for button in buttons:
+                        left = button.mapTo(area.viewport(), QPoint(0, 0)).x()
+                        self.assertGreaterEqual(left, 0)
+                        self.assertLessEqual(left + button.width(), area.viewport().width())
+                    # Nothing is cut: the whole text, as tall as all its wrapped lines, ahead of the buttons.
+                    detail = area.widget().findChild(QTextEdit)
+                    self.assertEqual(detail.toPlainText(), '\n'.join(patterns))
+                    self.assertTrue(detail.isReadOnly())
+                    self.assertEqual(detail.horizontalScrollBar().maximum(), 0)
+                    self.assertEqual(detail.verticalScrollBar().maximum(), 0)
+                    self.assertGreaterEqual(detail.viewport().height(), detail.document().size().height())
+                    self.assertLessEqual(detail.geometry().bottom(), buttons[0].geometry().top())
+                    # Narrowing the window reflows the text; widening it takes the spare height away again.
+                    heights = []
+                    for width in (420, 1100):
+                        panel.resize(width, 800)
+                        QTest.qWait(150)
+                        self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                        self.assertEqual(detail.verticalScrollBar().maximum(), 0)
+                        self.assertLessEqual(abs(detail.height() - detail.document().size().height()), 1)
+                        heights.append(detail.height())
+                    self.assertGreater(heights[0], heights[1])
+                    # The wheel over a text that is taller than the list scrolls the list, towards the buttons.
+                    if kind is StudioChat:
+                        self.assertGreater(area.verticalScrollBar().maximum(), 0)
+                        pointer = area.viewport().mapTo(panel, QPoint(20, 100))
+                        self.assertIs(panel.childAt(pointer), detail.viewport())
+                        QTest.wheelEvent(panel.windowHandle(), QPointF(pointer), QPoint(0, -360))
+                        self.assertGreater(area.verticalScrollBar().value(), 0)
+                finally:
+                    panel.backend.shutdown()
+                    panel.close()
+
+    def test_a_command_card_reads_in_panorama_sizes_with_both_answers_reachable(self):
+        from assistant import ChatPanel
+        from desktop_backend import effect_cards
+        from PySide6.QtCore import QPoint, QSettings
+        from PySide6.QtGui import QPalette, QTextFormat
+        from PySide6.QtTest import QTest
+        from appearance import apply_design
+        from PySide6.QtWidgets import QLabel, QPushButton, QTextEdit, QVBoxLayout, QWidget
+        from studio_chat import StudioChat
+        row = dict(id='60000000-0000-4000-8000-000000000001', device_name='Synthetic', selection={'action': {'command': 'cat one'}},
+                   snapshot={'directory': '/synthetic', 'files': [{'path': '/synthetic/one', 'sha256': 'a' * 64}]})
+        view = dict(history=[dict(row, state='completed', time='2026-12-04T12:04:55.352275+00:00')],
+                    pending=[dict(row, id='60000000-0000-4000-8000-000000000002', fingerprint='f' * 64)],
+                    outputs=[dict(id=row['id'], result=dict(stdout='eins\n', stderr='zwei', truncated=False))])
+        for kind in (ChatPanel, StudioChat):
+            with self.subTest(kind.__name__), tempfile.TemporaryDirectory() as tmp:
+                host = QWidget()
+                if kind is StudioChat:  # as the Lumen window styles it
+                    host.setStyleSheet(Path(__file__).with_name('studio.qss').read_text())
+                box = QVBoxLayout(host)
+                panel = kind(tmp, parent=host, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
+                box.addWidget(panel)
+                try:
+                    host.resize(720, 800)
+                    host.show()
+                    panel.backend.execution = 'server'
+                    panel.backend._apply_response((panel.backend.generation, 'approvals', effect_cards(view), False))
+                    QTest.qWait(150)
+                    area = panel.requests
+                    content = area.widget()
+                    details = content.findChildren(QTextEdit)
+                    previous, decision = details
+                    titles = [w for w in content.findChildren(QLabel) if w.text()]
+                    # One heading names the previous action; its text does not say it again.
+                    self.assertEqual([w.text() for w in titles].count('Vorherige Handlung'), 1)
+                    self.assertNotIn('Vorherige Handlung', previous.toPlainText().split('\n'))
+                    self.assertNotIn('2026-12-04T', previous.toPlainText())
+                    self.assertIn('Fehlerausgabe\nzwei', previous.toPlainText())
+
+                    def line_format(detail, line):
+                        block = detail.document().begin()
+                        while block.isValid() and block.text() != line:
+                            block = block.next()
+                        self.assertTrue(block.isValid(), line)
+                        return block.begin().fragment().charFormat()
+
+                    # Panorama: what the person agrees to in 14, metadata in 12, the section title in 16.
+                    for detail in details:
+                        self.assertEqual(detail.font().pixelSize(), 14)
+                    for line in ('cat one', '/synthetic', 'Synthetic'):
+                        self.assertIsNone(line_format(decision, line).property(QTextFormat.FontPixelSize))
+                    for line in ('Befehl', 'Rechner', 'a' * 64):
+                        self.assertEqual(line_format(decision, line).property(QTextFormat.FontPixelSize), 12)
+                    # Metadata takes the theme's muted colour, also after the theme changes under an open request.
+                    design = self.app.property('lumenDesign')
+                    try:
+                        for theme in ('atelier', 'graphite'):
+                            apply_design(self.app, theme)
+                            QTest.qWait(40)
+                            self.assertEqual(line_format(decision, 'Befehl').foreground().color(),
+                                             self.app.palette().color(QPalette.PlaceholderText), theme)
+                    finally:
+                        apply_design(self.app, design)
+                        QTest.qWait(40)
+                    self.assertEqual({w.font().pixelSize() for w in titles}, {16})
+                    buttons = content.findChildren(QPushButton)
+                    self.assertEqual([b.text() for b in buttons], ['Ablehnen', 'Einmal erlauben'])
+                    self.assertEqual({b.font().pixelSize() for b in buttons}, {14})
+                    # Nothing runs off sideways, and both answers come fully into view.
+                    self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                    area.verticalScrollBar().setValue(area.verticalScrollBar().maximum())
+                    QTest.qWait(40)
+                    for button in buttons:
+                        corner = button.mapTo(area.viewport(), QPoint(0, 0))
+                        self.assertGreaterEqual(min(corner.x(), corner.y()), 0)
+                        self.assertLessEqual(corner.x() + button.width(), area.viewport().width())
+                        self.assertLessEqual(corner.y() + button.height(), area.viewport().height())
+                finally:
+                    panel.backend.shutdown()
+                    host.close()
+
+    def test_a_confirmed_answer_takes_its_request_away_while_the_task_runs_on(self):
+        from assistant import ChatPanel
+        from desktop_backend import PREFIX, effect_cards
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QPushButton, QTextEdit
+        from urllib.error import URLError
+        from uuid import uuid4
+        command = dict(id=str(uuid4()), device_name='Synthetic', selection={'action': {'command': 'cat one'}},
+                       snapshot={'directory': '/synthetic', 'files': []})
+        # As the server lists them for a paired desktop, and the private view of a computer command: one that the
+        # computer is running and one that waits for the answer.
+        proposal = dict(kind='proposal', id=str(uuid4()), title='Notiz ändern', body='Neu', before={})
+        call = dict(kind='call', id=str(uuid4()), title='Dienst', origin='https://synthetic.invalid', operation='send', body={})
+        maintenance = dict(kind='tool', id=str(uuid4()), title='Wächter neu starten', operation='restart-watch', body=None)
+        computer = effect_cards(dict(history=[dict(command, state='claimed', time='10:00')],
+                                     pending=[dict(command, id=str(uuid4()), fingerprint='f' * 64)], outputs=[]))
+        cases = (('proposal', [proposal], 'proposal', 'Einmal erlauben'), ('service call', [call], 'call', 'Ablehnen'),
+                 ('maintenance', [maintenance], 'tool', 'Einmal erlauben'), ('computer command', computer, 'tool', 'Einmal erlauben'))
+        for name, rows, kind, caption in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend.refresh_sessions'):
+                panel = ChatPanel(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
+                backend, task, sent, failures, running = panel.backend, str(uuid4()), [], [], []
+                backend.failed.connect(failures.append)
+                backend.statusChanged.connect(lambda text: running.append(text) if text == 'Server · Lumen arbeitet …' else None)
+
+                def decide(config, path, body, **_):
+                    sent.append((path.split('/approvals/')[1].split('/')[0], body['allow']))
+                    if len(sent) == 1:
+                        raise URLError('synthetic')
+                    return dict(state='queued'), 'used'
+
+                def read(config, path, body=None, **_):
+                    # The answered task runs on, so its requests are not read again.
+                    self.assertNotIn('/approvals', path)
+                    return [] if path.endswith('/history') else dict(id=task, state='running')
+
+                def answers():
+                    return {b.text(): b for b in panel.requests.widget().findChildren(QPushButton)}
+
+                try:
+                    panel.show()
+                    backend.execution, backend.binding = 'server', 'bound'
+                    backend.session = PREFIX + 'bound/' + task
+                    backend._apply_response((backend.generation, 'approvals', rows, False))
+                    with patch('desktop_backend.connection', return_value=(dict(server='https://synthetic.invalid'), 'bound')), \
+                            patch('lumen_connect.request_seated', side_effect=decide), patch('lumen_connect.request', side_effect=read):
+                        # Without a confirmation the request stays, and its answers work again.
+                        answers()[caption].click()
+                        self.wait(lambda: failures)
+                        self.assertEqual(list(answers()), ['Ablehnen', 'Einmal erlauben'])
+                        answers()[caption].click()
+                        self.wait(lambda: running and not backend.polling)
+                    self.assertEqual(sent, [(kind, caption == 'Einmal erlauben')] * 2)
+                    self.assertEqual(list(answers()), [], 'the answered request still stands there with its answers')
+                    if rows is computer:  # the command the computer is running stays, without answers
+                        detail, = panel.requests.widget().findChildren(QTextEdit)
+                        self.assertIn('In Arbeit', detail.toPlainText().split('\n'))
+                        self.assertEqual([item['readonly'] for item in backend.permissions], [True])
+                    else:
+                        self.assertTrue(panel.requests.isHidden())
+                        self.assertEqual(backend.permissions, [])
+                    # A confirmation takes only its own request: another that still waits for its own stays.
+                    backend._apply_response((backend.generation, 'approvals', [proposal, call], False))
+                    first, second = [item['id'] for item in backend.permissions]
+                    backend.permission_replies.update((first, second))
+                    with patch.object(backend, 'poll'):
+                        backend._apply_response((backend.generation, 'approval_reply', first, False))
+                    self.assertEqual([item['id'] for item in backend.permissions], [second])
+                finally:
+                    backend.shutdown()
+                    panel.close()
+
+    def test_a_request_neither_drops_a_character_nor_takes_it_for_a_line_break(self):
+        import unicodedata
+        from assistant import RequestDetail
+        # Every character of the basic plane that the command card leaves unmarked, and some beyond it.
+        text = ''.join(chr(n) for n in [*range(0x20, 0x10000), *range(0x1f300, 0x1f320), 0xe0100, 0x10ffff]
+                       if unicodedata.category(chr(n)) not in ('Cc', 'Cf', 'Zl', 'Zp', 'Cs'))
+        detail = RequestDetail([text])
+        shown = detail.document()
+        self.assertEqual(shown.blockCount(), 1)
+        for code in (0xfdd0, 0xfdd1, 0xfffc):
+            text = text.replace(chr(code), chr(92) + 'u{' + format(code, 'X') + '}')
+        self.assertEqual(shown.toRawText(), text)
+
     def test_managed_engine_isolates_foreign_database_without_changing_other_environment(self):
         import sqlite3
         from lumen_service import engine_info

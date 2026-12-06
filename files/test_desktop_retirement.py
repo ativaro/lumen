@@ -53,6 +53,21 @@ class DesktopRetirementTest(unittest.TestCase):
             self.assertEqual((files/'notes_web/custom.txt').read_bytes(),b'custom untouched')
             self.assertEqual(self.installer().retire(root),[])
 
+    def test_upgrade_removes_the_former_browser_control_and_the_browser_it_downloaded(self):
+        with tempfile.TemporaryDirectory() as root:
+            root=Path(root);files=root/'files';(files/'browser-runtime').mkdir(parents=True)
+            for name in ('browser_connector.py','browser-runtime/start.sh'):(files/name).write_bytes(b'old code')
+            for name in ('browser-runtime/node_modules/.bin','browser-runtime/browsers','.browser-install-x/runtime'):(root/name).mkdir(parents=True)
+            (root/'browser-runtime/browsers/chrome').write_bytes(b'downloaded')
+            outside=root/'keep';outside.mkdir();(outside/'node').write_bytes(b'the system node')
+            (root/'browser-runtime/node').symlink_to(outside/'node');(root/'browser-runtime/node_modules/.bin/linked').symlink_to(outside)
+            data=root/'memory';data.mkdir();(data/'user.sqlite').write_bytes(b'private data')
+            self.installer().retire(root)
+            self.assertFalse((root/'browser-runtime').exists());self.assertFalse((root/'.browser-install-x').exists())
+            self.assertEqual(sorted(p.name for p in root.iterdir()),['files','keep','memory'])
+            self.assertEqual(list(files.iterdir()),[])
+            self.assertEqual((outside/'node').read_bytes(),b'the system node')
+
     def test_upgrade_removes_only_the_old_notes_parse_cache_from_the_state_folder(self):
         with tempfile.TemporaryDirectory() as root:
             store=Path(root);key='a'*64

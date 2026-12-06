@@ -147,7 +147,7 @@ install -m 0644 "$REPO/files/"*.qss "$REPO/files/"*.svg "$PREFIX/files/"
 if [[ -f "$GOOGLE_STAGE/client.json" ]]; then
     install -m 0644 "$GOOGLE_STAGE/client.json" "$PREFIX/files/google-drive-client.json"
 fi
-for asset in translations qml fonts notes_icons memory-runtime browser-runtime; do
+for asset in translations qml fonts notes_icons memory-runtime; do
     mkdir -p "$PREFIX/files/$asset"
     cp -R "$REPO/files/$asset/." "$PREFIX/files/$asset/"
 done
@@ -270,8 +270,8 @@ cat <<EOF
 
 Nächste Schritte:
   1. opencode neu starten, damit MCP/Commands/Skill greifen.
-  2. KRunner neu laden (falls der 'ai <Frage>'-Trigger fehlt):
-       kquitapp6 krunner
+  2. Für 'ai <Frage>' das Modul Lumen unter Lumen-Suche → KRunner-Module verwalten prüfen:
+       $BIN/lumen-settings --krunner-modules
   3. App starten:  $BIN/lumen-agent-app
      oder über das Startmenü: "Lumen"
   4. Desktop bewusst aktivieren (ersetzt Panels nach Sicherung):
@@ -290,8 +290,8 @@ cat <<EOF
 
 Next steps:
   1. Restart OpenCode to load MCP, commands and skill.
-  2. Reload KRunner if the 'ai <question>' trigger is missing:
-       kquitapp6 krunner
+  2. For 'ai <question>', check the Lumen plugin under Lumen Search → Manage KRunner plugins:
+       $BIN/lumen-settings --krunner-modules
   3. Start the app:  $BIN/lumen-agent-app
      or choose "Lumen" in the application menu.
   4. Activate the desktop when ready (replaces panels after a backup):

@@ -7,7 +7,7 @@
   "Die private Server-Werkzeugkonfiguration ist ungültig. Bitte die Serververbindung prüfen.": "The private server tool configuration is invalid. Please check the server connection.",
   "Dieses Gespräch gehört nicht zur aktuellen Serververbindung.": "This conversation does not belong to the current server connection.",
   "Server-Gedächtnis nicht erreichbar. Die Anfrage wurde nicht mit alten Erinnerungen gesendet.": "Server memory is unavailable. The request was not sent with old memories.",
-  "Servernotizen bitte in einem Servergespräch verwenden.": "Please use server notes in a server conversation.",
+  "Servernotizen bitte in einem Servergespräch verwenden. Dazu unter „Ausführung“ „Lumen Server · Textgespräch“ wählen.": "Please use server notes in a server conversation. To do so, choose “Lumen Server · Text conversation” under “Execution”.",
   "Die Notes-Notiz wurde geändert oder ist nicht mehr für Lumen freigegeben. Bitte in Notes prüfen und erneut anhängen.": "The Notes note was changed or is no longer shared with Lumen. Please check it in Notes and attach it again.",
   "Die gewählten Inhalte überschreiten das Serverlimit. Bitte weniger oder kleinere Quellen auswählen.": "The selected content exceeds the server limit. Please select fewer or smaller sources.",
   "Lumen Startmenü": "Lumen Start menu",

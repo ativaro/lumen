@@ -103,7 +103,7 @@ pub fn key(own: &Own, link: &Link) -> Option<String> {
 }
 
 /// A file that only this user can read: the user's own regular file, not a link, 0600, at most 64 KiB.
-fn private(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn private(path: &Path) -> Option<Vec<u8>> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)

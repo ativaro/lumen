@@ -132,12 +132,14 @@ Item {
                         }
                     }
                     Repeater {model:pane.controller.permissions
-                        ColumnLayout {required property var modelData;Layout.fillWidth:true;spacing:12
-                            Label {text:pane.translate("Aktion erlauben?");color:pane.colors.text;font.pixelSize:16}
-                            Label {Layout.fillWidth:true;text:modelData.label+"\n"+(modelData.patterns||[]).join("\n");textFormat:Text.PlainText;wrapMode:Text.WrapAnywhere;color:pane.colors.muted}
+                        ColumnLayout {id:asked;required property var modelData;Layout.fillWidth:true;spacing:12
+                            Label {Layout.fillWidth:true;text:modelData.heading||pane.translate(modelData.readonly ? "Vorherige Handlung" : "Aktion erlauben?");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.text;font.pixelSize:16}
+                            Label {visible:!modelData.heading;Layout.fillWidth:true;text:modelData.label+"\n"+(modelData.patterns||[]).join("\n");textFormat:Text.PlainText;wrapMode:Text.WrapAnywhere;color:pane.colors.muted}
+                            Search.RequestLines {Layout.fillWidth:true;request:modelData;textColor:pane.colors.text;quietColor:pane.colors.muted;lineColor:pane.colors.border;radius:pane.colors.radius||10;textSize:pane.controller.theme.fontSize}
                             RowLayout {
+                                visible: !parent.modelData.readonly
                                 BarButton {colors:pane.colors;text:pane.translate("Ablehnen");onClicked:pane.controller.permission_reply(parent.parent.modelData.id,false)}
-                                BarButton {colors:pane.colors;text:pane.translate("Einmal erlauben");primary:true;onClicked:pane.controller.permission_reply(parent.parent.modelData.id,true)}
+                                BarButton {visible:!asked.modelData.incomplete;colors:pane.colors;text:pane.translate("Einmal erlauben");primary:true;onClicked:pane.controller.permission_reply(parent.parent.modelData.id,true)}
                             }
                         }
                     }
@@ -162,8 +164,20 @@ Item {
                     onTextChanged:if(pane.request.draft!==text)pane.request.draft=text
                     Keys.onReturnPressed:event=>{if(!(event.modifiers&Qt.ShiftModifier)){pane.submit();event.accepted=true}else event.accepted=false}
                 }
+                // The one calm line of the conversation: this device answers because the Lumen Server was out of reach, or the server conversation has no key of the person's own.
+                Label {objectName:"conversationNotice";visible:!!text;Layout.fillWidth:true;text:pane.controller.data.notice||"";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.muted;font.pixelSize:12}
                 RowLayout {Layout.fillWidth:true
-                    Label {text:pane.controller.data.voiceActive?pane.controller.data.voiceStatus:pane.translate("Dieses Gespräch");color:pane.colors.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12}
+                    // Where this conversation runs, for a desktop that is paired with a Lumen Server. Choosing begins a new conversation.
+                    RowLayout {
+                        id:executionChoice;objectName:"conversationExecution";Layout.fillWidth:true;spacing:4
+                        visible:!!pane.controller.data.paired&&!pane.controller.data.voiceActive
+                        Accessible.role:Accessible.Grouping;Accessible.name:pane.translate("Ausführung")
+                        readonly property bool locked:pane.controller.busy||pane.request.pending
+                        BarButton {objectName:"conversationExecutionLocal";compact:true;outlined:true;colors:pane.colors;text:pane.translate("Dieses Gerät");current:pane.controller.data.execution!=="server";enabled:!executionChoice.locked;onClicked:pane.controller.model.call("execution",["local"])}
+                        BarButton {objectName:"conversationExecutionServer";compact:true;outlined:true;colors:pane.colors;text:pane.translate("Lumen Server · Textgespräch");current:pane.controller.data.execution==="server";enabled:!executionChoice.locked;onClicked:pane.controller.model.call("execution",["server"])}
+                        Item {Layout.fillWidth:true}
+                    }
+                    Label {visible:!executionChoice.visible;text:pane.controller.data.voiceActive?pane.controller.data.voiceStatus:pane.translate("Dieses Gespräch");color:pane.colors.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12}
                     BarButton {objectName:"conversationDictate";colors:pane.colors;glyph:"microphone-sensitivity-high";text:pane.translate("Diktieren");iconOnly:true;onClicked:pane.controller.model.call("voice")}
                     BarButton {objectName:"conversationSend";colors:pane.colors;glyph:pane.controller.busy?"media-playback-stop":"go-up";text:pane.translate(pane.controller.busy?"Abbrechen":"Senden");primary:true;iconOnly:true;enabled:pane.controller.busy||(!pane.request.pending&&!!pane.request.draft.trim());onClicked:pane.controller.busy?pane.controller.model.call("stop"):pane.submit()}
                 }

@@ -186,3 +186,9 @@ files/memory_index.py
 files/memory_learning.py
 files/memory_local.py
 files/memory_projects.py
+# Lumen's own browser path, replaced by the person's MCP programs (lumen-service server-programs).
+files/browser_connector.py
+files/browser-runtime/install.sh
+files/browser-runtime/package.json
+files/browser-runtime/package-lock.json
+files/browser-runtime/start.sh

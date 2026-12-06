@@ -1,15 +1,8 @@
 //! Select and activate a saved Ethernet profile on the adapter the user confirmed.
-use super::{Result, ip_settings::SettingsMap, profile_lock, uuid};
-use dbus::{
-    Path,
-    arg::PropMap,
-    blocking::{Connection, Proxy, stdintf::org_freedesktop_dbus::Properties},
-};
+use super::{Result, ip_settings::SettingsMap, manager::Manager, profile_lock, uuid};
+use dbus::{Path, arg::PropMap, blocking::stdintf::org_freedesktop_dbus::Properties};
 use serde_json::{Value, json};
-use std::{
-    thread,
-    time::{Duration, Instant},
-};
+use std::{thread, time::Duration};
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const ROOT: &str = "/org/freedesktop/NetworkManager";
@@ -35,41 +28,15 @@ fn error(err: dbus::Error) -> &'static str {
     }
 }
 
-struct Manager {
-    bus: Connection,
-    owner: String,
-    deadline: Instant,
+fn activation_error(reason: &'static str) -> &'static str {
+    if reason == "failed" {
+        "activation"
+    } else {
+        reason
+    }
 }
 
 impl Manager {
-    fn open(timeout: Duration) -> Result<Self> {
-        let deadline = Instant::now() + timeout;
-        let bus = Connection::new_system().map_err(|_| "unavailable")?;
-        let (owner,): (String,) = bus
-            .with_proxy(
-                "org.freedesktop.DBus",
-                "/org/freedesktop/DBus",
-                Duration::from_secs(3),
-            )
-            .method_call("org.freedesktop.DBus", "GetNameOwner", (NM,))
-            .map_err(error)?;
-        Ok(Self {
-            bus,
-            owner,
-            deadline,
-        })
-    }
-
-    fn proxy<'a>(&'a self, path: impl Into<Path<'a>>) -> Result<Proxy<'a, &'a Connection>> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("timeout");
-        }
-        Ok(self
-            .bus
-            .with_proxy(&*self.owner, path, remaining.min(Duration::from_secs(5))))
-    }
-
     fn profile(&self, id: &str) -> Result<Path<'static>> {
         let (path,): (Path<'static>,) = self
             .proxy("/org/freedesktop/NetworkManager/Settings")?
@@ -110,23 +77,6 @@ impl Manager {
             active_name,
         }))
     }
-
-    fn already_active(&self, profile: &Path<'_>) -> Result<bool> {
-        let active: Vec<Path<'static>> = self
-            .proxy(ROOT)?
-            .get(NM, "ActiveConnections")
-            .map_err(error)?;
-        for conn in active {
-            let saved: Path = self
-                .proxy(&conn)?
-                .get(ACTIVE, "Connection")
-                .map_err(error)?;
-            if &saved == profile {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 }
 
 struct Adapter {
@@ -158,7 +108,7 @@ fn compatible(props: &PropMap, profile: &Path<'_>) -> Result<bool> {
 }
 
 pub fn devices(id: &str) -> Result<Value> {
-    let nm = Manager::open(Duration::from_secs(6))?;
+    let nm = Manager::open(Duration::from_secs(6)).map_err(activation_error)?;
     let profile = nm.profile(id)?;
     let (paths,): (Vec<Path<'static>>,) = nm
         .proxy(ROOT)?
@@ -198,7 +148,7 @@ pub fn connect(id: &str, device: &str, expected: &str) -> Result<Value> {
     }
     // Two Lumen confirmations from the same login cannot both replace the same connection.
     let _lock = profile_lock("lumen-ethernet-activation.lock")?;
-    let nm = Manager::open(Duration::from_secs(38))?;
+    let nm = Manager::open(Duration::from_secs(38)).map_err(activation_error)?;
     let profile = nm.profile(id)?;
     let (path,): (Path<'static>,) = nm
         .proxy(ROOT)?
@@ -208,7 +158,9 @@ pub fn connect(id: &str, device: &str, expected: &str) -> Result<Value> {
     if adapter.name != device {
         return Err("adapter");
     }
-    if !adapter.active_id.eq_ignore_ascii_case(expected) || nm.already_active(&profile)? {
+    if !adapter.active_id.eq_ignore_ascii_case(expected)
+        || nm.already_active(&profile).map_err(activation_error)?
+    {
         return Err("changed");
     }
     // ActivateConnection has no compare-and-swap parameter. Recheck the exact

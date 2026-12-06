@@ -18,16 +18,20 @@ const SETTINGS: &str = "org.freedesktop.NetworkManager.Settings";
 const PROFILE: &str = "org.freedesktop.NetworkManager.Settings.Connection";
 pub(super) type SettingsMap = HashMap<String, PropMap>;
 
-fn failure(e: dbus::Error) -> &'static str {
+pub(super) fn failure(e: dbus::Error) -> &'static str {
     match e.name().unwrap_or("") {
         "org.freedesktop.NetworkManager.Settings.VersionIdMismatch" => "changed",
         "org.freedesktop.DBus.Error.UnknownObject"
         | "org.freedesktop.NetworkManager.Settings.InvalidConnection" => "missing",
         "org.freedesktop.NetworkManager.Settings.PermissionDenied"
+        | "org.freedesktop.NetworkManager.PermissionDenied"
+        | "org.freedesktop.DBus.Error.AuthFailed"
         | "org.freedesktop.DBus.Error.AccessDenied" => "denied",
         "org.freedesktop.DBus.Error.ServiceUnknown"
-        | "org.freedesktop.DBus.Error.NameHasNoOwner" => "unavailable",
-        "org.freedesktop.DBus.Error.NoReply" => "timeout",
+        | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        | "org.freedesktop.DBus.Error.NoServer"
+        | "org.freedesktop.DBus.Error.Disconnected" => "unavailable",
+        "org.freedesktop.DBus.Error.NoReply" | "org.freedesktop.DBus.Error.Timeout" => "timeout",
         _ => "failed",
     }
 }

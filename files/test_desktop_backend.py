@@ -39,7 +39,7 @@ class ServerConversationTest(unittest.TestCase):
                 backend.execution='server';from desktop_backend import connection
                 backend.binding=connection()[1];backend.server_origin='https://synthetic.invalid'
                 requests=[];errors=[];backend.failed.connect(errors.append)
-                def request(config,path,body=None):
+                def request(config,path,body=None,**_):
                     requests.append((path,body))
                     if path=='/bridge/me':return dict(id=account)
                     if path=='/bridge/context/capability':
@@ -69,7 +69,7 @@ class ServerConversationTest(unittest.TestCase):
             backend.binding=connection()[1]
             backend.server_origin='https://synthetic.invalid'
             errors=[];backend.failed.connect(errors.append)
-            def request(config,path,body=None):
+            def request(config,path,body=None,**_):
                 if path=='/bridge/me':return dict(id=str(uuid4()))
                 raise HTTPError(config['server']+path,413,'Do not display secret body',{},None)
             try:
@@ -100,7 +100,7 @@ class ServerConversationTest(unittest.TestCase):
                 backend.execution='server'
                 from desktop_backend import connection
                 backend.binding=connection()[1];backend.server_origin='https://synthetic.invalid'
-                def request(config,route,body=None):
+                def request(config,route,body=None,**_):
                     if route=='/bridge/me':return dict(id=str(uuid4()))
                     raise HTTPError(config['server']+path,status,'Not a confirmed task rejection',{},None)
                 try:
@@ -116,7 +116,7 @@ class ServerConversationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp}):
             cfg = {'server': 'https://synthetic.invalid', 'token': 'synthetic-token'}
             rows = {}; requests = []; uncertain = [True]; hold = [False]
-            def request(config, path, body=None):
+            def request(config, path, body=None, **_):
                 requests.append((path, body))
                 if path == '/bridge/me': return {'workspace_id': 'test-workspace'}
                 if path == '/bridge/conversations': return {'items': list(rows.values())[-5:]}
@@ -220,7 +220,7 @@ class NativeContextTest(unittest.TestCase):
                 if route.startswith('/bridge/context-files/'):return dict(id=str(uuid4()),version=1)
                 return dict(id=str(uuid4()))
             try:
-                def call(route,body=None):return request(route,body)
+                def call(route,body=None,timeout=None):return request(route,body)
                 call.seated=lambda path,body:(request(path,body),'used')
                 with patch.object(backend,'_run',side_effect=lambda op,fn:fn(call)):
                     self.assertTrue(backend.send('Read my selected file',[(str(path),'text/markdown')]))
@@ -240,3 +240,88 @@ class NativeContextTest(unittest.TestCase):
                 self.assertFalse(backend.history_more)
                 self.assertEqual(backend.messages[0]['parts'][0]['text'],'Old')
             finally:backend.shutdown();app.processEvents()
+
+
+class CommandCardTest(unittest.TestCase):
+    def card(self, state='completed', command='cat one', stdout='', stderr='', time='10:00'):
+        from desktop_backend import effect_cards
+        row = dict(id=str(uuid4()), device_name='Synthetic', selection={'action': {'command': command}},
+                   snapshot={'directory': '/synthetic', 'files': []})
+        return effect_cards(dict(history=[dict(row, state=state, time=time)],
+                  pending=[dict(row, id=str(uuid4()), fingerprint='f' * 64)],
+                  outputs=[dict(id=row['id'], result=dict(stdout=stdout, stderr=stderr, truncated=False))]))
+
+    def test_output_keeps_its_lines_while_every_other_control_and_direction_character_stays_marked(self):
+        import sys
+        import unicodedata
+        marked = [chr(n) for n in range(sys.maxunicode + 1) if unicodedata.category(chr(n)) in ('Cc', 'Cf', 'Zl', 'Zp')]
+        self.assertIn(chr(0x202e), marked)
+        history, decision = self.card(command='one\ttwo\nthree', stdout='first\tcolumn\nsecond\n' + ''.join(marked),
+                                      stderr='wrong\r\nliteral \\n\n')
+        escaped = lambda c: chr(92) + 'u{' + format(ord(c), 'X') + '}'
+        stdout, _, stderr = history['display'][-3:]
+        self.assertEqual(stdout, 'first\tcolumn\nsecond\n' + ''.join(c if c in '\t\n' else escaped(c) for c in marked))
+        self.assertEqual(stderr, 'wrong' + escaped('\r') + '\nliteral ' + chr(92) * 2 + 'n\n')
+        # What the person approves still marks each tab and line break of the command, before and after the answer.
+        command = 'one' + escaped('\t') + 'two' + escaped('\n') + '\nthree'
+        self.assertIn(command, decision['display'])
+        self.assertIn(command, history['display'])
+
+    def test_every_state_of_the_card_is_german_or_english(self):
+        import lumen_i18n
+        # The states the server's command history can report, and one it does not know yet.
+        words = dict(completed=('Ausgeführt', 'Executed'), failed=('Fehlgeschlagen', 'Failed'),
+                     changed=('Die Freigabe oder die Eingabe hat sich geändert.', 'Access or the selected input has changed.'),
+                     unknown=('Ausgang unklar', 'Outcome unknown'),
+                     pending=('Wartet auf den Rechner', 'Waiting for the computer'), claimed=('In Arbeit', 'In progress'),
+                     expired=('Abgelaufen', 'Expired'), declined=('Abgelehnt', 'Declined'),
+                     later=('Ausgang unklar', 'Outcome unknown'))
+        for index, language in enumerate(('de', 'en')):
+            with patch.object(lumen_i18n, 'language', return_value=language):
+                for state, expected in words.items():
+                    with self.subTest(language=language, state=state):
+                        history, decision = self.card(state)
+                        self.assertEqual(history['display'][1], expected[index])
+                        self.assertIn(expected[index], decision['display'])
+
+    def test_the_card_gives_a_readable_time_and_heads_its_output_as_the_web_does(self):
+        import lumen_i18n
+        from PySide6.QtCore import QLocale
+        self.addCleanup(QLocale.setDefault, QLocale())
+        for language, locale, date, words, goes in (
+                ('de', 'de_DE', '04.12.', ('Befehlsausgabe', 'Fehlerausgabe', 'Keine Ausgabe'),
+                 'Du und Lumen sehen die Ausgabe; sie geht an deinen Modellanbieter.'),
+                ('en', 'en_US', '12/4/', ('Command output', 'Standard error', 'No output'),
+                 'You and Lumen see the output; it goes to your model provider.')):
+            QLocale.setDefault(QLocale(locale))
+            with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
+                history, decision = self.card(time='2026-12-04T12:04:55.352275+00:00')
+                self.assertIn(goes, decision['display'])
+                shown = history['display'][0]
+                self.assertIn(date, shown)
+                self.assertNotIn('T', shown)
+                self.assertNotIn('+00:00', shown)
+                self.assertIn(shown, decision['display'])
+                self.assertEqual(self.card(time='soon')[0]['display'][0], 'soon')
+                self.assertEqual(self.card(stdout='out', stderr='err')[0]['display'][-4:], [words[0], 'out', words[1], 'err'])
+                self.assertEqual(self.card(stdout='out')[0]['display'][-2:], [words[0], 'out'])
+                self.assertEqual(self.card(stderr='err')[0]['display'][-3:], [words[0], words[1], 'err'])
+                self.assertEqual(self.card()[0]['display'][-2:], [words[0], words[2]])
+
+    def test_only_history_displays_private_output_and_only_pending_binds_a_decision(self):
+        from desktop_backend import effect_cards
+        action = {'command': 'cat <synthetic>\n' + chr(0x202e) + 'end' + 'x' * 500}
+        row = dict(id=str(uuid4()), device_name='Synthetic', selection={'action': action},
+                   snapshot={'directory': '/synthetic', 'files': [{'path': 'one', 'sha256': 'a' * 64}]})
+        history, decision = effect_cards(dict(history=[dict(row, state='completed', time='10:00')],
+                  pending=[dict(row, id=str(uuid4()), fingerprint='f' * 64)],
+                  outputs=[dict(id=row['id'], result=dict(stdout='private-mark' + chr(0), stderr='', truncated=True))]))
+        self.assertTrue(history['readonly'])
+        self.assertFalse(decision['readonly'])
+        self.assertIn('private-mark' + chr(92) + 'u{0}', history['display'])
+        self.assertNotIn('private-mark', str(decision))
+        self.assertTrue(decision['id'].endswith(':' + 'f' * 64))
+        rendered = next(line for line in decision['display'] if '<synthetic>' in line)
+        self.assertIn(chr(92) + 'u{202E}', rendered)
+        self.assertNotIn(chr(0x202e), rendered)
+        self.assertTrue(rendered.endswith('x' * 500))

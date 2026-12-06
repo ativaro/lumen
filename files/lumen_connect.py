@@ -437,16 +437,38 @@ def snapshot_request(config, identity):
     )
 
 
+def folder_service(config, operation, timeout=3, **fields):
+    lumen_service.ensure()
+    return lumen_service.ask(dict(op=operation, server=config["server"], device=config["device_id"],
+                                  proof=lumen_service.seat_proof(), **fields), timeout=timeout)
+
+
+def shared_inventory(config):
+    try:
+        data = folder_service(config, "folders.inventory")
+        return {key: True for key in ("folder_listing", "computer_effects") if data.get(key) is True}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
 def report_inventory(config):
     initialize_system_access(config)
+    facts = {**device_inventory(), "status_access": system_access_allowed(config)}
+    shared = shared_inventory(config)
     try:
-        request(
-            config,
-            "/bridge/inventory",
-            {**device_inventory(), "status_access": system_access_allowed(config)},
-        )
+        request(config, "/bridge/inventory", {**facts, **shared})
     except urllib.error.HTTPError as error:
-        if error.code != 404:
+        if shared and error.code == 422:
+            # Earlier servers reject unknown inventory fields; keep sync and maintenance working.
+            if shared.get("computer_effects") and shared.get("folder_listing"):
+                try:
+                    request(config, "/bridge/inventory", {**facts, "folder_listing": True})
+                    return
+                except urllib.error.HTTPError as older:
+                    if older.code != 422:
+                        raise
+            request(config, "/bridge/inventory", facts)
+        elif error.code != 404:
             raise
 
 
@@ -692,7 +714,7 @@ def wake_request(config, identity):
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Wake request changed")
         send_wake_packet(latest["wake_profile"])
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+    except (ImportError, OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
     # A lost completion receipt must never replay the packet or claim success.
@@ -832,7 +854,7 @@ def management_access(config, action):
 
 def management_request(config, identity):
     action = request(config, "/bridge/actions/" + identity)
-    if action.get("app") != "management" or action.get("state") != "pending":
+    if action.get("app") not in ("management", "computer", "computer_effect") or action.get("state") != "pending":
         raise ValueError("Invalid management request")
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
@@ -841,21 +863,42 @@ def management_request(config, identity):
         latest = request(config, "/bridge/actions/" + identity)
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Management request changed")
-        management_access(config, latest)
-        if latest["management"]["operation"] == "services":
-
-            def report(checks, current):
-                management_access(config, latest)
-                request(
-                    config,
-                    "/bridge/actions/" + identity + "/progress",
-                    dict(revision=claimed["revision"], checks=checks, current=current),
-                )
-
-            result = check_services(report)
+        if latest.get("app") == "computer_effect":
+            result = lumen_service.ask(dict(op="effects.apply", server=config["server"], device=config["device_id"],
+                                            id=identity, revision=claimed["revision"], proof=lumen_service.seat_proof()),
+                                       timeout=65)
+            result = {key: result[key] for key in ("state", "stdout", "stderr", "truncated")}
+        elif latest.get("app") == "computer":
+            plan = latest["run_request"]
+            if plan.get("operation") == "preview":
+                data = folder_service(config, "effects.preview", selection=plan["selection"])
+                result = {key: data[key] for key in ("directory", "files", "fingerprint")}
+            elif plan.get("operation") == "list":
+                result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
+            elif plan.get("operation") == "read":
+                # The service gives its reader 25 seconds from the request on.
+                result = folder_service(config, "folders.read", timeout=40, grant=plan["grant"], relative=plan["relative"],
+                                        offset=plan["offset"], limit=plan["limit"])
+            else:
+                raise ValueError("Unknown computer operation")
         else:
-            result = management_result(latest["management"])
-        management_access(config, latest)
+            management_access(config, latest)
+            if latest["management"]["operation"] == "services":
+
+                def report(checks, current):
+                    management_access(config, latest)
+                    request(
+                        config,
+                        "/bridge/actions/" + identity + "/progress",
+                        dict(revision=claimed["revision"], checks=checks, current=current),
+                    )
+
+                result = check_services(report)
+            else:
+                result = management_result(latest["management"])
+            management_access(config, latest)
+        if latest.get("app") in ("computer", "computer_effect") and connection_scope(read_config()) != connection_scope(config):
+            raise ValueError("Desktop connection changed")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
@@ -881,9 +924,9 @@ def accept_delivery(key, option, identity):
         return accepted
 
 
-def desktop_requests(config, tasks=()):
+def desktop_requests(config, tasks=(), *, wait=False):
     try:
-        requests = request(config, "/bridge/actions")
+        requests = request(config, "/bridge/actions?wait=1" if wait else "/bridge/actions")
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return
@@ -892,7 +935,7 @@ def desktop_requests(config, tasks=()):
     desired = []
     for action in requests:
         identity = str(UUID(action["id"]))
-        option = {"management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
+        option = {"computer_effect": "--management", "computer": "--management", "management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
         desired.append((identity, option, identity))
     for task in tasks:
         if task["kind"] == "assistant":
@@ -1024,6 +1067,18 @@ def sync_memory():
     )
 
 
+def serve_programs(running):
+    """The programs the person entered for Lumen: the service's own command passes the Server's requests to them
+    (native/service/src/programs.rs). It ends when its input closes, so with this watcher; one that ended is
+    started again."""
+    if running and running.poll() is None:
+        return running
+    try:
+        return subprocess.Popen([lumen_service.program(), "server-programs", "run"], stdin=subprocess.PIPE)
+    except (OSError, ValueError):
+        return None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config-dir", type=Path)
@@ -1102,13 +1157,13 @@ def main():
     elif args.command == "sync":
         print(json.dumps(synchronize(cfg)))
     elif args.command == "watch":
-        from browser_connector import watch as watch_browser
-        import threading
-        threading.Thread(target=watch_browser, args=(sys.modules[__name__],), daemon=True).start()
+        programs = None
         while True:
-            # Custom connector profiles must never sync the default personal data.
+            # Custom connector profiles must never sync the default personal data, nor offer the programs
+            # entered for it.
             if not args.config_dir:
                 sync_data()
+                programs = serve_programs(programs)
             try:
                 cfg = read_config()
                 report_inventory(cfg)
@@ -1120,7 +1175,17 @@ def main():
                 print("Server nicht erreichbar; neuer Versuch in 30 Sekunden.", file=sys.stderr)
             except (urllib.error.URLError, OSError, ValueError):
                 print("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.", file=sys.stderr)
-            time.sleep(30)
+            # Keep the ordinary action queue responsive between full synchronizations.
+            next_sync = time.monotonic() + 30
+            while time.monotonic() < next_sync:
+                started = time.monotonic()
+                try:
+                    desktop_requests(read_config(), wait=True)
+                except (urllib.error.URLError, OSError, ValueError):
+                    time.sleep(max(0, next_sync - time.monotonic()))
+                    break
+                # Earlier servers return immediately. Bound their request rate as well.
+                time.sleep(max(0, 1 - (time.monotonic() - started)))
     elif args.command == "task":
         print(
             json.dumps(

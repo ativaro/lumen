@@ -1016,7 +1016,20 @@ class SettingsDialog(QDialog):
         page.addSpacing(PAGE_SPACING)
         page.addWidget(text(tr('Beim Öffnen der Suche')))
         option('search/recent', tr('Zuletzt verwendete Dateien anzeigen'))
+        page.addSpacing(PAGE_SPACING)
+        page.addWidget(text(tr('Plasma-Suche')))
+        page.addWidget(button(tr('KRunner-Module verwalten …'), self.open_krunner_modules))
         page.addStretch()
+
+    def open_krunner_modules(self):
+        from settings_krunner import KRunnerModules
+        dialog = self.findChild(KRunnerModules)
+        if dialog is None or not dialog.isVisible():
+            dialog = KRunnerModules(self)
+            dialog.finished.connect(dialog.deleteLater)
+            dialog.open()
+        else:
+            dialog.raise_()
 
     def build_integrations(self):
         page = self.page(tr('Integrationen'), tr('Vorhandene Funktionen und Systemanpassungen'))
@@ -1024,7 +1037,7 @@ class SettingsDialog(QDialog):
         page.addWidget(button(tr('Autostart'), lambda: self.open_page(self.autostart_page)))
         page.addWidget(button(tr('Mitteilungen pro App'), lambda: self.open_page(self.notice_rules_page)))
         page.addWidget(button(tr('Lumen-Suche'), lambda: self.open_page(self.app_pages['search'])))
-        self.launcher(page, tr('KRunner-Module verwalten …'), 'kcmshell6', 'kcm_plasmasearch')
+        page.addWidget(button(tr('KRunner-Module verwalten …'), self.open_krunner_modules))
         page.addWidget(button(tr('Netzwerkverbindungen'), lambda: self.open_page(self.network_profiles_page)))
         page.addWidget(button(tr('Bluetooth-Geräte'), lambda: self.open_page(self.bluetooth_page)))
         from lumen_launch import executable
@@ -1197,8 +1210,8 @@ def main():
     app.setApplicationName('lumen-settings'); app.setApplicationDisplayName(tr('Lumen Einstellungen'))
     app.setDesktopFileName('lumen-settings')
     from lumen_activation import SingleWindow, present
-    from settings_destinations import requested_page, PAGES
-    flags = {flag for flag, *_ in PAGES} | {'--hidden-wifi', '--import-wireguard'}
+    from settings_destinations import DESTINATIONS, requested_page
+    flags = {flag for flag, *_ in DESTINATIONS} | {'--hidden-wifi', '--import-wireguard'}
     request = {'pages': list(dict.fromkeys(arg for arg in sys.argv[1:] if arg in flags))}
     activation = SingleWindow('org.lumen.Settings')
     if activation.running:
@@ -1212,7 +1225,9 @@ def main():
         destination = requested_page(dialog, arguments)
         if destination is not None:
             dialog.open_page(destination)
-        if '--hidden-wifi' in arguments:
+        if '--krunner-modules' in arguments and destination == dialog.app_pages['search']:
+            dialog.open_krunner_modules()
+        elif '--hidden-wifi' in arguments:
             dialog.network_profiles.add_hidden()
         elif '--import-wireguard' in arguments:
             # The file picker runs a nested event loop. A warm launch must
@@ -1232,6 +1247,11 @@ def main():
                 not isinstance(flag, str) or flag not in flags for flag in arguments):
             raise ValueError('Invalid settings destination')
         modal = QApplication.activeModalWidget()
+        if arguments == ['--krunner-modules']:
+            from settings_krunner import KRunnerModules
+            if isinstance(modal, KRunnerModules):
+                present(dialog)
+                return
         if arguments == ['--import-wireguard']:
             from settings_network_profiles import WireGuardImport
             profiles = dialog.network_profiles

@@ -59,6 +59,7 @@ class SettingsNavigationTest(SettingsFixture):
         self.assertIsNone(requested_page(d, ['--unknown']))
         self.assertEqual(requested_page(d, ['--hidden-wifi']), d.network_profiles_page)
         self.assertEqual(requested_page(d, ['--import-wireguard']), d.network_profiles_page)
+        self.assertEqual(requested_page(d, ['--krunner-modules']), d.app_pages['search'])
 
     def test_help_paths_match_real_settings_pages(self):
         from settings_navigation import help_paths
@@ -203,6 +204,21 @@ class SettingsNavigationTest(SettingsFixture):
         self.assertEqual(d.stack.currentIndex(),3)
         self.assertTrue(d.navigation.hits[hit][1].isVisible())
         self.assertEqual(self.settings.allKeys(),[])
+
+    def test_network_removal_search_opens_the_page_without_selecting_or_removing_a_profile(self):
+        from lumen_i18n import tr
+        dialog = self.dialog
+        profiles = dialog.network_profiles
+        with patch.object(profiles.worker, 'run') as run:
+            dialog.show()
+            dialog.nav_search.setText(tr('Profil entfernen …'))
+            self.assertIs(dialog.navigation.hits[0][1], profiles.remove_button)
+            dialog.navigation.activate_first()
+            self.app.processEvents()
+            self.assertEqual(dialog.stack.currentIndex(), dialog.network_profiles_page)
+            self.assertIsNone(profiles.editor)
+            self.assertTrue(run.called)
+            self.assertTrue(all(call.args[0] == ['--list'] for call in run.call_args_list))
 
     def test_category_switch_keeps_drafts_and_back_returns_to_overview(self):
         d = self.dialog; d.open_page(1); d.hidden.setChecked(True)

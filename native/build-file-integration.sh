@@ -11,6 +11,7 @@ cmake --build "$build" --parallel 2
 install -m 0755 "$build/lumen-file-integration" "$target"
 install -m 0755 "$build/lumen-trash" "$(dirname "$target")/lumen-trash"
 install -m 0755 "$build/lumen-default-apps" "$(dirname "$target")/lumen-default-apps"
+install -m 0755 "$build/lumen-runner-modules" "$(dirname "$target")/lumen-runner-modules"
 install -m 0755 "$build/lumen-autostart" "$(dirname "$target")/lumen-autostart"
 install -m 0755 "$build/lumen-notice-settings" "$(dirname "$target")/lumen-notice-settings"
 install -m 0755 "$build/lumen-proxy-config" "$(dirname "$target")/lumen-proxy-config"

@@ -19,6 +19,10 @@ mod ethernet;
 mod hotspot;
 #[path = "network_profiles/ip_settings.rs"]
 mod ip_settings;
+#[path = "network_profiles/manager.rs"]
+mod manager;
+#[path = "network_profiles/removal.rs"]
+mod removal;
 #[path = "network_profiles/routes.rs"]
 mod routes;
 #[path = "network_profiles/vpn_links.rs"]
@@ -183,6 +187,9 @@ fn list() -> Result<Vec<Profile>> {
 
 fn run(args: &[String]) -> Result<Value> {
     match args {
+        [op, id] if uuid(id) && matches!(op.as_str(), "--prepare-removal" | "--remove") => {
+            removal::handle(id, op == "--remove")
+        }
         [op, id] if matches!(op.as_str(), "--vpn-links" | "--save-vpn-links") && uuid(id) => {
             vpn_links::handle(id, op == "--save-vpn-links")
         }

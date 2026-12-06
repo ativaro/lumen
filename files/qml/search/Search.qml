@@ -405,13 +405,14 @@ ApplicationWindow {
                                     ColumnLayout {
                                         id: permissionBody
                                         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 16; spacing: 10
-                                        Label { text: window.controller.text("Aktion erlauben?"); color: window.theme.text; font.pixelSize: window.theme.fontSize - 1; font.weight: Font.Medium }
-                                        Label { Layout.fillWidth: true; text: permission.modelData.label + "\n" + (permission.modelData.patterns || []).join("\n"); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: window.theme.muted; font.pixelSize: 12 }
-                                        RowLayout {
+                                        Label { Layout.fillWidth: true; text: permission.modelData.heading || window.controller.text(permission.modelData.readonly ? "Vorherige Handlung" : "Aktion erlauben?"); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.theme.text; font.pixelSize: window.theme.fontSize - 1; font.weight: Font.Medium }
+                                        Label { visible: !permission.modelData.heading; Layout.fillWidth: true; text: permission.modelData.label + "\n" + (permission.modelData.patterns || []).join("\n"); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: window.theme.muted; font.pixelSize: 12 }
+                                        RequestLines { Layout.fillWidth: true; request: permission.modelData; textColor: window.theme.text; quietColor: window.theme.muted; lineColor: window.theme.border; radius: window.theme.radius; textSize: window.theme.fontSize }
+                                        RowLayout { visible: !permission.modelData.readonly;
                                             Layout.fillWidth: true
                                             LumenButton { theme: window.theme; quiet: true; text: window.controller.text("Ablehnen"); onClicked: window.controller.permission_reply(permission.modelData.id, false) }
                                             Item { Layout.fillWidth: true }
-                                            LumenButton { theme: window.theme; primary: true; text: window.controller.text("Einmal erlauben"); onClicked: window.controller.permission_reply(permission.modelData.id, true) }
+                                            LumenButton { visible: !permission.modelData.incomplete; theme: window.theme; primary: true; text: window.controller.text("Einmal erlauben"); onClicked: window.controller.permission_reply(permission.modelData.id, true) }
                                         }
                                     }
                                 }
@@ -458,7 +459,7 @@ ApplicationWindow {
                 LumenButton { visible: !window.homeVisible; theme: window.theme; quiet: true; text: window.controller.text("Neue Suche"); enabled: !window.controller.busy; onClicked: window.controller.reset() }
                 Item { Layout.fillWidth: true }
                 LumenButton { visible: window.homeVisible; theme: window.theme; quiet: true; font.pixelSize: Math.max(11,window.theme.fontSize-6); text: window.controller.text("Systemstatus") + " →"; onClicked: window.controller.homeView.open_page("system") }
-                Label { visible: !window.homeVisible; Layout.fillWidth: true; Layout.maximumWidth: 530; text: window.controller.conversation ? (window.controller.execution === "server" ? window.controller.serverOrigin + " · " : "") + window.controller.status : window.resultHint; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap }
+                Label { visible: !window.homeVisible; Layout.fillWidth: true; Layout.maximumWidth: 530; text: window.controller.conversation ? (window.controller.execution === "server" ? window.controller.serverOrigin + " · " : window.controller.notice ? window.controller.notice + " · " : "") + window.controller.status : window.resultHint; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap }
             }
         }
     }
@@ -485,7 +486,7 @@ ApplicationWindow {
             ComboBox { Layout.fillWidth: true; model: window.controller.sessions; textRole: "title"; valueRole: "id"; currentIndex: Math.max(0, window.controller.sessions.findIndex(function(s) { return s.id === window.controller.session })); enabled: !window.controller.busy; Accessible.name: window.controller.text("Gespräch auswählen"); onActivated: window.controller.select_session(currentValue) }
             ComboBox { objectName: "executionChoice"; Layout.fillWidth: true; model: [window.controller.text("Dieses Gerät"), window.controller.text("Lumen Server · Textgespräch")]; currentIndex: window.controller.execution === "server" ? 1 : 0; enabled: !window.controller.busy; Accessible.name: window.controller.text("Ausführung"); onActivated: window.controller.set_execution(currentIndex ? "server" : "local") }
             ComboBox { objectName: "serverModelChoice"; visible: window.controller.execution === "server"; Layout.fillWidth: true; model: window.controller.serverModels; textRole: "name"; valueRole: "id"; enabled: !window.controller.busy; Accessible.name: window.controller.text("Servermodell"); onActivated: window.controller.set_server_model(currentValue) }
-            Label { visible: window.controller.execution === "server"; Layout.fillWidth: true; text: window.controller.serverOrigin + "\n" + window.controller.text("Verwendet das auf dem Server konfigurierte Modell. Nur deine Nachrichten werden übertragen.") + (window.controller.seatNotice ? "\n\n" + window.controller.seatNotice : ""); color: window.theme.muted; wrapMode: Text.Wrap }
+            Label { visible: window.controller.execution === "server"; Layout.fillWidth: true; text: window.controller.serverOrigin + "\n" + window.controller.text("Verwendet das auf dem Server konfigurierte Modell. Nur deine Nachrichten werden übertragen.") + (window.controller.notice ? "\n\n" + window.controller.notice : ""); color: window.theme.muted; wrapMode: Text.Wrap }
             LumenButton { visible: window.controller.execution === "server"; theme: window.theme; quiet: true; text: window.controller.text("Serververbindung prüfen"); onClicked: window.controller.check_server() }
             ComboBox { Layout.fillWidth: true; model: [window.controller.text("Aufgaben erledigen"), window.controller.text("Lesen & prüfen")]; currentIndex: window.controller.mode === "plan" ? 1 : 0; enabled: !window.controller.busy && window.controller.execution === "local"; Accessible.name: window.controller.text("Arbeitsweise von Lumen"); onActivated: window.controller.set_mode(currentIndex ? "plan" : "build") }
             ComboBox {

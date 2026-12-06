@@ -27,7 +27,7 @@ def retire(prefix, manifest=None):
         if target.is_symlink() or not target.is_file() or not target.parent.resolve().is_relative_to(files.resolve()):
             raise ValueError('Unsafe retired code path: '+str(target))
     for target in sorted(targets): target.unlink()
-    for name in ('notes_web', 'qml/vault', 'engine-plugins', '__pycache__'):
+    for name in ('notes_web', 'qml/vault', 'engine-plugins', 'browser-runtime', '__pycache__'):
         directory = files/name
         if directory.is_dir() and not directory.is_symlink():
             for path in sorted(directory.rglob('*'), reverse=True):
@@ -37,9 +37,11 @@ def retire(prefix, manifest=None):
 
 
 def retire_programs(prefix):
-    """Retired program trees outside files/: the native Vault lab and the bundled restic."""
+    """Retired program trees outside files/: the native Vault lab, the bundled restic and what the former browser
+    control downloaded (npm packages and Chromium; no profile and no user data)."""
     removed = []
-    for tree in (prefix/'vault-lab'/'bin', prefix/'vault-lab'/'share'):
+    for tree in (prefix/'vault-lab'/'bin', prefix/'vault-lab'/'share', prefix/'browser-runtime',
+                 *prefix.glob('.browser-install-*')):
         if tree.is_dir() and not tree.is_symlink():
             for path in sorted(tree.rglob('*'), reverse=True):
                 if path.is_symlink() or path.is_file(): path.unlink(); removed.append(str(path.relative_to(prefix)))

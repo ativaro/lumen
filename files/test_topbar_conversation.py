@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as directory:
  finally:c.shutdown()
 ''')
 
-    def test_notes_reference_reaches_existing_server_context(self):
+    def test_notes_reference_reaches_existing_server_context_without_switching_the_conversation(self):
         self.run_qt6('''
 import io,tempfile
 from unittest.mock import patch
@@ -84,13 +84,13 @@ with tempfile.TemporaryDirectory() as directory:
  try:
   with patch.object(c.backend,'set_execution',return_value=True) as execution,patch.object(c.backend,'send',return_value=True) as send:
    pipe.dispatch(dict(method='submit',args=['Summarize the selected note',note]))
-   execution.assert_called_once_with('server');send.assert_called_once()
+   execution.assert_not_called();send.assert_called_once()
    assert send.call_args.kwargs['context_data']=={'note_reference':note['reference']}
    assert not c.note_context
    execution.reset_mock();send.reset_mock()
    pipe.dispatch(dict(method='draft',args=['',note]))
    c.voice_submit('Dictated question about the selected note')
-   execution.assert_called_once_with('server');send.assert_called_once()
+   execution.assert_not_called();send.assert_called_once()
    assert send.call_args.kwargs['context_data']=={'note_reference':note['reference']}
    assert not c.note_context
  finally:c.shutdown()

@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
     QHeaderView, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QSizePolicy, QStyledItemDelegate, QTreeWidget,
     QSpinBox, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -19,6 +19,16 @@ def kind_label(kind):
     return {'wifi': tr('WLAN'), '802-11-wireless': tr('WLAN'), 'ethernet': tr('Ethernet'),
             '802-3-ethernet': tr('Ethernet'), 'vpn': 'VPN', 'wireguard': 'WireGuard',
             'bridge': tr('Netzwerkbrücke'), 'loopback': 'Loopback'}.get(kind, kind)
+
+
+def profile_kind(kind):
+    return {'802-3-ethernet': 'ethernet', '802-11-wireless': 'wifi'}.get(kind, kind) if isinstance(kind, str) else ''
+
+
+def removal_candidate(row):
+    return (bool(row.get('id')) and isinstance(row.get('name'), str)
+            and row.get('active') is False and row.get('readonly') is False
+            and profile_kind(row.get('type')) in ('ethernet', 'wifi', 'vpn', 'wireguard'))
 
 
 def message(reply):
@@ -271,52 +281,61 @@ class NetworkProfiles(QWidget):
         add_menu.addAction(tr('Verstecktes WLAN hinzufügen …'), self.add_hidden)
         add_menu.addAction(tr('WireGuard importieren …'), self.import_wireguard)
         self.add_profile.setMenu(add_menu)
-        tools = QHBoxLayout()
+        toolbar = QWidget()
+        toolbar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.tools = tools = QHBoxLayout(toolbar)
+        tools.setContentsMargins(0, 0, 0, 0)
         tools.addWidget(self.add_profile)
         tools.addStretch()
         self.reload = QPushButton(tr('Aktualisieren'))
         self.reload.clicked.connect(lambda: self.load())
         tools.addWidget(self.reload)
-        layout.addLayout(tools)
+        layout.addWidget(toolbar)
         layout.addWidget(self.list, 1)
-        actions = QHBoxLayout()
         self.edit_button = QPushButton(tr('Profil bearbeiten …'))
         self.edit_button.setEnabled(False)
         self.edit_button.clicked.connect(self.edit)
         self.connect_button = QPushButton(tr('Verbinden'))
         self.connect_button.clicked.connect(self.connect_profile)
         self.connect_button.setAutoDefault(False)
-        self.connect_button.hide()
-        tools.insertWidget(1, self.connect_button)
-        actions.addWidget(self.edit_button)
+        self.remove_button = QPushButton(tr('Profil entfernen …'))
+        self.remove_button.setAutoDefault(False)
+        self.remove_button.setEnabled(False)
+        self.remove_button.clicked.connect(self.remove_profile)
         self.vpn_button = QPushButton(tr('VPN automatisch verbinden …'))
         self.vpn_button.setAutoDefault(False)
         self.vpn_button.setEnabled(False)
         self.vpn_button.clicked.connect(lambda: self.edit_protocol('vpn-links'))
-        actions.addWidget(self.vpn_button)
-        protocol_actions = QHBoxLayout()
         self.ip_button = QPushButton(tr('IP-Adressen …'))
         self.ip_button.setAutoDefault(False)
         self.ip_button.setEnabled(False)
         self.ip_button.clicked.connect(lambda: self.edit_protocol('ip'))
-        protocol_actions.addWidget(self.ip_button)
         self.dns_button = QPushButton(tr('DNS einstellen …'))
         self.dns_button.setAutoDefault(False)
         self.dns_button.clicked.connect(lambda: self.edit_protocol('dns'))
         self.dns_button.setEnabled(False)
-        protocol_actions.addWidget(self.dns_button)
         self.routes_button = QPushButton(tr('Routen …'))
         self.routes_button.setAutoDefault(False)
         self.routes_button.clicked.connect(lambda: self.edit_protocol('routes'))
         self.routes_button.setEnabled(False)
-        protocol_actions.addWidget(self.routes_button)
+        self.protocol_buttons = (self.vpn_button, self.ip_button, self.dns_button, self.routes_button)
+        self.protocols_button = QPushButton(tr('IP und VPN …'))
+        self.protocols_button.setAutoDefault(False)
+        protocol_menu = QMenu(self.protocols_button)
+        for button in self.protocol_buttons:
+            protocol_menu.addAction(button.text(), button.click)
+        self.protocols_button.setMenu(protocol_menu)
         action_bar = QWidget()
         action_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.action_groups = QBoxLayout(QBoxLayout.TopToBottom, action_bar)
-        self.action_groups.setContentsMargins(0, 0, 0, 0)
-        for group in (actions, protocol_actions):
-            group.addStretch()
-            self.action_groups.addLayout(group)
+        self.actions = QGridLayout(action_bar)
+        self.actions.setContentsMargins(0, 0, 0, 0)
+        self.action_buttons = (self.connect_button, self.edit_button, self.remove_button, self.vpn_button,
+                               self.ip_button, self.dns_button, self.routes_button)
+        for button in (*self.action_buttons, self.protocols_button):
+            button.setParent(action_bar)
+        self.compact = None
+        self.arrangement = None
+        self.arrange_actions()
         layout.addWidget(action_bar)
         for btn in (self.reload, self.edit_button):
             btn.setAutoDefault(False)
@@ -326,9 +345,55 @@ class NetworkProfiles(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        groups = self.action_groups
-        needed = sum(groups.itemAt(i).sizeHint().width() for i in range(groups.count())) + groups.spacing()
-        groups.setDirection(QBoxLayout.LeftToRight if self.contentsRect().width() >= needed else QBoxLayout.TopToBottom)
+        self.arrange_actions()
+
+    def arrange_actions(self):
+        row = self.current()
+        connect = profile_kind(row.get('type')) in ('ethernet', 'wifi') and not row.get('active')
+        compact = self.contentsRect().width() < 500
+        if compact != self.compact:
+            self.compact = compact
+            for column in (1, 2):
+                self.list.setColumnHidden(column, compact)
+            for i in range(self.list.topLevelItemCount()):
+                self.profile_title(self.list.topLevelItem(i))
+            if compact:
+                self.tools.removeWidget(self.connect_button)
+                self.connect_button.setParent(self.actions.parentWidget())
+            else:
+                self.actions.removeWidget(self.connect_button)
+                self.tools.insertWidget(1, self.connect_button)
+            for button in self.protocol_buttons:
+                button.setVisible(not compact)
+            self.protocols_button.setVisible(compact)
+        self.connect_button.setVisible(connect)
+        if compact:
+            buttons = (self.edit_button, self.remove_button, self.protocols_button)
+            if connect:
+                buttons = (self.connect_button, *buttons)
+        else:
+            buttons = (self.edit_button, self.remove_button, *self.protocol_buttons)
+        widths = [b.sizeHint().width() for b in buttons]
+        for columns in range(len(buttons), 0, -1):
+            needed = sum(max(widths[i::columns]) for i in range(columns))
+            if needed + (columns - 1) * self.actions.horizontalSpacing() <= self.contentsRect().width():
+                break
+        if self.arrangement == (buttons, columns):
+            return
+        if self.arrangement:
+            previous, count = self.arrangement
+            self.actions.setColumnStretch(count, 0)
+            for button in previous:
+                self.actions.removeWidget(button)
+        for i, button in enumerate(buttons):
+            self.actions.addWidget(button, i // columns, i % columns, Qt.AlignLeft)
+        self.actions.setColumnStretch(columns, 1)
+        self.arrangement = (buttons, columns)
+
+    def profile_title(self, item):
+        row = item.data(0, Qt.UserRole)
+        detail = item.text(1) + ' · ' + item.text(2)
+        item.setText(0, row['name'] + '\n' + detail if self.compact else row['name'])
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -343,15 +408,17 @@ class NetworkProfiles(QWidget):
         row = self.current()
         wifi = row.get('type') in ('wifi', '802-11-wireless')
         ethernet = row.get('type') in ('ethernet', '802-3-ethernet')
-        self.connect_button.setVisible((wifi or ethernet) and not row.get('active'))
+        self.arrange_actions()
         self.connect_button.setEnabled(self.list.isEnabled() and not self.connecting)
         editable = bool(row) and not row['readonly'] and self.list.isEnabled()
         self.edit_button.setEnabled(editable)
+        self.remove_button.setEnabled(self.list.isEnabled() and removal_candidate(row))
         ip_profile = editable and (wifi or ethernet)
         self.vpn_button.setEnabled(ip_profile)
         self.ip_button.setEnabled(ip_profile)
         self.dns_button.setEnabled(ip_profile)
         self.routes_button.setEnabled(ip_profile)
+        self.protocols_button.setEnabled(ip_profile)
 
     def connect_profile(self):
         row = self.current()
@@ -383,7 +450,7 @@ class NetworkProfiles(QWidget):
             self.load(notice=tr('Verbunden') if reply.get('connected') == row['id'] else message(reply))
         self.worker.run(['--connect-wifi', row['id']], done, timeout_ms=55000)
 
-    def load(self, expected=None, selected_id=None, notice=''):
+    def load(self, expected=None, selected_id=None, notice='', removal=None):
         selected = selected_id or self.current().get('id')
         self.reload.setEnabled(False)
         self.list.setEnabled(False)
@@ -391,7 +458,8 @@ class NetworkProfiles(QWidget):
         self.status.setText(tr('Netzwerkprofile werden geladen …'))
         self.status.show()
         def done(reply):
-            rows = sorted(reply.get('profiles', []), key=lambda p: (p['name'].casefold(), p['id']))
+            inventory = reply.get('profiles')
+            rows = sorted(inventory, key=lambda p: (p['name'].casefold(), p['id'])) if isinstance(inventory, list) else []
             self.list.clear()
             for row in rows:
                 item = QTreeWidgetItem([row['name'], kind_label(row['type']),
@@ -404,16 +472,22 @@ class NetworkProfiles(QWidget):
                 item.setToolTip(0, row['name'] + '\n' + row['id'])
                 if row['readonly']:
                     item.setText(2, item.text(2) + ' · ' + tr('Schreibgeschützt'))
+                self.profile_title(item)
                 self.list.addTopLevelItem(item)
-                if row['id'] == selected:
+                if row['id'] == selected and not (removal and removal[1] == 'removed'):
                     self.list.setCurrentItem(item)
-            if not self.current() and rows:
+            if removal and (removal[1] == 'removed' or not any(r['id'] == selected for r in rows)):
+                self.list.setCurrentItem(None)
+            elif not self.current() and rows and not removal:
                 self.list.setCurrentItem(self.list.topLevelItem(0))
             self.list.setEnabled(True)
             self.reload.setEnabled(True)
             self.selection()
-            if 'profiles' not in reply:
-                status = message(reply)
+            if not isinstance(inventory, list):
+                status = '\n'.join(filter(None, (notice, message(reply))))
+            elif removal and removal[1] == 'removed':
+                status = (tr('Profil entfernt.') if not any(p['id'] == removal[0] for p in rows) else
+                          tr('Ein Profil mit derselben Kennung ist wieder sichtbar. Prüfe die Liste.'))
             elif notice:
                 status = notice
             elif selected_id:
@@ -426,6 +500,25 @@ class NetworkProfiles(QWidget):
             self.status.setText(status)
             self.status.setVisible(bool(status))
         self.worker.run(['--list'], done)
+
+    def remove_profile(self):
+        row = self.current()
+        if self.editor or not self.remove_button.isEnabled() or not removal_candidate(row):
+            return
+        from settings_profile_removal import ProfileRemoval
+        duplicate = any(other['id'] != row['id'] and other['name'] == row['name']
+                        and profile_kind(other['type']) == profile_kind(row['type'])
+                        for other in (self.list.topLevelItem(i).data(0, Qt.UserRole)
+                                      for i in range(self.list.topLevelItemCount())))
+        dialog = ProfileRemoval(row, duplicate, self)
+        self.editor = dialog
+        def closed(_result):
+            self.editor = None
+            if dialog.outcome or dialog.notice:
+                self.load(notice=dialog.notice, removal=(row['id'], dialog.outcome))
+            dialog.deleteLater()
+        dialog.finished.connect(closed)
+        dialog.open()
 
     def edit_protocol(self, operation):
         if not self.ip_button.isEnabled() or self.editor:

@@ -1,15 +1,16 @@
 """Explicit native server conversations over the existing paired-device bridge."""
+import http.client
 import threading
 from uuid import UUID, uuid4, uuid5
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from pathlib import Path
 import os
 import stat
 import json
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QDateTime, QLocale, QObject, Signal, Slot
 from assistant_backend import OpenCodeBackend
-from lumen_conversation_binding import connection, PREFIX
+from lumen_conversation_binding import connection, has_pairing, PREFIX
 from lumen_i18n import tr
 import seat_notice
 
@@ -21,6 +22,116 @@ _workers = set()
 class Reply(QObject):
     result = Signal(object)
 TERMINAL = {'completed', 'cancelled', 'failed', 'interrupted'}
+# How long a new conversation waits for the Lumen Server before this device answers instead.
+PROBE_SECONDS = 3
+
+
+def out_of_reach(error):
+    """The Lumen Server did not take the request up: no connection, no answer in time, or a gateway with no server
+    behind it. Any other answer, a refusal included, shows that it is there."""
+    if isinstance(error, HTTPError):
+        return error.code in (502, 503, 504)
+    return isinstance(error, (URLError, TimeoutError, http.client.HTTPException))
+
+
+def visible(text, output=False, exact=False):
+    """Marks what a card could not show, each as \\u{…}: control, direction and separator characters. A command also
+    doubles the backslash, so that no text passes for a mark, and marks each of its line breaks and tabs; output keeps
+    its own lines and tabs. A search query (`exact`) keeps its backslashes, since it is shown as it leaves, and marks
+    the three characters that a text widget draws as nothing or takes for a line break, too."""
+    import unicodedata
+    parts = []
+    for ch in text:
+        if output and ch in '\n\t':
+            parts.append(ch)
+        elif ch == '\\' and not exact:
+            parts.append('\\' * 2)
+        elif unicodedata.category(ch) in ('Cc', 'Cf', 'Zl', 'Zp') or exact and ch in '\ufdd0\ufdd1\ufffc':
+            parts.append('\\' + f'u{{{ord(ch):X}}}')
+            if ch == '\n':
+                parts.append(ch)
+        else:
+            parts.append(ch)
+    return ''.join(parts)
+
+
+def search_card(row):
+    """The request of a search the Server holds back until the person's yes (kind `tool`, operation `search`): the
+    words of the web card, the query as it would leave and who receives it. Its `heading` stands in place of a
+    surface's general one, `meta` numbers the labels and `field` the query, which stands in a field of its own;
+    without a query or a recipient there is nothing to allow."""
+    query, recipient, country = (row.get(key) or '' for key in ('body', 'device_name', 'country'))
+    # Each title is marked here, where the catalogue check reads it.
+    titles = {'Websuche': tr('Websuche'), 'Ortssuche für das Wetter': tr('Ortssuche für das Wetter')}
+    title = row.get('title') or 'Websuche'
+    lines = [(tr('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deinem Ja '
+                 'hinaus: genau so, genau einmal.'), False), (tr('Suchfrage'), True), (visible(query, exact=True), False)]
+    if country:
+        lines += [(tr('Land'), True), (visible(country, exact=True), False)]
+    lines += [(tr('Geht an'), True), (visible(recipient, exact=True), False)]
+    return dict(id='tool:' + str(row['id']), permission='server', heading=titles.get(title) or visible(title, exact=True),
+                patterns=[text for text, _ in lines], meta=[index for index, (_, quiet) in enumerate(lines) if quiet],
+                field=2, incomplete=not (query and recipient), readonly=False)
+
+
+def effect_cards(view):
+    """Plain, complete display values from the private response. Never append them to messages.
+
+    `display` lists the lines of a card; `meta` numbers the quieter ones: labels, times and checksums."""
+    from datetime import datetime
+
+    def when(value):
+        # The server's instant in the window's language and this computer's time; anything else stays as it came.
+        try:
+            stamp = datetime.fromisoformat(value).timestamp()
+        except ValueError:
+            return visible(value)
+        return QLocale().toString(QDateTime.fromSecsSinceEpoch(int(stamp)), QLocale.ShortFormat)
+
+    # A line is a pair: its text, and whether it is metadata.
+    def lines(row):
+        action = row['selection']['action']
+        snapshot = row['snapshot']
+        fields = [(tr('Rechner'), True), (visible(row['device_name']), False),
+                  (tr('Arbeitsordner'), True), (visible(snapshot['directory']), False),
+                  (tr('Befehl'), True), (visible(action['command']), False)]
+        for item in snapshot['files']:
+            fields.extend([(visible(item['path']), False), (item['sha256'], True)])
+        return fields
+
+    def card(identity, kind, title, detail, readonly):
+        return dict(id=identity, kind=kind, title=title, readonly=readonly, display=[text for text, _ in detail],
+                    meta=[index for index, (_, quiet) in enumerate(detail) if quiet])
+
+    # Each word is marked here, where the catalogue check reads it. The same words as the web card.
+    states = {'completed':tr('Ausgeführt'),'failed':tr('Fehlgeschlagen'),'pending':tr('Wartet auf den Rechner'),
+              'claimed':tr('In Arbeit'),'unknown':tr('Ausgang unklar'),'expired':tr('Abgelaufen'),
+              'changed':tr('Die Freigabe oder die Eingabe hat sich geändert.'),'declined':tr('Abgelehnt')}
+    prior = []
+    cards = []
+    results = {item['id']: item['result'] for item in view['outputs']}
+    for old in view['history']:
+        detail = [(when(old['time']), True), (states.get(old['state'], states['unknown']), False), *lines(old)]
+        prior.extend(detail)
+        result = results.get(old['id'])
+        if result:
+            detail.append((tr('Befehlsausgabe'), True))
+            if result['stdout']:
+                detail.append((visible(result['stdout'], True), False))
+            if result['stderr']:
+                detail.extend([(tr('Fehlerausgabe'), True), (visible(result['stderr'], True), False)])
+            if not result['stdout'] and not result['stderr']:
+                detail.append((tr('Keine Ausgabe'), False))
+            if result['truncated']:
+                detail.append((tr('Die Ausgabe hat die Längengrenze erreicht.'), False))
+        cards.append(card('effect-history:'+old['id']+':'+old['state'], 'effect-history', tr('Vorherige Handlung'), detail, True))
+    for row in view['pending']:
+        detail = ([(tr('Vorherige Handlungen'), True), *prior] if prior else []) + lines(row)
+        detail.extend([(tr('Du und Lumen sehen die Ausgabe; sie geht an deinen Modellanbieter.'), False),
+                       (tr('Zeitlimit: 30 Sekunden. Kein Netzwerk. Nur bestätigte Eingaben.'), False),
+                       ('bash, cat, wc, head, ls, sort, sleep, true', True)])
+        cards.append(card('tool:'+row['id']+':'+row['fingerprint'], 'effect', tr('Befehl am Rechner prüfen'), detail, False))
+    return cards
 
 
 def message_rows(rows):
@@ -55,20 +166,43 @@ class DesktopBackend(OpenCodeBackend):
         self.server_cursor = None
         self.history_rows = []
         self.history_more = False
+        self.attempt = None  # what a new server conversation sends, while this device could still answer it instead
+        self.fell_back = False  # this conversation runs on this device because the Lumen Server was out of reach
+        # A paired desktop begins its conversation on the Lumen Server, as every conversation after it (start_conversation).
+        if has_pairing() and self._pair():
+            self.execution = 'server'
+            self._run('models', lambda request: request('/bridge/models'))
+
+    def _pair(self):
+        """Takes the pairing for the server conversation: its address, its binding and whether the desktop holds the
+        person's own key. False when the desktop has no usable pairing."""
+        try:
+            config, binding = connection()
+        except (OSError, ValueError, KeyError):
+            return False
+        self.server_origin, self.binding = config['server'], binding
+        self.seat = 'used' if self._has_seat(config) else 'missing'
+        return True
+
+    def start_conversation(self, directory=None):
+        """The person begins a conversation: it runs on the Lumen Server when the desktop is paired and on this device
+        when it is not. What she chose for the conversation before does not carry over; `set_execution` and a restored
+        conversation keep theirs."""
+        if not self.new_conversation(directory):
+            return False
+        target = 'server' if has_pairing() else 'local'
+        if target != self.execution:
+            self.set_execution(target)
+        return True
 
     def set_execution(self, target):
         if self.busy or target not in ('local', 'server'):
             return False
         if target == self.execution:
             return True
-        if target == 'server':
-            try:
-                config, binding = connection()
-            except (OSError, ValueError, KeyError):
-                self.failed.emit(tr('Bitte Lumen Desktop zuerst mit einem Lumen Server verbinden.'))
-                return False
-            self.server_origin, self.binding = config['server'], binding
-            self.seat = 'used' if self._has_seat(config) else 'missing'
+        if target == 'server' and not self._pair():
+            self.failed.emit(tr('Bitte Lumen Desktop zuerst mit einem Lumen Server verbinden.'))
+            return False
         self.shutdown()
         self.execution = target
         self.new_conversation()
@@ -88,6 +222,11 @@ class DesktopBackend(OpenCodeBackend):
 
     def seat_notice(self):
         return seat_notice.text(self.seat) if self.execution == 'server' else ''
+
+    def notice(self):
+        """The one calm line of this conversation: this device answers because the Lumen Server was out of reach, or the
+        server conversation has no key of the person's own."""
+        return tr('Der Lumen Server ist nicht erreichbar. Dieses Gerät antwortet.') if self.fell_back else self.seat_notice()
 
     def _seated(self, state):
         if self.seat != state:
@@ -123,8 +262,8 @@ class DesktopBackend(OpenCodeBackend):
                 config, current = connection()
                 if current != binding:
                     raise ValueError('Connection changed')
-                def call(path, body=None):
-                    return request(config, path, body)
+                def call(path, body=None, timeout=None):
+                    return request(config, path, body, **({'timeout': timeout} if timeout else {}))
                 # Her own task and her decisions go with her own key through the service (which lends it to nothing
                 # else); every other call keeps the device token. The state says what the service did.
                 call.seated = lambda path, body: request_seated(config, path, body)
@@ -160,7 +299,8 @@ class DesktopBackend(OpenCodeBackend):
 
     def _apply_response(self, response):
         generation, operation, data, error = response
-        if generation != self.generation or self.execution != 'server':
+        # The server's models belong to the pairing, not to a conversation: a conversation that began meanwhile keeps them.
+        if (generation != self.generation and operation != 'models') or self.execution != 'server':
             return
         if operation == 'sessions_overview':
             if error:
@@ -173,6 +313,9 @@ class DesktopBackend(OpenCodeBackend):
             if not error and data.get('rejected_submission') is not None and data['rejected_submission'] != (self.binding, self.session, self.remote_key):
                 return
             self.submitting = False
+            if not error and data.get('unreachable'):
+                self._answer_here()
+                return
             if not error and data.get('local_context_error'):
                 self.remember(self.remote_key,remove=True);self.remote_key='';self.remote_active=False
                 self.polling=False;self.timer.stop();self.set_busy(False)
@@ -197,11 +340,24 @@ class DesktopBackend(OpenCodeBackend):
             self.statusChanged.emit(tr('Serverstatus unbekannt · Verbindung prüfen'))
             return
         if operation == 'approvals':
-            self.permissions=[dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]) for item in data]
+            self.permissions = []
+            for item in data:
+                if item['kind'] in ('effect', 'effect-history'):
+                    # A previous action is headed by its title in every surface already; do not repeat it below.
+                    head = [] if item['readonly'] else [item['title']]
+                    self.permissions.append(dict(id=item['id'], permission='server', patterns=head + item['display'],
+                        meta=[index + len(head) for index in item['meta']], readonly=item['readonly']))
+                elif item['kind'] == 'tool' and item.get('operation') == 'search':
+                    self.permissions.append(search_card(item))
+                else:
+                    self.permissions.append(dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]))
             self.permission_replies.intersection_update(item['id'] for item in self.permissions)
             self.requestsChanged.emit([item for item in self.permissions if item['id'] not in self.permission_replies],[])
             return
         if operation == 'approval_reply':
+            # The confirmed request leaves at once: its run goes on, and requests are read again only when it waits or ends.
+            self.permissions = [item for item in self.permissions if item['id'] != data]
+            self.publish_requests()
             self.poll()
             return
         if operation == 'models':
@@ -249,7 +405,14 @@ class DesktopBackend(OpenCodeBackend):
         self.messagesChanged.emit(self.messages)
         state = row['state']
         if state in TERMINAL or state=='waiting_approval':
-            self._run('approvals', lambda request: request('/bridge/tasks/'+str(row['id'])+'/approvals'))
+            def approvals(request):
+                path = '/bridge/tasks/'+str(row['id'])+'/approvals'
+                regular = request(path)
+                if row.get('has_computer_effects'):
+                    private, _ = request.seated(path+'?view=effects', None)
+                    return regular + effect_cards(private)
+                return regular
+            self._run('approvals', approvals)
         if state in TERMINAL:
             was_active = self.remote_active
             self.remote_active = False
@@ -268,8 +431,31 @@ class DesktopBackend(OpenCodeBackend):
         else:
             self.remote_active = True
             self.set_busy(True)
-            self.statusChanged.emit(tr('Server · Freigabe im Server erforderlich') if state == 'waiting_approval' else tr('Server · Lumen arbeitet …'))
+            self.statusChanged.emit(tr('Server · Wartet auf Erlaubnis') if state == 'waiting_approval' else tr('Server · Lumen arbeitet …'))
             self.timer.start(1200)
+
+    def _answer_here(self):
+        """The Lumen Server did not answer the first question of a new conversation, so nothing was sent to it: this
+        device answers the same message instead and says so (`notice`)."""
+        text, files, args, kwargs, shown = self.attempt
+        self.attempt = None
+        self.remember(self.remote_key, remove=True)
+        self.remote_key = ''
+        self.remote_active = False
+        self.set_busy(False)
+        if shown in self.messages:
+            self.messages.remove(shown)
+            self.messagesChanged.emit(self.messages)
+        if self.cancel_requested:
+            self.cancel_requested = False
+            self.statusChanged.emit(tr('Bereit'))
+            return
+        self.execution = 'local'
+        self.fell_back = True
+        self.sessionsChanged.emit([])
+        self.executionChanged.emit()
+        self.refresh_sessions()
+        self.send(text, files, *args, **kwargs)
 
     def new_conversation(self, directory=None):
         if not super().new_conversation(directory):
@@ -277,6 +463,8 @@ class DesktopBackend(OpenCodeBackend):
         self.remote_active = False
         self.remote_key = ''
         self.cancel_requested = False
+        self.attempt = None
+        self.fell_back = False
         self.history_rows = []
         self.history_more = False
         return True
@@ -341,7 +529,7 @@ class DesktopBackend(OpenCodeBackend):
                     self.prepared_context.append(dict(name=path.name[:180],text=raw.decode('utf-8')))
             except (OSError,ValueError,TypeError):
                 self.prepared_context=[]
-                self.failed.emit(tr('Für den Server bitte UTF-8-Textdateien bis insgesamt 60 KB auswählen. Andere Anhänge bleiben lokal.'))
+                self.failed.emit(tr('Für den Server bitte UTF-8-Textdateien bis insgesamt 60 KB auswählen. Für andere Anhänge in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'))
                 return False
         if self.remote_active or self.remote_key:
             self.failed.emit(tr('Den letzten Serverauftrag zuerst prüfen oder ein neues Gespräch beginnen.'))
@@ -351,7 +539,7 @@ class DesktopBackend(OpenCodeBackend):
     def send(self, text, files=None, *args, **kwargs):
         note=(kwargs.get('context_data') or {}).get('note_reference')
         if note and self.execution!='server':
-            self.failed.emit(tr('Servernotizen bitte in einem Servergespräch verwenden.'));return False
+            self.failed.emit(tr('Servernotizen bitte in einem Servergespräch verwenden. Dazu unter „Ausführung“ „Lumen Server · Textgespräch“ wählen.'));return False
         if self.session.startswith(PREFIX) and self.execution != 'server':
             # Recovery snapshots may set session directly. Never pass a server
             # identity to the local OpenCode process or silently change provider.
@@ -362,7 +550,7 @@ class DesktopBackend(OpenCodeBackend):
         if self.busy or not text.strip() or not self.preflight(files or kwargs.get('screen_image')):
             return False
         if len(text) > 20000 or kwargs.get('proposal') or kwargs.get('project_task'):
-            self.failed.emit(tr('Dieser Auftrag wird in Servergesprächen noch nicht unterstützt.'))
+            self.failed.emit(tr('Dieser Auftrag wird in Servergesprächen noch nicht unterstützt. Dafür in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'))
             return False
         try:
             parent = self.identity() if self.session else None
@@ -389,15 +577,28 @@ class DesktopBackend(OpenCodeBackend):
             context.append(dict(name='Ausgewählte Eingaben.json',text=encoded))
         if len(context)+sum(ref['kind']=='drive_file' for ref in drive_refs)+bool(note)>20:
             self.remember(self.remote_key,remove=True);self.remote_key=''
-            self.failed.emit(tr('Ein Servergespräch unterstützt höchstens 20 Anhänge einschließlich Auswahlbeschreibung. Bitte weniger Dateien auswählen.'));return False
+            self.failed.emit(tr('Ein Servergespräch unterstützt höchstens 20 Anhänge einschließlich Auswahlbeschreibung. Bitte weniger Dateien auswählen oder in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'));return False
         receipt = UUID(self.remote_key)
         self.remote_active = True
         self.set_busy(True)
         self.statusChanged.emit(tr('Server · Auftrag wird übergeben …'))
-        self.messages.append(dict(info=dict(role='user'), parts=[dict(type='text', text=text)]))
+        shown = dict(info=dict(role='user'), parts=[dict(type='text', text=text)])
+        self.messages.append(shown)
         self.messagesChanged.emit(self.messages)
+        # A new conversation asks the server first, within a few seconds, whether it answers at all. Nothing has been sent
+        # then, so this device may answer instead. A note or a Drive file exists only on the server, and once the task
+        # is posted its outcome is the server's alone.
+        asks_first = parent is None and not note and not drive_refs
+        self.attempt = (text, files, args, kwargs, shown) if asks_first else None
         def submit(request):
-            user = request('/bridge/me')
+            try:
+                user = request('/bridge/me', timeout=PROBE_SECONDS) if asks_first else request('/bridge/me')
+            except Exception as error:
+                if not asks_first or not out_of_reach(error):
+                    raise
+                if isinstance(error, HTTPError):
+                    error.close()
+                return dict(unreachable=True)
             refs=[]
             if note:
                 from topbar_context import note_attachment
@@ -449,10 +650,22 @@ class DesktopBackend(OpenCodeBackend):
     def permission_reply(self, request_id, allow):
         if self.execution != 'server':return super().permission_reply(request_id,allow)
         if request_id in self.permission_replies or not any(item['id']==request_id for item in self.permissions):return
-        kind,identity=request_id.split(':',1);identity=str(UUID(identity))
+        item = next((r for r in self.permissions if r['id']==request_id), None)
+        if not item or item.get('readonly') or allow and item.get('incomplete'):
+            return
+        kind, identity, *snapshot = request_id.split(':')
+        identity = str(UUID(identity))
+        answer = dict(allow=bool(allow))
+        if snapshot:
+            if kind != 'tool' or len(snapshot) != 1 or len(snapshot[0]) != 64:
+                return
+            answer['fingerprint'] = snapshot[0]
         self.permission_replies.add(request_id)
-        task=self.identity()
-        self._run('approval_reply',lambda request:request.seated('/bridge/tasks/'+task+'/approvals/'+kind+'/'+identity,dict(allow=bool(allow))))
+        path='/bridge/tasks/'+self.identity()+'/approvals/'+kind+'/'+identity
+        def decide(request):
+            request.seated(path,answer)
+            return request_id  # whose card the confirmation takes away
+        self._run('approval_reply',decide)
 
     def _cancel(self):
         identity = self.identity()

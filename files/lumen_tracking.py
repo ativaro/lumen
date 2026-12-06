@@ -57,7 +57,8 @@ class TaskTracker(QObject):
 
     def requests(self, permissions, questions):
         if self.task_id and self.backend.busy:
-            self.store.update_task(self.task_id, status='needs_input' if permissions or questions else 'running')
+            awaiting = questions or any(not item.get('readonly') for item in permissions)
+            self.store.update_task(self.task_id, status='needs_input' if awaiting else 'running')
             self.changed.emit()
 
     def finished(self, success, result):
@@ -90,6 +91,8 @@ class TaskTracker(QObject):
         if task['steps']: raise ValueError(tr('Diesen Auftrag über „Ausführen“ starten.'))
         if task['status'] == 'completed': raise ValueError(tr('Dieser Auftrag ist bereits abgeschlossen.'))
         if not Path(task['directory']).is_dir(): raise ValueError(tr('Der Arbeitsordner ist nicht mehr erreichbar.'))
+        # The task and its conversation are this device's.
+        if hasattr(self.backend, 'set_execution'): self.backend.set_execution('local')
         self.backend.new_conversation(task['directory'])
         self.backend.session = task['session']
         self.resume_id = task_id

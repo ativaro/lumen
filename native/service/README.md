@@ -194,14 +194,15 @@ answered on the engines' thread, so a slow server never holds up a search or a t
 |---|---|
 | `bridge.request` with `path` (with its query), `body` (the JSON text to POST, or `null` for a GET) and `timeout` (seconds) | `{"status":200,"reason":"OK","headers":[["content-type","…"],…],"body":"<base64>"}` for every status, a redirect too (it is not followed) |
 | `bridge.receive` with `path`, `file` (absolute, must not exist yet), `limit` (bytes) and `timeout` | `{"received":<bytes so far>}` after every part, then `{"status":200,…,"size":n,"sha256":"<hex>"}`; a refusal answers like `bridge.request` |
-| `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket` and `POST /bridge/tasks/<id>/approvals/proposal\|call/<id>`; any other path or a GET answers `{"error":"invalid_request"}`. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (nothing to lend: no usable key, or a `server` that is not the service's own pairing, or no pairing in its folder; sent as any other request, with the pairing's token, or with the request's own where the service has none) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated. Only a key that would be lent needs the proof: with a missing or wrong one the answer is `{"seat":"stale"}` and nothing is sent, so that the caller reads the proof again (the service it read it from has been replaced) and asks once more |
+| `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket`, `POST /bridge/tasks/<id>/approvals/proposal\|call\|tool/<id>` and `GET /bridge/tasks/<id>/approvals?view=effects`; any other method and path answers `{"error":"invalid_request"}`. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (nothing to lend: no usable key, or a `server` that is not the service's own pairing, or no pairing in its folder; sent as any other request, with the pairing's token, or with the request's own where the service has none) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated. Only a key that would be lent needs the proof: with a missing or wrong one the answer is `{"seat":"stale"}` and nothing is sent, so that the caller reads the proof again (the service it read it from has been replaced) and asks once more |
 | `bridge.seat` with `server` | `{"seat":true}` or `{"seat":false}` (whether the service holds a usable key for that server); never the key |
 | `bridge.trust` with `ca_file` | `{"pem":"<certificates>","only":true}` (the CA file alone) or `{"pem":"<the NSS store's Lumen CAs>","only":false}` (besides the system's) |
 
 **The seat key** (`src/seat.rs`) is the person's own key of the desktop conversation. The Lumen Server issues it
 when the person connects this desktop in her browser (`seat_token` in the confirmation; `lumen_connect.save_seat`
 keeps it in `seat.json`, 0600, beside `connection.json`) and takes it only where a task is created, where a decision
-of hers (yes or no to a proposal or a service call) is sent and where the ticket of an app session is issued
+of hers (yes or no to a proposal, a service call, a command on a paired computer or a search held back) is sent, where
+her private view of a computer's commands is read and where the ticket of an app session is issued
 (`AppSession.connect` asks for it): with it a task counts as typed by her, and so does every task of a session
 issued with it, and her yes counts; with the device token alone (which every program on the computer may hold, an MCP
 client or the local engine among them, and which can issue app sessions too) none of it does. The renewal of a
@@ -212,7 +213,7 @@ window show their one calm line, and the Server counts nothing it does as hers.
 *What the service lends the key to.* Only the service reads the key: the file must be the user's own private regular
 file, not a link, at most 64 KiB, naming the server and device of the pairing. A request cannot choose where the key
 goes: the service reads the pairing and the key in its own configuration folder (`$XDG_CONFIG_HOME/lumen-server`),
-sends only to that server, and only the three requests above. A request must also carry the proof of the running
+sends only to that server, and only the requests above. A request must also carry the proof of the running
 service (`seat-proof`, a private file of its runtime folder, new at every start), which `lumen_service.seat_proof`
 reads for the Qt side. The proof makes the socket as strong as the user's files: a program without access to them
 (a sandbox that reaches the socket) cannot send as her. It does not tell the person's conversation from another
@@ -268,6 +269,67 @@ server). Other certificates need a chain to a trusted one, as webpki checks it.
 
 Unlike the earlier urllib client, the bridge ignores the proxy variables (`https_proxy`, `all_proxy`
 and the like) and always connects directly to the user's server, a deliberate choice.
+
+### Programs for the Server
+
+`lumen-service server-programs` and `server-programs run` (`src/programs.rs`) are commands of their
+own, not socket operations. The first opens the person's list of MCP programs in its chooser
+(`files/program_dialog.py`); an entry is pasted as `{"name":{"command":…,"args":[…],"env":{…}}}` and
+stored with the command's full path in `lumen-server/programs.json` (0600), bound to the paired
+server and device. At most 16; entering a name again replaces it under a new id.
+
+The second is started by the server connection (`lumen_connect.py watch`) and ends when its input
+closes. It asks the Server with the device token; nothing listens on the desktop. The Server has to
+answer as follows.
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /bridge/programs/poll` | `{"programs":[{"id":"<32 hex>","name":"brave"}]}`, the whole current list (empty once after the last was removed) | `{"request":null}`, or `{"request":{"id":"<string>","program":"<id>","message":<JSON-RPC request>}}`. Held up to 25 seconds while nothing waits (the desktop gives up after 40). At most one request per answer, of at most 1 MiB. A request handed out is never handed out again |
+| `POST /bridge/programs/reply` | `{"id":"<the request's id>","message":<JSON-RPC answer under the message's own id>}`, the message at most 1 MiB | any 2xx JSON object. Sent once |
+
+* The desktop asks again at once, whether or not earlier requests are still running: a Server may have
+  several handed out. It counts as connected only while it keeps asking (a gap of a minute means it
+  is not); then an exchange fails without a receipt.
+* Only JSON-RPC requests (with an `id`) go to the desktop. The Server answers notifications itself
+  (202), has no stream for `GET` (405) and no session to end.
+* `initialize` is answered from the one handshake the desktop made with the program (it asks for
+  `2025-11-25` and declares no capabilities, so the program has no roots and asks for none); every
+  other method goes to the program under an id of the desktop's own.
+* Errors: `-32600` nothing reached the program (entry gone, program does not start, no request);
+  `-32000` the outcome is unclear (the program ended or gave no answer within 120 seconds). An answer
+  above 1 MiB becomes, for `tools/call`, a result with `isError` that says so, else `-32000`.
+* `401`/`403` or any other refusal: the desktop asks again after up to 64 seconds, after a `404`
+  (a Server without programs) after five minutes.
+
+A program runs with the person's rights, without a sandbox, with the folder of its command before
+`PATH`, in the home folder; it starts with its first request and ends when its entry, the pairing or
+the connection goes. Its `ping` is answered, its other requests are refused, its notifications stay on
+the desktop, its error output goes to the connection's journal.
+
+### Folders
+
+Only the chooser (`lumen-service shared-folders`, `files/folder_grant_dialog.py`) grants or removes a
+folder. The socket answers the server connection, and only with `server`, `device` and `proof` (the
+content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) of this pairing; `limit` is the most bytes the answer may take.
+
+| Request | Answer |
+|---|---|
+| `folders.inventory` | `{"folder_listing":true,"computer_effects":bool}` |
+| `folders.list` with `grant` null, `relative` `""`, `limit` | `{"folders":{"<id>":"<name>"}}` |
+| `folders.list` with `grant`, `relative`, `limit` | `{"entries":[{"name","type"}],"truncated":bool}` |
+| `folders.read` with `grant`, `relative` (a file), `offset` (signs, from 0), `limit` (at least 128) | `{"text":"…","next_offset":15000\|null,"incomplete":bool}`, or `{"unread":"<why>"}` |
+| `effects.preview` with `selection` | `{"directory","fingerprint","files"}` |
+
+`folders.read` (`src/folder_read.rs`) takes one regular file below the grant, hidden entries too: no
+link on the way, one reference, at most 32 MiB; Lumen's own key and data folders stay closed, the engine's data folder (`$XDG_DATA_HOME/opencode`) among them. The
+bytes go sealed to `lumen-document blocks` beside the service (the ending chooses the format; what is
+unknown counts as text) with a private scratch folder, at most 25 seconds from the request on, at
+most two files at a time. The texts of its blocks are one text; the answer holds the signs from
+`offset` on that fit, and `next_offset` names the next one (`null`: nothing follows). `incomplete`:
+the reader could not read all of it. `unread`: `too_large`, `not_text` (null bytes), `unsupported`
+(pictures, sound, video, archives, `doc`/`xls`/`ppt`), `password`, `reader_missing` (a scan without
+Tesseract, or a missing tool), `unreadable` (damaged), `timeout`. A refused or since removed grant,
+a path beside it and a missing file are `{"error":…}`. Nothing is kept.
 
 ### Lumen Notes
 

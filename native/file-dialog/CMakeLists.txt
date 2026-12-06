@@ -37,6 +37,14 @@ target_compile_options(check-device-digest PRIVATE -Wall -Wextra -Werror)
 
 find_package(KF6Service REQUIRED)
 find_package(KF6Config REQUIRED)
+find_package(KF6Runner REQUIRED)
+add_executable(lumen-runner-modules runnermodules.cpp)
+target_link_libraries(lumen-runner-modules PRIVATE KF6::Runner KF6::CoreAddons KF6::ConfigCore Qt6::Core)
+target_compile_options(lumen-runner-modules PRIVATE -Wall -Wextra -Werror)
+add_custom_target(check-runner-modules
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/check-runner-modules.py" $<TARGET_FILE:lumen-runner-modules>
+    DEPENDS lumen-runner-modules VERBATIM)
+
 add_executable(lumen-default-apps defaultapps.cpp)
 target_link_libraries(lumen-default-apps PRIVATE Qt6::Core KF6::Service KF6::ConfigCore)
 target_compile_options(lumen-default-apps PRIVATE -Wall -Wextra -Werror)

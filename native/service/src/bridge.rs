@@ -768,13 +768,18 @@ fn uuid(text: &str) -> bool {
         })
 }
 
-/// The requests that may carry the seat key: creating a task, the ticket of an app session, and the person's
-/// decision on a proposal or a service call of a task (`/bridge/tasks/<id>/approvals/proposal|call/<id>`).
-fn seat_path(path: &str) -> bool {
+/// Only these exact method and path pairs may carry the person's seat key.
+fn seat_path(path: &str, post: bool) -> bool {
+    if !post {
+        return matches!(
+            path.split('/').collect::<Vec<_>>()[..],
+            ["", "bridge", "tasks", task, "approvals?view=effects"] if uuid(task)
+        );
+    }
     matches!(path, "/bridge/tasks" | "/bridge/apps/session-ticket")
         || matches!(
             path.split('/').collect::<Vec<_>>()[..],
-            ["", "bridge", "tasks", task, "approvals", "proposal" | "call", id] if uuid(task) && uuid(id)
+            ["", "bridge", "tasks", task, "approvals", "proposal" | "call" | "tool", id] if uuid(task) && uuid(id)
         )
 }
 
@@ -823,7 +828,7 @@ async fn seat_request(
     path: &str,
     body: Option<Vec<u8>>,
 ) -> Result<Value, &'static str> {
-    if request["seat"] != json!(true) || body.is_none() || !seat_path(path) {
+    if request["seat"] != json!(true) || !seat_path(path, body.is_some()) {
         return Err("invalid_request");
     }
     // The request names the pairing it means, only so that another one is noticed, never to choose one.
@@ -1670,6 +1675,24 @@ mod tests {
             !head.contains("the-callers-own-token") && !head.contains(SEAT_KEY),
             "{head}"
         );
+    }
+
+    #[test]
+    fn person_key_is_bound_to_the_method_and_exact_approval_view() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let base = format!("/bridge/tasks/{id}/approvals");
+        let view = format!("{base}?view=effects");
+        let decision = format!("{base}/tool/{id}");
+        assert!(seat_path(&view, false));
+        assert!(seat_path(&decision, true));
+        assert!(!seat_path(&decision, false));
+        assert!(!seat_path(&view, true));
+        assert!(!seat_path(&base, false));
+        assert!(!seat_path(&format!("{view}&other=1"), false));
+        assert!(!seat_path(
+            "/bridge/tasks/not-an-id/approvals?view=effects",
+            false
+        ));
     }
 
     #[tokio::test]

@@ -156,6 +156,9 @@ class SetupTest(unittest.TestCase):
     def test_quality_model_is_verified_and_preserves_existing_model(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); small = root / 'ggml-small-q5_1.bin'; small.write_bytes(b'old')
+            # The pause detector is already installed for this model-upgrade test.
+            (root / 'vad-env').mkdir()
+            (root / 'vad-env/.ready').write_text('webrtcvad-wheels==2.0.14\n')
             def download(url, path, checksum, size):
                 self.assertTrue(url.endswith('/' + setup.QUALITY_MODEL))
                 self.assertEqual((checksum,size),(setup.QUALITY_HASH,setup.QUALITY_SIZE))

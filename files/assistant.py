@@ -1,6 +1,7 @@
 """The same native conversation surface in Lumen and Lumen — Dateien."""
 import html
 import json
+import math
 import mimetypes
 import sqlite3
 from pathlib import Path
@@ -9,9 +10,9 @@ from lumen_i18n import tr
 from private_input import AssistantInput
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QTextDocument, QPalette
+from PySide6.QtGui import QDesktopServices, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextFrameFormat, QPalette
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTextBrowser, QVBoxLayout, QWidget)
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 from desktop_backend import DesktopBackend as OpenCodeBackend
 from preview import label
 
@@ -25,6 +26,82 @@ class Transcript(QTextBrowser):
     def loadResource(self, _kind, _url):
         # Model output must never fetch remote images or local files implicitly.
         return None
+
+
+class RequestDetail(QTextEdit):
+    """The whole text of a request, selectable. A label cannot break a line without spaces and pushes the
+    answers out of view; this breaks anywhere and is as tall as all of its text, so nothing is cut.
+    The style sheet gives it Panorama's text size; the lines numbered in `meta` are quieter metadata. The line
+    numbered `field` (a search query) stands in a field of its own as on the web: framed in the theme's line
+    colour and in a fixed-width font, so that one sees where it begins and ends."""
+
+    def __init__(self, lines, meta=(), field=None):
+        super().__init__()
+        self.setObjectName('requestDetail')
+        self.setReadOnly(True)
+        self.setFocusPolicy(Qt.ClickFocus)
+        self.setFrameShape(QFrame.NoFrame)
+        self.viewport().setAutoFillBackground(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self.fit)
+        self.lines, self.meta, self.field = list(lines), set(meta), field
+        self.write()
+
+    def write(self):
+        quiet = QTextCharFormat()
+        quiet.setProperty(QTextFormat.FontPixelSize, 12)
+        # The theme's muted colour. The widget's own palette holds a half transparent one once a style sheet
+        # gives the text its colour.
+        quiet.setForeground(QApplication.palette().color(QPalette.PlaceholderText))
+        cursor = QTextCursor(self.document())
+        cursor.select(QTextCursor.Document)
+        cursor.removeSelectedText()
+        for index, line in enumerate(self.lines):
+            # A text document takes two noncharacters for the borders of a frame and only breaks the line there,
+            # and draws nothing for the object placeholder. Mark them, so nothing in a request goes unseen.
+            for code in (0xfdd0, 0xfdd1, 0xfffc):
+                line = line.replace(chr(code), f'\\u{{{code:X}}}')
+            style = quiet if index in self.meta else QTextCharFormat()
+            if index == self.field:
+                box = QTextFrameFormat()
+                box.setBorder(1)
+                box.setBorderStyle(QTextFrameFormat.BorderStyle_Solid)
+                box.setBorderBrush(QApplication.palette().color(QPalette.Mid))
+                box.setPadding(4)
+                style.setFontFamilies(['monospace'])
+                frame = cursor.insertFrame(box)  # begins and ends a line of its own
+                inset = QTextBlockFormat()
+                inset.setLeftMargin(4)
+                inset.setRightMargin(4)
+                cursor.setBlockFormat(inset)
+                cursor.insertText(line, style)
+                cursor.setPosition(frame.lastPosition() + 1)
+                continue
+            if index and index - 1 != self.field:
+                cursor.insertText('\n', style)
+            cursor.insertText(line, style)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.PaletteChange and hasattr(self, 'meta'):
+            self.write()
+
+    def fit(self, size):
+        self.setFixedHeight(math.ceil(size.height()))
+
+
+class RequestArea(QScrollArea):
+    """The waiting requests. In a low window the layout takes the same height from every part that asks for more
+    than it gets; with `full` the area asks for all it may have, so that the answers below a search stay in view."""
+    full = False
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        if self.full:
+            hint.setHeight(self.maximumHeight())
+        return hint
 
 
 class ChatPanel(QWidget):
@@ -99,7 +176,7 @@ class ChatPanel(QWidget):
         self.server_retry = QPushButton(tr('Serververbindung prüfen'))
         self.server_retry.clicked.connect(self.backend.poll)
         self.server_retry.hide(); layout.addWidget(self.server_retry)
-        # One calm line while the conversation has no key of her own (DesktopBackend.seat_notice).
+        # One calm line of the conversation (DesktopBackend.notice): this device answers because the server was out of reach, or the conversation has no key of her own.
         self.seat_hint = label('', 'muted')
         self.seat_hint.setWordWrap(True)
         self.seat_hint.hide(); layout.addWidget(self.seat_hint)
@@ -152,7 +229,7 @@ class ChatPanel(QWidget):
         action_row.addStretch()
         self.action_buttons.hide()
         layout.addWidget(self.action_buttons)
-        self.requests = QScrollArea()
+        self.requests = RequestArea()
         self.requests.setWidgetResizable(True)
         self.requests.setMaximumHeight(280)
         self.requests.hide()
@@ -220,6 +297,7 @@ class ChatPanel(QWidget):
         self.update_context()
         self.show_messages([])
         self.show_options(False)
+        self.execution_changed()
 
     def eventFilter(self, watched, event):
         if (watched is self.composer and event.type() == QEvent.KeyPress
@@ -275,8 +353,8 @@ class ChatPanel(QWidget):
         self.set_action('open')
         self.paths = [p for p in state.get('paths', []) if isinstance(p, str)][:100]
         self.mode.setCurrentIndex(1 if state.get('mode') == 'plan' else 0)
-        if state.get('execution') == 'server' and hasattr(self.backend, 'set_execution'):
-            self.backend.set_execution('server')
+        if state.get('execution') in ('local', 'server') and hasattr(self.backend, 'set_execution'):
+            self.backend.set_execution(state['execution'])
         self.backend.session = str(state.get('session', ''))
         if not self.backend.session: self.backend.set_persona(state.get('persona', ''))
         self.refresh_persona()
@@ -306,7 +384,7 @@ class ChatPanel(QWidget):
         self.update_attachment_setup()
 
     def show_seat_hint(self):
-        notice = self.backend.seat_notice() if hasattr(self.backend, 'seat_notice') else ''
+        notice = self.backend.notice() if hasattr(self.backend, 'notice') else ''
         self.seat_hint.setText(notice)
         self.seat_hint.setVisible(bool(notice))
 
@@ -444,7 +522,7 @@ class ChatPanel(QWidget):
         self.backend.select_session(identity)
 
     def new_conversation(self):
-        if self.backend.new_conversation():
+        if self.backend.start_conversation():
             self.drive_context = {}
             self.note_context = {}
             self.update_context()
@@ -504,7 +582,7 @@ class ChatPanel(QWidget):
             first = Path(paths[0])
             directory = str(first if first.is_dir() else first.parent)
         if action in self.action_titles or self.action or (directory and directory != self.backend.directory):
-            self.backend.new_conversation(directory)
+            self.backend.start_conversation(directory)
             self.last_prompt = ''
         self.paths = paths
         self.drive_context = drive_context or {}
@@ -547,10 +625,10 @@ class ChatPanel(QWidget):
                     raise ValueError(tr('Serververbindung geändert. Drive-Auswahl erneut öffnen.'))
             except (ValueError,OSError) as error:
                 self.show_error(str(error));return
+        self.last_prompt = text
         if hasattr(self.backend, 'preflight') and not self.backend.preflight(self.paths):
             return
         self.error.hide()
-        self.last_prompt = text
         files = []
         if self.paths and getattr(self.backend,'execution','local') == 'server':
             files=[(path,mimetypes.guess_type(path)[0] or 'text/plain') for path in self.paths]
@@ -670,16 +748,19 @@ class ChatPanel(QWidget):
         for request in permissions:
             permission = {'edit': tr('Dateien ändern'), 'bash': tr('Befehl ausführen'), 'external_directory': tr('Auf Ordner zugreifen'),
                           'read': tr('Dateien lesen'), 'webfetch': tr('Website abrufen'), 'task': tr('Teilaufgabe ausführen')}.get(request['permission'], tr('Aktion ausführen'))
-            title = label(tr('Erlauben: ') + permission + '?')
+            # A request with a heading of its own (a held search) says itself what is asked.
+            title = label(request.get('heading') or (tr('Vorherige Handlung') if request.get('readonly') else tr('Erlauben: ') + permission + '?'), 'requestTitle')
             title.setWordWrap(True)
             layout.addWidget(title)
-            detail = label('\n'.join(request.get('patterns', [])), 'muted')
-            detail.setWordWrap(True)
-            detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            layout.addWidget(detail)
+            layout.addWidget(RequestDetail(request.get('patterns', []), request.get('meta', ()), request.get('field')))
+            if request.get('readonly'):
+                continue
             row = QHBoxLayout()
             for caption, allow in [(tr('Ablehnen'), False), (tr('Einmal erlauben'), True)]:
+                if allow and request.get('incomplete'):
+                    continue
                 button = QPushButton(caption)
+                button.setObjectName('requestAnswer')
                 button.clicked.connect(lambda _=False, rid=request['id'], yes=allow: self.backend.permission_reply(rid, yes))
                 row.addWidget(button)
             layout.addLayout(row)
@@ -718,10 +799,17 @@ class ChatPanel(QWidget):
             row.addWidget(dismiss)
             row.addWidget(reply)
             layout.addLayout(row)
+        self.requests.full = any(request.get('heading') for request in permissions)
+        if self.requests.full:
+            # Close enough for the answers to stay whole below the query's field in a narrow Files window.
+            layout.setContentsMargins(8, 4, 8, 4)
+            layout.setSpacing(4)
+            layout.addStretch()  # a short card stays together at the top instead of spreading over the area
         old = self.requests.takeWidget()
         if old:
             old.deleteLater()
         self.requests.setWidget(content)
+        self.requests.updateGeometry()
         self.requests.setVisible(bool(ids))
 
     def answer_question(self, request_id, fields):

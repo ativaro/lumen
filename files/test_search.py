@@ -151,24 +151,43 @@ finally:
 
     def test_saved_places_option_is_on_the_native_search_page(self):
         self.run_search('''
-from PySide6.QtCore import Qt,QSettings
-from PySide6.QtWidgets import QCheckBox,QPushButton
+from unittest.mock import patch
+from PySide6.QtCore import Qt, QSettings
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
 from PySide6.QtTest import QTest
 from app import create_app
 from lumen_i18n import tr
 from settings_dialog import SettingsDialog
+from settings_krunner import KRunnerModules
 
-a=create_app('graphite')
-d=SettingsDialog(load_system=False)
-page=d.app_pages['search'];d.open_page(page);d.show();QTest.qWait(20)
-view=d.stack.widget(page)
-option=next(c for c in view.findChildren(QCheckBox) if c.text()==tr('Gemerkte Orte aus Lumen Files finden'))
+app = create_app('graphite')
+settings = SettingsDialog(load_system=False)
+page = settings.app_pages['search']
+settings.open_page(page)
+settings.show()
+QTest.qWait(20)
+view = settings.stack.widget(page)
+option = next(c for c in view.findChildren(QCheckBox) if c.text() == tr('Gemerkte Orte aus Lumen Files finden'))
 assert option.isVisible() and option.isChecked()
-option.setFocus();QTest.keyClick(option,Qt.Key_Space)
-assert not QSettings('Lumen','Assistant').value('search/places',True,type=bool)
-assert not any('KRunner' in b.text() for b in view.findChildren(QPushButton))
-assert any('KRunner' in b.text() for b in d.findChildren(QPushButton))
-d.close()
+with patch('settings_krunner.SettingsProcess', autospec=True) as helper:
+    option.setFocus()
+    QTest.keyClick(option, Qt.Key_Space)
+    assert not QSettings('Lumen', 'Assistant').value('search/places', True, type=bool)
+    helper.assert_not_called()
+
+    assert any(label.isVisible() and label.text() == tr('Plasma-Suche') for label in view.findChildren(QLabel))
+    entry, = [b for b in view.findChildren(QPushButton) if b.text() == tr('KRunner-Module verwalten …')]
+    assert entry.isVisible()
+    QTest.mouseClick(entry, Qt.LeftButton)
+    dialog = QApplication.activeModalWidget()
+    assert isinstance(dialog, KRunnerModules) and dialog.parentWidget() is settings
+    helper.assert_called_once_with(dialog, 'lumen-runner-modules')
+    helper.return_value.run.assert_called_once()
+    assert helper.return_value.run.call_args.args[0] == ['--list']
+    dialog.reject()
+    assert settings.stack.currentIndex() == page and not option.isChecked()
+    assert not QSettings('Lumen', 'Assistant').value('search/places', True, type=bool)
+settings.close()
 ''')
 
     def test_opening_search_or_composer_does_not_load_saved_places(self):
@@ -213,6 +232,10 @@ try:
                        ('Bildschirmauflösung','--displays'),('Spiegeln','--displays'),('projector','--displays'),
                        ('Monitor ausschalten','--displays'), ('active displays','--displays'),
                        ('font size','--fonts'), ('Netzwerk','--network-profiles'),
+                       ('WLAN vergessen','--network-profiles'), ('forget wi-fi','--network-profiles'),
+                       ('VPN-Profil entfernen','--network-profiles'), ('remove network profile','--network-profiles'),
+                       ('KRunner Favoriten','--krunner-modules'), ('Plasma search plugins','--krunner-modules'),
+                       ('Suche','--search-settings'), ('search','--search-settings'),
                        ('settings',''), ('Lumen Einstellungen','')]:
         assert matching_pages(term)[0][1] == flag, (term, matching_pages(term))
     assert not matching_pages('mein-reiseplan.pdf')

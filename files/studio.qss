@@ -23,7 +23,10 @@ QLabel#studioWorkStatus { color: palette(link); font-size: 11px; background: tra
 QWidget#studioChat { background: palette(window); color: palette(text); }
 QWidget#studioChat QTextBrowser#answerText, QWidget#studioChat QLabel#answerTitle, QWidget#studioChat QCheckBox { color: palette(text); }
 QWidget#studioChat QLabel#status, QWidget#studioChat QLabel#muted { color: palette(placeholder-text); font-size: 10px; }
+QWidget#studioChat QLabel#requestTitle { color: palette(text); font-size: 16px; font-weight: 500; }
+QWidget#studioChat QTextEdit#requestDetail { color: palette(text); font-size: 14px; }
 QWidget#studioChat QPushButton { color: palette(text); background: palette(midlight); border: 1px solid palette(mid); border-radius: 7px; padding: 5px 8px; font-size: 11px; }
+QWidget#studioChat QPushButton#requestAnswer { font-size: 14px; }
 QLabel#studioSection { color: palette(placeholder-text); font-size: 11px; background: transparent; }
 QWidget#studioChat QTextBrowser#transcript { background: transparent; border: none; padding: 0; }
 QScrollArea#studioTranscript, QWidget#studioMessages { background: palette(window); border: none; }

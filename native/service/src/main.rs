@@ -3,6 +3,9 @@
 //! the OpenCode engines it runs for them (`engine.rs`, `turn.rs`) in the user's persona
 //! (`persona.rs`), the connection to the user's Lumen Server (`bridge.rs`) and the notebook core of
 //! Lumen Notes (`notebook.rs`).
+//! `lumen-service server-programs` is the person's list of MCP programs for her Server, and
+//! `server-programs run`, beside the server connection, passes the Server's requests to them
+//! (`programs.rs`).
 //!
 //! It listens on `$XDG_RUNTIME_DIR/lumen/service.sock` (folder 0700, socket 0600, both the user's)
 //! and answers only processes of the same user. A lock file beside the socket keeps one service
@@ -16,11 +19,18 @@
 //! described in `README.md`; the Qt side's bindings are `files/lumen_service.py` and
 //! `files/assistant_backend.py`.
 mod bridge;
+mod computer_command;
+mod computer_effect;
+mod computer_files;
+mod computer_receipt;
 mod engine;
+mod folder_read;
+mod folders;
 mod learning;
 mod memory;
 mod notebook;
 mod persona;
+mod programs;
 mod recall;
 mod seat;
 mod self_info;
@@ -76,9 +86,92 @@ mod sys {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
+    /// Filesystem UUID plus the opaque export handle (including the inode generation and subvolume).
+    pub fn folder_identity(fd: &std::os::fd::OwnedFd) -> std::io::Result<Vec<u8>> {
+        #[repr(C)]
+        struct Handle {
+            bytes: u32,
+            kind: i32,
+            value: [u8; 128],
+        }
+        let mut uuid = [0u8; 17];
+        let mut info = [0u64; 128];
+        // SAFETY: both ioctl requests are read-only, with the kernel ABI's exact buffer sizes.
+        let id = unsafe {
+            if libc::ioctl(
+                fd.as_raw_fd(),
+                libc::_IOR::<[u8; 17]>(0x15, 0) as _,
+                uuid.as_mut_ptr(),
+            ) == 0
+                && uuid[0] == 16
+            {
+                uuid[1..].to_vec()
+            } else if libc::ioctl(
+                fd.as_raw_fd(),
+                libc::_IOR::<[u64; 128]>(0x94, 31) as _,
+                info.as_mut_ptr(),
+            ) == 0
+            {
+                [info[2].to_ne_bytes(), info[3].to_ne_bytes()].concat()
+            } else {
+                return Err(std::io::Error::last_os_error());
+            }
+        };
+        if id.iter().all(|b| *b == 0) {
+            return Err(std::io::Error::other("no filesystem identity"));
+        }
+        let mut handle = Handle {
+            bytes: 128,
+            kind: 0,
+            value: [0; 128],
+        };
+        let mut mount = 0;
+        // SAFETY: the C header is followed by the declared 128 writable bytes. "." resolves against the open directory.
+        if unsafe {
+            libc::name_to_handle_at(
+                fd.as_raw_fd(),
+                c".".as_ptr(),
+                (&raw mut handle).cast(),
+                &mut mount,
+                0,
+            )
+        } != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        let bytes = handle
+            .value
+            .get(..handle.bytes as usize)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| std::io::Error::other("invalid handle"))?;
+        Ok([id.as_slice(), &handle.kind.to_ne_bytes(), bytes].concat())
+    }
+
+    /// Only the explicitly staged input files should survive exec of the sandbox.
+    pub fn private_exec_fds() -> std::io::Result<()> {
+        // SAFETY: close_range with CLOEXEC only marks the caller's open descriptors.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
     /// The engine started by `command` is sent TERM when the service ends, also when it is killed.
     /// The engine thread lives as long as the service, so the signal follows the service itself.
     pub fn end_with_service(command: &mut tokio::process::Command) {
+        end_with_parent(command.as_std_mut());
+    }
+    pub fn end_with_parent(command: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
         let service = std::process::id() as libc::pid_t;
         // SAFETY: the closure runs in the child between fork and exec and calls only the
         // async-signal-safe prctl and getppid; it allocates nothing.
@@ -415,10 +508,20 @@ async fn engine_request(
         return learning::learn(engines, stream, request, leftover).await;
     }
     let mut answer = if op == "transfer.claim_resume" {
-        transfers::claim(&request, &texts::Texts::of(&request)).await.unwrap_or_else(engine::Failure::answer)
+        transfers::claim(&request, &texts::Texts::of(&request))
+            .await
+            .unwrap_or_else(engine::Failure::answer)
+    } else if op == "effects.apply" {
+        computer_effect::answer(&request).await
+    } else if matches!(
+        op.as_str(),
+        "folders.list" | "folders.read" | "folders.inventory" | "effects.preview"
+    ) {
+        folders::answer(request).await
     } else if op == "desktop.info" {
         tokio::task::spawn_blocking(move || self_info::desktop_info(&request))
-            .await.unwrap_or_else(|_| json!({"error":"unavailable"}))
+            .await
+            .unwrap_or_else(|_| json!({"error":"unavailable"}))
     } else if op == "engine.info" {
         turn::info(&request)
     } else if op.starts_with("persona.") {
@@ -543,10 +646,19 @@ fn serve() -> Result<(), String> {
                 if let Some(request) = request.as_ref().filter(|r| {
                     r["v"] == json!(VERSION)
                         && r["op"].as_str().is_some_and(|op| {
-                            matches!(op, "memory.learn" | "transfer.claim_resume" | "desktop.info")
-                                || ["engine.", "persona.", "bridge."]
-                                    .iter()
-                                    .any(|prefix| op.starts_with(prefix))
+                            matches!(
+                                op,
+                                "memory.learn"
+                                    | "transfer.claim_resume"
+                                    | "desktop.info"
+                                    | "effects.apply"
+                                    | "effects.preview"
+                                    | "folders.list"
+                                    | "folders.read"
+                                    | "folders.inventory"
+                            ) || ["engine.", "persona.", "bridge."]
+                                .iter()
+                                .any(|prefix| op.starts_with(prefix))
                         })
                 }) {
                     let _ = engines.send(Job::Connection(stream, request.clone(), leftover));
@@ -586,6 +698,20 @@ fn serve() -> Result<(), String> {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, id] = &arguments[..]
+        && command == "isolated-device-command"
+    {
+        return if id
+            .to_str()
+            .is_some_and(|id| computer_command::worker(id).is_ok())
+        {
+            ExitCode::SUCCESS
+        } else {
+            // This text can reach a person's private output; it reveals no host path.
+            eprintln!("Die abgesicherte Befehlsumgebung ist nicht verfügbar.");
+            ExitCode::from(125)
+        };
+    }
     if let [command, event] = &arguments[..]
         && command == "learning-mcp"
     {
@@ -593,6 +719,31 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("lumen-service learning-mcp: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if arguments.as_slice() == [std::ffi::OsString::from("shared-folders")] {
+        return match folders::settings() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let [command, rest @ ..] = &arguments[..]
+        && command == "server-programs"
+    {
+        let done = match rest {
+            [] => programs::settings(),
+            [run] if run == "run" => programs::run(),
+            _ => Err("usage: lumen-service server-programs [run]".into()),
+        };
+        return match done {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
                 ExitCode::FAILURE
             }
         };
