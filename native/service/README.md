@@ -194,15 +194,14 @@ answered on the engines' thread, so a slow server never holds up a search or a t
 |---|---|
 | `bridge.request` with `path` (with its query), `body` (the JSON text to POST, or `null` for a GET) and `timeout` (seconds) | `{"status":200,"reason":"OK","headers":[["content-type","…"],…],"body":"<base64>"}` for every status, a redirect too (it is not followed) |
 | `bridge.receive` with `path`, `file` (absolute, must not exist yet), `limit` (bytes) and `timeout` | `{"received":<bytes so far>}` after every part, then `{"status":200,…,"size":n,"sha256":"<hex>"}`; a refusal answers like `bridge.request` |
-| `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket`, `POST /bridge/tasks/<id>/approvals/proposal\|call\|tool/<id>` and `GET /bridge/tasks/<id>/approvals?view=effects`; any other method and path answers `{"error":"invalid_request"}`. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (nothing to lend: no usable key, or a `server` that is not the service's own pairing, or no pairing in its folder; sent as any other request, with the pairing's token, or with the request's own where the service has none) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated. Only a key that would be lent needs the proof: with a missing or wrong one the answer is `{"seat":"stale"}` and nothing is sent, so that the caller reads the proof again (the service it read it from has been replaced) and asks once more |
+| `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket`, `POST /bridge/tasks/<id>/approvals/proposal\|call\|tool/<id>`; any other method and path answers `{"error":"invalid_request"}`. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (nothing to lend: no usable key, or a `server` that is not the service's own pairing, or no pairing in its folder; sent as any other request, with the pairing's token, or with the request's own where the service has none) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated. Only a key that would be lent needs the proof: with a missing or wrong one the answer is `{"seat":"stale"}` and nothing is sent, so that the caller reads the proof again (the service it read it from has been replaced) and asks once more |
 | `bridge.seat` with `server` | `{"seat":true}` or `{"seat":false}` (whether the service holds a usable key for that server); never the key |
 | `bridge.trust` with `ca_file` | `{"pem":"<certificates>","only":true}` (the CA file alone) or `{"pem":"<the NSS store's Lumen CAs>","only":false}` (besides the system's) |
 
 **The seat key** (`src/seat.rs`) is the person's own key of the desktop conversation. The Lumen Server issues it
 when the person connects this desktop in her browser (`seat_token` in the confirmation; `lumen_connect.save_seat`
 keeps it in `seat.json`, 0600, beside `connection.json`) and takes it only where a task is created, where a decision
-of hers (yes or no to a proposal, a service call, a command on a paired computer or a search held back) is sent, where
-her private view of a computer's commands is read and where the ticket of an app session is issued
+of hers (yes or no to a proposal, a service call or a search held back) is sent and where the ticket of an app session is issued
 (`AppSession.connect` asks for it): with it a task counts as typed by her, and so does every task of a session
 issued with it, and her yes counts; with the device token alone (which every program on the computer may hold, an MCP
 client or the local engine among them, and which can issue app sessions too) none of it does. The renewal of a
@@ -306,30 +305,35 @@ A program runs with the person's rights, without a sandbox, with the folder of i
 the connection goes. Its `ping` is answered, its other requests are refused, its notifications stay on
 the desktop, its error output goes to the connection's journal.
 
-### Folders
+### Lumen on this computer
 
-Only the chooser (`lumen-service shared-folders`, `files/folder_grant_dialog.py`) grants or removes a
-folder. The socket answers the server connection, and only with `server`, `device` and `proof` (the
-content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) of this pairing; `limit` is the most bytes the answer may take.
+`lumen-service computer` (`src/computer.rs`) opens the window with the switch "Lumen may use this
+computer" and the running commands (`files/computer_dialog.py`); `computer off` turns it off. The
+switch is `lumen-server/computer.json` (0600), off unless the person turns it on, and counts only for
+the pairing it was turned on for. Off, no request is run, and turning it off ends the running commands.
 
-| Request | Answer |
-|---|---|
-| `folders.inventory` | `{"folder_listing":true,"computer_effects":bool}` |
-| `folders.list` with `grant` null, `relative` `""`, `limit` | `{"folders":{"<id>":"<name>"}}` |
-| `folders.list` with `grant`, `relative`, `limit` | `{"entries":[{"name","type"}],"truncated":bool}` |
-| `folders.read` with `grant`, `relative` (a file), `offset` (signs, from 0), `limit` (at least 128) | `{"text":"…","next_offset":15000\|null,"incomplete":bool}`, or `{"unread":"<why>"}` |
-| `effects.preview` with `selection` | `{"directory","fingerprint","files"}` |
+While it is on, the poll of the programs above also carries `"computer":{"running":["<job>"]}`, asks
+even without programs, and takes `"stop":["<job>"]` from the answer (the person cancelled their task).
+After a `422` (a Server without it) it asks without `computer` for five minutes. A request
+`{"id","computer":{"op","conversation",…}}` is answered once through `programs/reply`:
 
-`folders.read` (`src/folder_read.rs`) takes one regular file below the grant, hidden entries too: no
-link on the way, one reference, at most 32 MiB; Lumen's own key and data folders stay closed, the engine's data folder (`$XDG_DATA_HOME/opencode`) among them. The
-bytes go sealed to `lumen-document blocks` beside the service (the ending chooses the format; what is
-unknown counts as text) with a private scratch folder, at most 25 seconds from the request on, at
-most two files at a time. The texts of its blocks are one text; the answer holds the signs from
-`offset` on that fit, and `next_offset` names the next one (`null`: nothing follows). `incomplete`:
-the reader could not read all of it. `unread`: `too_large`, `not_text` (null bytes), `unsupported`
-(pictures, sound, video, archives, `doc`/`xls`/`ppt`), `password`, `reader_missing` (a scan without
-Tesseract, or a missing tool), `unreadable` (damaged), `timeout`. A refused or since removed grant,
-a path beside it and a missing file are `{"error":…}`. Nothing is kept.
+| `op` | Fields | `message` |
+|---|---|---|
+| `run` | `job` (32 hex), `command`, `wait` (seconds, at most 150) | the job's state; an existing `job` starts nothing |
+| `status` | `job`, `offset` (bytes) or `null`, `wait` | `{"id","exit_code","running","output","offset","more"(,"earlier_bytes_not_shown","interrupted")}`, at most 12000 bytes of output |
+| `status` with `job` `""` | | `{"processes":[{"id","command","exit_code","running"(,"interrupted")}],"older_not_shown"}`, this conversation's newest 30 |
+| `stop` | `job` | `{"id","stopped","exit_code"}` |
+
+A refusal is `{"error":"<a German sentence>"}`. Each command is its own transient systemd user service
+`lumen-computer-<job>.service` (so it outlives the connection, can open windows and `pkexec` can ask
+at the computer) that runs `lumen-service computer-job <folder>`: the person's login shell for her
+`PATH` (with `~/.local/bin`, and the service's own folder last for `lumen-document`), then bash, in her home folder, without input. The folder
+`$XDG_STATE_HOME/lumen/computer/<job>` keeps the command, its output and the runner's own receipt
+`end.json`; nothing removes it. An exit code comes only from that receipt, and a stopped command or
+a missing receipt is never `0`. A disk that cannot take the folder and one answer's worth of output
+(full) does not stop the command: its folder is then `$XDG_RUNTIME_DIR/lumen/computer/<job>`, gone at
+sign-out, and a mark in the state folder, where the disk takes one, keeps the job from a second start.
+A window request to turn the switch on that cannot be saved answers with `"problem":"full"` or `"unsaved"`.
 
 ### Lumen Notes
 

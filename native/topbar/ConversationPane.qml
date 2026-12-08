@@ -133,13 +133,12 @@ Item {
                     }
                     Repeater {model:pane.controller.permissions
                         ColumnLayout {id:asked;required property var modelData;Layout.fillWidth:true;spacing:12
-                            Label {Layout.fillWidth:true;text:modelData.heading||pane.translate(modelData.readonly ? "Vorherige Handlung" : "Aktion erlauben?");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.text;font.pixelSize:16}
+                            Label {Layout.fillWidth:true;text:modelData.heading||pane.translate("Aktion erlauben?");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.text;font.pixelSize:16}
                             Label {visible:!modelData.heading;Layout.fillWidth:true;text:modelData.label+"\n"+(modelData.patterns||[]).join("\n");textFormat:Text.PlainText;wrapMode:Text.WrapAnywhere;color:pane.colors.muted}
                             Search.RequestLines {Layout.fillWidth:true;request:modelData;textColor:pane.colors.text;quietColor:pane.colors.muted;lineColor:pane.colors.border;radius:pane.colors.radius||10;textSize:pane.controller.theme.fontSize}
                             RowLayout {
-                                visible: !parent.modelData.readonly
                                 BarButton {colors:pane.colors;text:pane.translate("Ablehnen");onClicked:pane.controller.permission_reply(parent.parent.modelData.id,false)}
-                                BarButton {visible:!asked.modelData.incomplete;colors:pane.colors;text:pane.translate("Einmal erlauben");primary:true;onClicked:pane.controller.permission_reply(parent.parent.modelData.id,true)}
+                                BarButton {visible:!asked.modelData.incomplete;colors:pane.colors;text:asked.modelData.allow||pane.translate("Einmal erlauben");primary:true;onClicked:pane.controller.permission_reply(parent.parent.modelData.id,true)}
                             }
                         }
                     }

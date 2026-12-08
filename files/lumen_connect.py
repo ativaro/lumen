@@ -36,6 +36,8 @@ import lumen_service
 
 ROOT = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server"
 CONFIG = ROOT / "connection.json"
+# The pairing the service itself uses; a connector profile of its own (`--config-dir`) is another one.
+DEFAULT_CONFIG = CONFIG
 
 
 def seat_path():
@@ -93,6 +95,15 @@ def read_config():
     return json.loads(answer["pairing"])
 
 
+def stop_computer():
+    """Turns "Lumen may use this computer" off, which also ends its running commands. The switch itself lives in the
+    service (native/service/src/computer.rs)."""
+    try:
+        subprocess.run([lumen_service.program(), "computer", "off"], check=True, capture_output=True, timeout=30)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Lumen an diesem Rechner ließ sich nicht ausschalten.", file=sys.stderr)
+
+
 def disconnect(config):
     """Keep the old backup coordinates; detach locally only after the server confirms."""
     with (ROOT / "pairing.lock").open("a") as lock:
@@ -106,6 +117,8 @@ def disconnect(config):
         if CONFIG.exists():
             if read_config() != config:
                 raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
+            if CONFIG == DEFAULT_CONFIG:
+                stop_computer()
             CONFIG.unlink()
             forget_seat()
     return result
@@ -437,38 +450,12 @@ def snapshot_request(config, identity):
     )
 
 
-def folder_service(config, operation, timeout=3, **fields):
-    lumen_service.ensure()
-    return lumen_service.ask(dict(op=operation, server=config["server"], device=config["device_id"],
-                                  proof=lumen_service.seat_proof(), **fields), timeout=timeout)
-
-
-def shared_inventory(config):
-    try:
-        data = folder_service(config, "folders.inventory")
-        return {key: True for key in ("folder_listing", "computer_effects") if data.get(key) is True}
-    except (OSError, ValueError, TypeError, KeyError):
-        return {}
-
-
 def report_inventory(config):
     initialize_system_access(config)
-    facts = {**device_inventory(), "status_access": system_access_allowed(config)}
-    shared = shared_inventory(config)
     try:
-        request(config, "/bridge/inventory", {**facts, **shared})
+        request(config, "/bridge/inventory", {**device_inventory(), "status_access": system_access_allowed(config)})
     except urllib.error.HTTPError as error:
-        if shared and error.code == 422:
-            # Earlier servers reject unknown inventory fields; keep sync and maintenance working.
-            if shared.get("computer_effects") and shared.get("folder_listing"):
-                try:
-                    request(config, "/bridge/inventory", {**facts, "folder_listing": True})
-                    return
-                except urllib.error.HTTPError as older:
-                    if older.code != 422:
-                        raise
-            request(config, "/bridge/inventory", facts)
-        elif error.code != 404:
+        if error.code != 404:
             raise
 
 
@@ -500,6 +487,9 @@ def synchronize(config):
             cursor = page.get("memory_cursor")
     except urllib.error.HTTPError as error:
         if error.code in (401, 403) and CONFIG.exists() and connection_scope(read_config()) == scope:
+            # First: nothing below, as on a full disk, may leave commands running.
+            if CONFIG == DEFAULT_CONFIG:
+                stop_computer()
             if (ROOT / "memory.sqlite3").exists():
                 with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
                     db.execute("BEGIN IMMEDIATE")
@@ -854,7 +844,7 @@ def management_access(config, action):
 
 def management_request(config, identity):
     action = request(config, "/bridge/actions/" + identity)
-    if action.get("app") not in ("management", "computer", "computer_effect") or action.get("state") != "pending":
+    if action.get("app") != "management" or action.get("state") != "pending":
         raise ValueError("Invalid management request")
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
@@ -863,42 +853,21 @@ def management_request(config, identity):
         latest = request(config, "/bridge/actions/" + identity)
         if latest.get("state") != "claimed" or latest.get("revision") != claimed["revision"]:
             raise ValueError("Management request changed")
-        if latest.get("app") == "computer_effect":
-            result = lumen_service.ask(dict(op="effects.apply", server=config["server"], device=config["device_id"],
-                                            id=identity, revision=claimed["revision"], proof=lumen_service.seat_proof()),
-                                       timeout=65)
-            result = {key: result[key] for key in ("state", "stdout", "stderr", "truncated")}
-        elif latest.get("app") == "computer":
-            plan = latest["run_request"]
-            if plan.get("operation") == "preview":
-                data = folder_service(config, "effects.preview", selection=plan["selection"])
-                result = {key: data[key] for key in ("directory", "files", "fingerprint")}
-            elif plan.get("operation") == "list":
-                result = folder_service(config, "folders.list", grant=plan["grant"], relative=plan["relative"], limit=plan["limit"])
-            elif plan.get("operation") == "read":
-                # The service gives its reader 25 seconds from the request on.
-                result = folder_service(config, "folders.read", timeout=40, grant=plan["grant"], relative=plan["relative"],
-                                        offset=plan["offset"], limit=plan["limit"])
-            else:
-                raise ValueError("Unknown computer operation")
+        management_access(config, latest)
+        if latest["management"]["operation"] == "services":
+
+            def report(checks, current):
+                management_access(config, latest)
+                request(
+                    config,
+                    "/bridge/actions/" + identity + "/progress",
+                    dict(revision=claimed["revision"], checks=checks, current=current),
+                )
+
+            result = check_services(report)
         else:
-            management_access(config, latest)
-            if latest["management"]["operation"] == "services":
-
-                def report(checks, current):
-                    management_access(config, latest)
-                    request(
-                        config,
-                        "/bridge/actions/" + identity + "/progress",
-                        dict(revision=claimed["revision"], checks=checks, current=current),
-                    )
-
-                result = check_services(report)
-            else:
-                result = management_result(latest["management"])
-            management_access(config, latest)
-        if latest.get("app") in ("computer", "computer_effect") and connection_scope(read_config()) != connection_scope(config):
-            raise ValueError("Desktop connection changed")
+            result = management_result(latest["management"])
+        management_access(config, latest)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         request(config, "/bridge/actions/" + identity, dict(state="failed", revision=claimed["revision"]))
         raise
@@ -935,7 +904,7 @@ def desktop_requests(config, tasks=(), *, wait=False):
     desired = []
     for action in requests:
         identity = str(UUID(action["id"]))
-        option = {"computer_effect": "--management", "computer": "--management", "management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
+        option = {"management": "--management", "wake": "--wake", "system_snapshot": "--snapshot"}.get(action.get("app"), "--launch" if action.get("app") else "--artifact")
         desired.append((identity, option, identity))
     for task in tasks:
         if task["kind"] == "assistant":
@@ -1170,10 +1139,13 @@ def main():
                 synchronize(cfg)
             except urllib.error.HTTPError as error:
                 if error.code in (401, 403):
+                    if CONFIG == DEFAULT_CONFIG:
+                        stop_computer()
                     print("Serverzugriff beendet. Erneutes Verbinden ist im Server möglich.", file=sys.stderr)
                     return
                 print("Server nicht erreichbar; neuer Versuch in 30 Sekunden.", file=sys.stderr)
-            except (urllib.error.URLError, OSError, ValueError):
+            # sqlite3.Error: a full disk must not end the connection, and with it the commands' answers.
+            except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
                 print("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.", file=sys.stderr)
             # Keep the ordinary action queue responsive between full synchronizations.
             next_sync = time.monotonic() + 30
@@ -1181,7 +1153,7 @@ def main():
                 started = time.monotonic()
                 try:
                     desktop_requests(read_config(), wait=True)
-                except (urllib.error.URLError, OSError, ValueError):
+                except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
                     time.sleep(max(0, next_sync - time.monotonic()))
                     break
                 # Earlier servers return immediately. Bound their request rate as well.

@@ -109,9 +109,11 @@ class Programs(QDialog):
         box.setText(program["name"] + "\n\n" + command_text(program))
         notice = t(
             "Das Programm läuft auf diesem Rechner mit deinen Rechten. Verbindest du es im Web, benutzt Lumen es "
-            "im Gespräch, dem du zuschaust, ohne „Einmal erlauben“. Entfernen beendet neue Aufrufe.",
+            "im Gespräch, dem du zuschaust, ohne „Einmal erlauben“. Schaut niemand zu, ruft Lumen höchstens Werkzeuge "
+            "auf, die das Programm als lesend ausweist. Entfernen beendet neue Aufrufe.",
             "The program runs on this computer with your rights. Once you connect it on the web, Lumen uses it in "
-            "a conversation you watch without “Allow once”. Removing it ends new calls.")
+            "a conversation you watch without “Allow once”. When nobody is watching, Lumen calls at most tools the "
+            "program declares read-only. Removing it ends new calls.")
         if answer["replaces"]:
             notice += "\n\n" + t("Der vorhandene Eintrag dieses Namens wird ersetzt; im Web verbindest du ihn neu.",
                                  "This replaces the entry of the same name; connect it again on the web.")

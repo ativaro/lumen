@@ -749,14 +749,12 @@ class ChatPanel(QWidget):
             permission = {'edit': tr('Dateien ändern'), 'bash': tr('Befehl ausführen'), 'external_directory': tr('Auf Ordner zugreifen'),
                           'read': tr('Dateien lesen'), 'webfetch': tr('Website abrufen'), 'task': tr('Teilaufgabe ausführen')}.get(request['permission'], tr('Aktion ausführen'))
             # A request with a heading of its own (a held search) says itself what is asked.
-            title = label(request.get('heading') or (tr('Vorherige Handlung') if request.get('readonly') else tr('Erlauben: ') + permission + '?'), 'requestTitle')
+            title = label(request.get('heading') or tr('Erlauben: ') + permission + '?', 'requestTitle')
             title.setWordWrap(True)
             layout.addWidget(title)
             layout.addWidget(RequestDetail(request.get('patterns', []), request.get('meta', ()), request.get('field')))
-            if request.get('readonly'):
-                continue
             row = QHBoxLayout()
-            for caption, allow in [(tr('Ablehnen'), False), (tr('Einmal erlauben'), True)]:
+            for caption, allow in [(tr('Ablehnen'), False), (request.get('allow') or tr('Einmal erlauben'), True)]:
                 if allow and request.get('incomplete'):
                     continue
                 button = QPushButton(caption)

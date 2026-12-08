@@ -28,6 +28,11 @@ def held(title='Websuche', query=QUERY, recipient='Exa (mcp.exa.ai)', country=No
                 origin=(recipient or '') + (', Land ' + country if country else ''))
 
 
+def computer(command='cd /tmp\nrm -rf alt', name='Werkstatt'):
+    return dict(kind='tool', id=str(uuid4()), title='Befehl auf „' + name + '“ ausführen.', body=command,
+                device=str(uuid4()), device_name=name)
+
+
 def places():
     return held('Ortssuche für das Wetter', 'Winterthur', 'Open-Meteo (geocoding-api.open-meteo.com)', 'CH')
 
@@ -70,7 +75,6 @@ class CardTest(unittest.TestCase):
                                                       'Open-Meteo (geocoding-api.open-meteo.com)'])
                 self.assertEqual(second['meta'], [1, 3, 5])
                 for card in (first, second):
-                    self.assertFalse(card['readonly'])
                     self.assertFalse(card['incomplete'])
                     self.assertTrue(card['id'].startswith('tool:'))
                     self.assertEqual(card['id'].count(':'), 1)  # no fingerprint: the answer carries the yes or no alone
@@ -94,6 +98,35 @@ class CardTest(unittest.TestCase):
                     backend._apply_response((backend.generation, 'poll', (dict(id=str(uuid4()), state='waiting_approval'), []), False))
                 self.assertEqual(said[-1], words)
         self.assertNotIn('Server · Freigabe im Server erforderlich', lumen_i18n.catalog())
+
+    def test_a_command_on_her_computer_is_allowed_for_the_task_in_the_words_of_the_web_card(self):
+        import lumen_i18n
+        from assistant import ChatPanel
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QPushButton
+        words = dict(
+            de=('Befehl auf deinem Rechner erlauben?', 'Rechner', 'Befehl', 'Niemand schaut zu, und Lumen hat Fremdes '
+                'gelesen. Dein Ja gilt für alle weiteren Befehle dieses Auftrags, auch auf anderen deiner Rechner.',
+                'Für diesen Auftrag erlauben'),
+            en=('Allow a command on your computer?', 'Computer', 'Command', 'Nobody is watching, and Lumen has read '
+                'foreign content. Your yes covers every further command of this task, on your other computers too.',
+                'Allow for this task'))
+        for language, (heading, device, command, explains, allow) in words.items():
+            with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
+                card, empty = self.listed(self.backend(), computer(), computer(command=''))
+                self.assertEqual((card['heading'], card['allow']), (heading, allow))
+                self.assertEqual(card['patterns'], [device, 'Werkstatt', command, 'cd /tmp\nrm -rf alt', explains])
+                self.assertEqual((card['incomplete'], empty['incomplete']), (False, True))
+        with tempfile.TemporaryDirectory() as tmp:
+            panel = ChatPanel(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
+            try:
+                card, = self.listed(self.backend(), computer())
+                panel.show_requests([card], [])
+                self.assertEqual([b.text() for b in panel.requests.widget().findChildren(QPushButton)],
+                                 ['Ablehnen', 'Für diesen Auftrag erlauben'])
+            finally:
+                panel.backend.shutdown()
+                panel.close()
 
     def test_every_other_request_stays_as_it_was(self):
         maintenance = dict(held(), operation='restart-watch', title='Wächter neu starten', body=None)
@@ -257,7 +290,7 @@ def click(window, item):
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint())
     QTest.qWait(60)
 '''
-PREAMBLE = 'from PySide6.QtQml import QQmlProperty\nfrom test_held_search_card import EXPLAINS_EN, QUERY, held\n'
+PREAMBLE = 'from PySide6.QtQml import QQmlProperty\nfrom test_held_search_card import EXPLAINS_EN, QUERY, computer, held\n'
 
 
 class QtQuickSurfaceTest(unittest.TestCase):
@@ -289,6 +322,8 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
         assert [call.args for call in reply.call_args_list] == [('tool:' + row['id'], True), ('tool:' + row['id'], False)], reply.call_args_list
         c.backend._apply_response((c.backend.generation, 'approvals', [held(query='')], False)); QTest.qWait(200)
         assert 'Allow once' not in texts(root) and button(root, 'Deny')
+        c.backend._apply_response((c.backend.generation, 'approvals', [computer()], False)); QTest.qWait(200)
+        assert 'Allow once' not in texts(root) and button(root, 'Allow for this task'), texts(root)
     finally:
         c.shutdown(); window.hide()
 ''', timeout=60)
@@ -305,7 +340,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
-from desktop_backend import search_card
+from desktop_backend import computer_card, search_card
 ''' + QML_CHECKS + '''
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
@@ -337,6 +372,8 @@ log = window.property('log'); log = log.toVariant() if hasattr(log, 'toVariant')
 assert [entry for entry in log if str(entry[0]).startswith('tool:')] == [['tool:' + row['id'], True], ['tool:' + row['id'], False]], log
 window.setProperty('snapshot', dict(permissions=[dict(search_card(held(query='')), label='')])); QTest.qWait(200)
 assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Ablehnen')
+window.setProperty('snapshot', dict(permissions=[dict(computer_card(computer()), label='')])); QTest.qWait(200)
+assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Allow for this task'), texts(surface)
 ''' % host, timeout=60)
 
     def test_the_compiled_top_bar_carries_every_search_component_its_pane_draws(self):

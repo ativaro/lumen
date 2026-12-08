@@ -405,14 +405,14 @@ ApplicationWindow {
                                     ColumnLayout {
                                         id: permissionBody
                                         anchors.top: parent.top; anchors.left: parent.left; anchors.right: parent.right; anchors.margins: 16; spacing: 10
-                                        Label { Layout.fillWidth: true; text: permission.modelData.heading || window.controller.text(permission.modelData.readonly ? "Vorherige Handlung" : "Aktion erlauben?"); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.theme.text; font.pixelSize: window.theme.fontSize - 1; font.weight: Font.Medium }
+                                        Label { Layout.fillWidth: true; text: permission.modelData.heading || window.controller.text("Aktion erlauben?"); textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.theme.text; font.pixelSize: window.theme.fontSize - 1; font.weight: Font.Medium }
                                         Label { visible: !permission.modelData.heading; Layout.fillWidth: true; text: permission.modelData.label + "\n" + (permission.modelData.patterns || []).join("\n"); textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: window.theme.muted; font.pixelSize: 12 }
                                         RequestLines { Layout.fillWidth: true; request: permission.modelData; textColor: window.theme.text; quietColor: window.theme.muted; lineColor: window.theme.border; radius: window.theme.radius; textSize: window.theme.fontSize }
-                                        RowLayout { visible: !permission.modelData.readonly;
+                                        RowLayout {
                                             Layout.fillWidth: true
                                             LumenButton { theme: window.theme; quiet: true; text: window.controller.text("Ablehnen"); onClicked: window.controller.permission_reply(permission.modelData.id, false) }
                                             Item { Layout.fillWidth: true }
-                                            LumenButton { visible: !permission.modelData.incomplete; theme: window.theme; primary: true; text: window.controller.text("Einmal erlauben"); onClicked: window.controller.permission_reply(permission.modelData.id, true) }
+                                            LumenButton { visible: !permission.modelData.incomplete; theme: window.theme; primary: true; text: permission.modelData.allow || window.controller.text("Einmal erlauben"); onClicked: window.controller.permission_reply(permission.modelData.id, true) }
                                         }
                                     }
                                 }

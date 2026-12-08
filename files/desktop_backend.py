@@ -8,7 +8,7 @@ import os
 import stat
 import json
 
-from PySide6.QtCore import QDateTime, QLocale, QObject, Signal, Slot
+from PySide6.QtCore import QObject, Signal, Slot
 from assistant_backend import OpenCodeBackend
 from lumen_conversation_binding import connection, has_pairing, PREFIX
 from lumen_i18n import tr
@@ -34,19 +34,14 @@ def out_of_reach(error):
     return isinstance(error, (URLError, TimeoutError, http.client.HTTPException))
 
 
-def visible(text, output=False, exact=False):
-    """Marks what a card could not show, each as \\u{…}: control, direction and separator characters. A command also
-    doubles the backslash, so that no text passes for a mark, and marks each of its line breaks and tabs; output keeps
-    its own lines and tabs. A search query (`exact`) keeps its backslashes, since it is shown as it leaves, and marks
-    the three characters that a text widget draws as nothing or takes for a line break, too."""
+def visible(text):
+    """Marks what a card could not show, each as \\u{…}: control, direction and separator characters, and the three
+    characters that a text widget draws as nothing or takes for a line break. Backslashes stay, so that a search query
+    is shown as it leaves."""
     import unicodedata
     parts = []
     for ch in text:
-        if output and ch in '\n\t':
-            parts.append(ch)
-        elif ch == '\\' and not exact:
-            parts.append('\\' * 2)
-        elif unicodedata.category(ch) in ('Cc', 'Cf', 'Zl', 'Zp') or exact and ch in '\ufdd0\ufdd1\ufffc':
+        if unicodedata.category(ch) in ('Cc', 'Cf', 'Zl', 'Zp') or ch in '\ufdd0\ufdd1\ufffc':
             parts.append('\\' + f'u{{{ord(ch):X}}}')
             if ch == '\n':
                 parts.append(ch)
@@ -65,73 +60,27 @@ def search_card(row):
     titles = {'Websuche': tr('Websuche'), 'Ortssuche für das Wetter': tr('Ortssuche für das Wetter')}
     title = row.get('title') or 'Websuche'
     lines = [(tr('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deinem Ja '
-                 'hinaus: genau so, genau einmal.'), False), (tr('Suchfrage'), True), (visible(query, exact=True), False)]
+                 'hinaus: genau so, genau einmal.'), False), (tr('Suchfrage'), True), (visible(query), False)]
     if country:
-        lines += [(tr('Land'), True), (visible(country, exact=True), False)]
-    lines += [(tr('Geht an'), True), (visible(recipient, exact=True), False)]
-    return dict(id='tool:' + str(row['id']), permission='server', heading=titles.get(title) or visible(title, exact=True),
+        lines += [(tr('Land'), True), (visible(country), False)]
+    lines += [(tr('Geht an'), True), (visible(recipient), False)]
+    return dict(id='tool:' + str(row['id']), permission='server', heading=titles.get(title) or visible(title),
                 patterns=[text for text, _ in lines], meta=[index for index, (_, quiet) in enumerate(lines) if quiet],
-                field=2, incomplete=not (query and recipient), readonly=False)
+                field=2, incomplete=not (query and recipient))
 
 
-def effect_cards(view):
-    """Plain, complete display values from the private response. Never append them to messages.
-
-    `display` lists the lines of a card; `meta` numbers the quieter ones: labels, times and checksums."""
-    from datetime import datetime
-
-    def when(value):
-        # The server's instant in the window's language and this computer's time; anything else stays as it came.
-        try:
-            stamp = datetime.fromisoformat(value).timestamp()
-        except ValueError:
-            return visible(value)
-        return QLocale().toString(QDateTime.fromSecsSinceEpoch(int(stamp)), QLocale.ShortFormat)
-
-    # A line is a pair: its text, and whether it is metadata.
-    def lines(row):
-        action = row['selection']['action']
-        snapshot = row['snapshot']
-        fields = [(tr('Rechner'), True), (visible(row['device_name']), False),
-                  (tr('Arbeitsordner'), True), (visible(snapshot['directory']), False),
-                  (tr('Befehl'), True), (visible(action['command']), False)]
-        for item in snapshot['files']:
-            fields.extend([(visible(item['path']), False), (item['sha256'], True)])
-        return fields
-
-    def card(identity, kind, title, detail, readonly):
-        return dict(id=identity, kind=kind, title=title, readonly=readonly, display=[text for text, _ in detail],
-                    meta=[index for index, (_, quiet) in enumerate(detail) if quiet])
-
-    # Each word is marked here, where the catalogue check reads it. The same words as the web card.
-    states = {'completed':tr('Ausgeführt'),'failed':tr('Fehlgeschlagen'),'pending':tr('Wartet auf den Rechner'),
-              'claimed':tr('In Arbeit'),'unknown':tr('Ausgang unklar'),'expired':tr('Abgelaufen'),
-              'changed':tr('Die Freigabe oder die Eingabe hat sich geändert.'),'declined':tr('Abgelehnt')}
-    prior = []
-    cards = []
-    results = {item['id']: item['result'] for item in view['outputs']}
-    for old in view['history']:
-        detail = [(when(old['time']), True), (states.get(old['state'], states['unknown']), False), *lines(old)]
-        prior.extend(detail)
-        result = results.get(old['id'])
-        if result:
-            detail.append((tr('Befehlsausgabe'), True))
-            if result['stdout']:
-                detail.append((visible(result['stdout'], True), False))
-            if result['stderr']:
-                detail.extend([(tr('Fehlerausgabe'), True), (visible(result['stderr'], True), False)])
-            if not result['stdout'] and not result['stderr']:
-                detail.append((tr('Keine Ausgabe'), False))
-            if result['truncated']:
-                detail.append((tr('Die Ausgabe hat die Längengrenze erreicht.'), False))
-        cards.append(card('effect-history:'+old['id']+':'+old['state'], 'effect-history', tr('Vorherige Handlung'), detail, True))
-    for row in view['pending']:
-        detail = ([(tr('Vorherige Handlungen'), True), *prior] if prior else []) + lines(row)
-        detail.extend([(tr('Du und Lumen sehen die Ausgabe; sie geht an deinen Modellanbieter.'), False),
-                       (tr('Zeitlimit: 30 Sekunden. Kein Netzwerk. Nur bestätigte Eingaben.'), False),
-                       ('bash, cat, wc, head, ls, sort, sleep, true', True)])
-        cards.append(card('tool:'+row['id']+':'+row['fingerprint'], 'effect', tr('Befehl am Rechner prüfen'), detail, False))
-    return cards
+def computer_card(row):
+    """The one yes of a run for commands on the person's own computer (kind `tool` without an operation), in the words
+    of the web card. The yes holds for the whole task (`allow` names the button); without a command there is nothing
+    to allow. Line breaks of a command stay line breaks."""
+    command = row.get('body') or ''
+    lines = [tr('Rechner'), visible(row.get('device_name') or ''), tr('Befehl'),
+             '\n'.join(map(visible, command.split('\n'))),
+             tr('Niemand schaut zu, und Lumen hat Fremdes gelesen. Dein Ja gilt für alle weiteren Befehle dieses '
+                'Auftrags, auch auf anderen deiner Rechner.')]
+    return dict(id='tool:' + str(row['id']), permission='server', heading=tr('Befehl auf deinem Rechner erlauben?'),
+                allow=tr('Für diesen Auftrag erlauben'), patterns=lines, meta=[0, 2, 4], field=3,
+                incomplete=not command)
 
 
 def message_rows(rows):
@@ -342,13 +291,10 @@ class DesktopBackend(OpenCodeBackend):
         if operation == 'approvals':
             self.permissions = []
             for item in data:
-                if item['kind'] in ('effect', 'effect-history'):
-                    # A previous action is headed by its title in every surface already; do not repeat it below.
-                    head = [] if item['readonly'] else [item['title']]
-                    self.permissions.append(dict(id=item['id'], permission='server', patterns=head + item['display'],
-                        meta=[index + len(head) for index in item['meta']], readonly=item['readonly']))
-                elif item['kind'] == 'tool' and item.get('operation') == 'search':
+                if item['kind'] == 'tool' and item.get('operation') == 'search':
                     self.permissions.append(search_card(item))
+                elif item['kind'] == 'tool' and not item.get('operation'):
+                    self.permissions.append(computer_card(item))
                 else:
                     self.permissions.append(dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]))
             self.permission_replies.intersection_update(item['id'] for item in self.permissions)
@@ -405,14 +351,7 @@ class DesktopBackend(OpenCodeBackend):
         self.messagesChanged.emit(self.messages)
         state = row['state']
         if state in TERMINAL or state=='waiting_approval':
-            def approvals(request):
-                path = '/bridge/tasks/'+str(row['id'])+'/approvals'
-                regular = request(path)
-                if row.get('has_computer_effects'):
-                    private, _ = request.seated(path+'?view=effects', None)
-                    return regular + effect_cards(private)
-                return regular
-            self._run('approvals', approvals)
+            self._run('approvals', lambda request: request('/bridge/tasks/'+str(row['id'])+'/approvals'))
         if state in TERMINAL:
             was_active = self.remote_active
             self.remote_active = False
@@ -651,15 +590,11 @@ class DesktopBackend(OpenCodeBackend):
         if self.execution != 'server':return super().permission_reply(request_id,allow)
         if request_id in self.permission_replies or not any(item['id']==request_id for item in self.permissions):return
         item = next((r for r in self.permissions if r['id']==request_id), None)
-        if not item or item.get('readonly') or allow and item.get('incomplete'):
+        if not item or allow and item.get('incomplete'):
             return
-        kind, identity, *snapshot = request_id.split(':')
+        kind, identity = request_id.split(':')
         identity = str(UUID(identity))
         answer = dict(allow=bool(allow))
-        if snapshot:
-            if kind != 'tool' or len(snapshot) != 1 or len(snapshot[0]) != 64:
-                return
-            answer['fingerprint'] = snapshot[0]
         self.permission_replies.add(request_id)
         path='/bridge/tasks/'+self.identity()+'/approvals/'+kind+'/'+identity
         def decide(request):

@@ -8,7 +8,8 @@
 //!   gives it a new id, so the Server has to be connected to it anew.
 //! * `lumen-service server-programs run` is started by the server connection (`lumen_connect.py
 //!   watch`) and ends when its input closes. Nothing listens: it asks the Server
-//!   (`/bridge/programs/poll`) with the device token and answers each request
+//!   (`/bridge/programs/poll`) with the device token, also for this computer's commands while the
+//!   person's switch is on (`computer.rs`), and answers each request
 //!   (`/bridge/programs/reply`). One process per program, started by its first request and kept (a
 //!   browser stays connected between runs); the handshake happens once and every run's
 //!   `initialize` is answered from it; request ids are rewritten so that runs cannot meet each
@@ -20,7 +21,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{bridge, seat};
+use crate::{bridge, computer, computer::Computer, seat};
 
 /// The most programs one desktop offers (the Server's number of active connections).
 const PROGRAMS: usize = 16;
@@ -43,7 +44,8 @@ const START: Duration = Duration::from_secs(100);
 /// One request; the Server's exchange ends after as long.
 const ANSWER: Duration = Duration::from_secs(120);
 
-const UNPAIRED: &str = "Dieser Rechner ist nicht mit einem Lumen Server verbunden.";
+pub(crate) const UNPAIRED: &str = "Dieser Rechner ist nicht mit einem Lumen Server verbunden.";
+const NO_CHOOSER: &str = "Das Fenster auf diesem Rechner ließ sich nicht öffnen.";
 const UNREADABLE: &str = "Die Liste der Programme ist nicht lesbar.";
 const UNSAVED: &str = "Die Liste der Programme konnte nicht gespeichert werden.";
 const REMOVED: &str =
@@ -263,9 +265,53 @@ pub fn settings() -> Result<(), String> {
     let link = seat::link(&own).ok_or(UNPAIRED)?;
     let search = std::env::var_os("PATH").unwrap_or_default();
     let mut pending = None;
-    crate::folders::chooser("program_dialog.py", list(&load(&own, &link)?), |request| {
+    chooser("program_dialog.py", list(&load(&own, &link)?), |request| {
         choose(&own, &link, &mut pending, &search, request)
     })
+}
+
+/// A packaged local window and the store it asks, through the child's own pipes: the child gets
+/// `first`, and one answer for each request line it writes.
+pub(crate) fn chooser(
+    script: &str,
+    first: Value,
+    mut answer: impl FnMut(&Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+    let exe = std::env::current_exe().map_err(|_| NO_CHOOSER)?;
+    let prefix = exe.parent().and_then(Path::parent).ok_or(NO_CHOOSER)?;
+    let files = if prefix == Path::new("/usr") {
+        prefix.join("share/lumen/files")
+    } else {
+        prefix.join("files")
+    };
+    let mut child = Command::new(exe.with_file_name("lumen-python"))
+        .arg(files.join(script))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| NO_CHOOSER)?;
+    let mut send = child.stdin.take().ok_or(NO_CHOOSER)?;
+    let mut input = BufReader::new(child.stdout.take().ok_or(NO_CHOOSER)?);
+    let result = (|| -> Result<(), String> {
+        writeln!(send, "{first}").map_err(|_| NO_CHOOSER)?;
+        for line in (&mut input).lines() {
+            let request: Value =
+                serde_json::from_str(&line.map_err(|_| NO_CHOOSER)?).map_err(|_| NO_CHOOSER)?;
+            writeln!(send, "{}", answer(&request)?).map_err(|_| NO_CHOOSER)?;
+        }
+        Ok(())
+    })();
+    drop(send);
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(|_| NO_CHOOSER)?;
+    result?;
+    if !status.success() {
+        return Err(NO_CHOOSER.into());
+    }
+    Ok(())
 }
 
 type Waiting = Rc<RefCell<Option<HashMap<u64, oneshot::Sender<Value>>>>>;
@@ -536,16 +582,31 @@ async fn post(link: &seat::Link, path: &str, body: &Value, wait: Duration) -> Re
     serde_json::from_slice(&reply.body).map_err(|_| 0)
 }
 
-/// One request the Server handed out: answered by its program, and the answer sent back once.
-async fn handle(own: Rc<seat::Own>, link: seat::Link, running: Rc<Running>, mut request: Value) {
-    let programs = match seat::link(&own).filter(|now| same_pairing(now, &link)) {
-        Some(_) => load(&own, &link).unwrap_or_default(),
-        None => Vec::new(),
+/// One request the Server handed out: answered by its program or by this computer, and the answer
+/// sent back once.
+async fn handle(
+    computer: Rc<Computer>,
+    link: seat::Link,
+    running: Rc<Running>,
+    mut request: Value,
+) {
+    let own = &computer.own;
+    let paired = seat::link(own).filter(|now| same_pairing(now, &link));
+    let message = if request["computer"].is_object() {
+        match &paired {
+            Some(now) => computer.answer(now, &request["computer"]).await,
+            None => json!({"error": UNPAIRED}),
+        }
+    } else {
+        let programs = match paired {
+            Some(_) => load(own, &link).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let entry = programs
+            .iter()
+            .find(|e| request["program"].as_str() == Some(e.id.as_str()));
+        running.answer(entry, request["message"].take()).await
     };
-    let entry = programs
-        .iter()
-        .find(|e| request["program"].as_str() == Some(e.id.as_str()));
-    let message = running.answer(entry, request["message"].take()).await;
     let body = json!({"id": request["id"], "message": message});
     if let Err(status) = post(
         &link,
@@ -559,27 +620,34 @@ async fn handle(own: Rc<seat::Own>, link: seat::Link, running: Rc<Running>, mut 
     }
 }
 
-/// Asks the Server for requests as long as this process lives. Without programs it asks once more,
-/// so that the Server learns that the last one is gone, and then waits for an entry.
-async fn relay(own: seat::Own) {
-    let own = Rc::new(own);
+/// Asks the Server for requests as long as this process lives. Without programs and with the switch
+/// off it asks once more, so that the Server learns that nothing is left, and then waits.
+async fn relay(computer: Computer) {
+    let computer = Rc::new(computer);
     let running = Rc::new(Running::default());
     let mut offered = false;
     let mut failures = 0u32;
+    // A Server that does not know this computer's commands is not asked about them for a while.
+    let mut unknown = Instant::now();
     loop {
-        let link = seat::link(&own);
-        let programs = match link.as_ref().map(|link| load(&own, link)) {
+        let link = seat::link(&computer.own);
+        let programs = match link.as_ref().map(|link| load(&computer.own, link)) {
             Some(Ok(programs)) => programs,
             _ => Vec::new(),
         };
+        let on =
+            link.as_ref().is_some_and(|link| computer.enabled(link)) && Instant::now() >= unknown;
         running.keep(&programs);
-        let Some(link) = link.filter(|_| offered || !programs.is_empty()) else {
+        let Some(link) = link.filter(|_| offered || on || !programs.is_empty()) else {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         };
-        let body = json!({"programs": programs.iter()
+        let mut body = json!({"programs": programs.iter()
             .map(|p| json!({"id": p.id, "name": p.name}))
             .collect::<Vec<_>>()});
+        if on {
+            body["computer"] = json!({"running": computer::active().unwrap_or_default()});
+        }
         let asked = Instant::now();
         // The Server holds the question for up to 25 seconds.
         match post(
@@ -591,17 +659,34 @@ async fn relay(own: seat::Own) {
         .await
         {
             Ok(mut answer) => {
-                offered = !programs.is_empty();
+                offered = on || !programs.is_empty();
                 failures = 0;
+                // Commands whose task the person has cancelled.
+                let stop: Vec<String> = answer["stop"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|job| job.as_str().map(str::to_owned))
+                    .collect();
+                if on && !stop.is_empty() {
+                    drop(computer.stop_aside(stop, "cancel"));
+                }
                 if answer["request"].is_object() {
                     let request = answer["request"].take();
-                    tokio::task::spawn_local(handle(own.clone(), link, running.clone(), request));
+                    tokio::task::spawn_local(handle(
+                        computer.clone(),
+                        link,
+                        running.clone(),
+                        request,
+                    ));
                 } else {
                     // Not more than one empty question a second, whatever answers it.
                     tokio::time::sleep(Duration::from_secs(1).saturating_sub(asked.elapsed()))
                         .await;
                 }
             }
+            // An earlier Server (also after going back to one) refuses the unknown field.
+            Err(422) if on => unknown = Instant::now() + Duration::from_secs(300),
             Err(status) => {
                 failures = (failures + 1).min(5);
                 // 404: a Server that does not know programs yet.
@@ -623,7 +708,9 @@ pub fn run() -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(crate::failed)?;
-    tokio::task::LocalSet::new().block_on(&runtime, relay(seat::Own::process()));
+    let computer = Computer::process()?;
+    computer::discard_folder_grants(&computer.own);
+    tokio::task::LocalSet::new().block_on(&runtime, relay(computer));
     Ok(())
 }
 

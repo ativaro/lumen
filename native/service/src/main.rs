@@ -5,7 +5,9 @@
 //! Lumen Notes (`notebook.rs`).
 //! `lumen-service server-programs` is the person's list of MCP programs for her Server, and
 //! `server-programs run`, beside the server connection, passes the Server's requests to them
-//! (`programs.rs`).
+//! (`programs.rs`). `lumen-service computer` is the person's switch "Lumen may use this computer";
+//! with it on, the same connection runs the Server's commands here, each in a systemd unit of its own
+//! (`computer.rs`).
 //!
 //! It listens on `$XDG_RUNTIME_DIR/lumen/service.sock` (folder 0700, socket 0600, both the user's)
 //! and answers only processes of the same user. A lock file beside the socket keeps one service
@@ -19,13 +21,8 @@
 //! described in `README.md`; the Qt side's bindings are `files/lumen_service.py` and
 //! `files/assistant_backend.py`.
 mod bridge;
-mod computer_command;
-mod computer_effect;
-mod computer_files;
-mod computer_receipt;
+mod computer;
 mod engine;
-mod folder_read;
-mod folders;
 mod learning;
 mod memory;
 mod notebook;
@@ -79,90 +76,30 @@ fn sha256(path: &Path) -> Result<String, String> {
 }
 
 /// The C library calls std has no stable form of: the peer check (`UnixStream::peer_cred` is
-/// unstable in Rust 1.99), giving freed memory back to the system and tying an engine's life to the
-/// service's.
+/// unstable in Rust 1.99), giving freed memory back to the system, tying an engine's life to the
+/// service's and noting a stop signal.
 #[allow(unsafe_code)]
 mod sys {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
-    /// Filesystem UUID plus the opaque export handle (including the inode generation and subvolume).
-    pub fn folder_identity(fd: &std::os::fd::OwnedFd) -> std::io::Result<Vec<u8>> {
-        #[repr(C)]
-        struct Handle {
-            bytes: u32,
-            kind: i32,
-            value: [u8; 128],
-        }
-        let mut uuid = [0u8; 17];
-        let mut info = [0u64; 128];
-        // SAFETY: both ioctl requests are read-only, with the kernel ABI's exact buffer sizes.
-        let id = unsafe {
-            if libc::ioctl(
-                fd.as_raw_fd(),
-                libc::_IOR::<[u8; 17]>(0x15, 0) as _,
-                uuid.as_mut_ptr(),
-            ) == 0
-                && uuid[0] == 16
-            {
-                uuid[1..].to_vec()
-            } else if libc::ioctl(
-                fd.as_raw_fd(),
-                libc::_IOR::<[u64; 128]>(0x94, 31) as _,
-                info.as_mut_ptr(),
-            ) == 0
-            {
-                [info[2].to_ne_bytes(), info[3].to_ne_bytes()].concat()
-            } else {
-                return Err(std::io::Error::last_os_error());
-            }
-        };
-        if id.iter().all(|b| *b == 0) {
-            return Err(std::io::Error::other("no filesystem identity"));
-        }
-        let mut handle = Handle {
-            bytes: 128,
-            kind: 0,
-            value: [0; 128],
-        };
-        let mut mount = 0;
-        // SAFETY: the C header is followed by the declared 128 writable bytes. "." resolves against the open directory.
-        if unsafe {
-            libc::name_to_handle_at(
-                fd.as_raw_fd(),
-                c".".as_ptr(),
-                (&raw mut handle).cast(),
-                &mut mount,
-                0,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let bytes = handle
-            .value
-            .get(..handle.bytes as usize)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| std::io::Error::other("invalid handle"))?;
-        Ok([id.as_slice(), &handle.kind.to_ne_bytes(), bytes].concat())
+    static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    extern "C" fn stop_signal(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Only the explicitly staged input files should survive exec of the sandbox.
-    pub fn private_exec_fds() -> std::io::Result<()> {
-        // SAFETY: close_range with CLOEXEC only marks the caller's open descriptors.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_close_range,
-                3u32,
-                u32::MAX,
-                libc::CLOSE_RANGE_CLOEXEC,
-            )
-        };
-        if result == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
+    /// From now on TERM, INT and HUP are noted instead of ending the process: a command's runner
+    /// still writes its receipt, and says in it that it was stopped.
+    pub fn note_stop() {
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
+            unsafe { libc::signal(signal, stop_signal as *const () as libc::sighandler_t) };
         }
+    }
+
+    pub fn stop_noted() -> bool {
+        STOP.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The engine started by `command` is sent TERM when the service ends, also when it is killed.
@@ -511,13 +448,6 @@ async fn engine_request(
         transfers::claim(&request, &texts::Texts::of(&request))
             .await
             .unwrap_or_else(engine::Failure::answer)
-    } else if op == "effects.apply" {
-        computer_effect::answer(&request).await
-    } else if matches!(
-        op.as_str(),
-        "folders.list" | "folders.read" | "folders.inventory" | "effects.preview"
-    ) {
-        folders::answer(request).await
     } else if op == "desktop.info" {
         tokio::task::spawn_blocking(move || self_info::desktop_info(&request))
             .await
@@ -648,14 +578,7 @@ fn serve() -> Result<(), String> {
                         && r["op"].as_str().is_some_and(|op| {
                             matches!(
                                 op,
-                                "memory.learn"
-                                    | "transfer.claim_resume"
-                                    | "desktop.info"
-                                    | "effects.apply"
-                                    | "effects.preview"
-                                    | "folders.list"
-                                    | "folders.read"
-                                    | "folders.inventory"
+                                "memory.learn" | "transfer.claim_resume" | "desktop.info"
                             ) || ["engine.", "persona.", "bridge."]
                                 .iter()
                                 .any(|prefix| op.starts_with(prefix))
@@ -696,22 +619,18 @@ fn serve() -> Result<(), String> {
     Ok(())
 }
 
+fn report(done: Result<(), String>) -> ExitCode {
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    if let [command, id] = &arguments[..]
-        && command == "isolated-device-command"
-    {
-        return if id
-            .to_str()
-            .is_some_and(|id| computer_command::worker(id).is_ok())
-        {
-            ExitCode::SUCCESS
-        } else {
-            // This text can reach a person's private output; it reveals no host path.
-            eprintln!("Die abgesicherte Befehlsumgebung ist nicht verfügbar.");
-            ExitCode::from(125)
-        };
-    }
     if let [command, event] = &arguments[..]
         && command == "learning-mcp"
     {
@@ -723,14 +642,22 @@ fn main() -> ExitCode {
             }
         };
     }
-    if arguments.as_slice() == [std::ffi::OsString::from("shared-folders")] {
-        return match folders::settings() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("{message}");
-                ExitCode::FAILURE
+    if let [command, rest @ ..] = &arguments[..]
+        && command == "computer"
+    {
+        let done = match rest {
+            [] => computer::settings(),
+            [off] if off == "off" => {
+                computer::Computer::process().and_then(|computer| computer.switch_off())
             }
+            _ => Err("usage: lumen-service computer [off]".into()),
         };
+        return report(done);
+    }
+    if let [command, folder] = &arguments[..]
+        && command == "computer-job"
+    {
+        return report(computer::job(Path::new(folder)));
     }
     if let [command, rest @ ..] = &arguments[..]
         && command == "server-programs"
@@ -740,13 +667,7 @@ fn main() -> ExitCode {
             [run] if run == "run" => programs::run(),
             _ => Err("usage: lumen-service server-programs [run]".into()),
         };
-        return match done {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("{message}");
-                ExitCode::FAILURE
-            }
-        };
+        return report(done);
     }
     if !arguments.is_empty() {
         eprintln!("usage: lumen-service (Lumen starts it on demand)");

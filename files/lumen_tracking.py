@@ -57,7 +57,7 @@ class TaskTracker(QObject):
 
     def requests(self, permissions, questions):
         if self.task_id and self.backend.busy:
-            awaiting = questions or any(not item.get('readonly') for item in permissions)
+            awaiting = questions or permissions
             self.store.update_task(self.task_id, status='needs_input' if awaiting else 'running')
             self.changed.emit()
 

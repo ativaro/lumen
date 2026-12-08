@@ -192,3 +192,5 @@ files/browser-runtime/install.sh
 files/browser-runtime/package.json
 files/browser-runtime/package-lock.json
 files/browser-runtime/start.sh
+# Folder grants and command cards, replaced by Lumen on this computer (lumen-service computer).
+files/folder_grant_dialog.py

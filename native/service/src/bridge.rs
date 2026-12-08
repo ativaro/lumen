@@ -770,17 +770,11 @@ fn uuid(text: &str) -> bool {
 
 /// Only these exact method and path pairs may carry the person's seat key.
 fn seat_path(path: &str, post: bool) -> bool {
-    if !post {
-        return matches!(
-            path.split('/').collect::<Vec<_>>()[..],
-            ["", "bridge", "tasks", task, "approvals?view=effects"] if uuid(task)
-        );
-    }
-    matches!(path, "/bridge/tasks" | "/bridge/apps/session-ticket")
+    post && (matches!(path, "/bridge/tasks" | "/bridge/apps/session-ticket")
         || matches!(
             path.split('/').collect::<Vec<_>>()[..],
             ["", "bridge", "tasks", task, "approvals", "proposal" | "call" | "tool", id] if uuid(task) && uuid(id)
-        )
+        ))
 }
 
 /// A request the person makes in the desktop application: sent with her seat key when the desktop holds one
@@ -1678,21 +1672,16 @@ mod tests {
     }
 
     #[test]
-    fn person_key_is_bound_to_the_method_and_exact_approval_view() {
+    fn person_key_is_bound_to_the_method_and_exact_decision_path() {
         let id = "00000000-0000-4000-8000-000000000001";
         let base = format!("/bridge/tasks/{id}/approvals");
-        let view = format!("{base}?view=effects");
         let decision = format!("{base}/tool/{id}");
-        assert!(seat_path(&view, false));
         assert!(seat_path(&decision, true));
         assert!(!seat_path(&decision, false));
-        assert!(!seat_path(&view, true));
         assert!(!seat_path(&base, false));
-        assert!(!seat_path(&format!("{view}&other=1"), false));
-        assert!(!seat_path(
-            "/bridge/tasks/not-an-id/approvals?view=effects",
-            false
-        ));
+        assert!(!seat_path(&base, true));
+        assert!(!seat_path(&format!("{decision}?view=effects"), true));
+        assert!(!seat_path("/bridge/tasks/not-an-id/approvals/tool/x", true));
     }
 
     #[tokio::test]
