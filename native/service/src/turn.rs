@@ -7,7 +7,7 @@ use crate::persona::{self, Persona};
 use crate::recall;
 use crate::texts::Texts;
 use base64::Engine as _;
-use lumen_engine::{Method, Observer};
+use lumen_engine::{Answer, Method, Observer};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -71,12 +71,6 @@ const SERVER_TOOLS: &str = concat!(
     "Server memory changes require their real server review, not a local copy. ",
     "Local project libraries and message caches are not the server record. Never invent synchronization or permissions.\n"
 );
-
-/// How long an idle engine may go without a reply to the prompt.
-#[cfg(not(test))]
-const IDLE_REPLY: Duration = Duration::from_secs(30);
-#[cfg(test)]
-const IDLE_REPLY: Duration = Duration::from_millis(1500);
 
 /// The options of one turn, as the view sends them.
 struct Mode<'a> {
@@ -351,23 +345,24 @@ fn unanswered(engine: &Engine, error: lumen_engine::Error, t: &Texts) -> Failure
     )
 }
 
-/// The answer to one engine request with the earlier view's messages for refusals and for
+/// The answer to one engine call with the earlier view's messages for refusals and for
 /// answers that are no API data (an engine's web page on an unknown route).
 async fn exchange(
     engine: &Engine,
-    method: Method,
-    path: &str,
-    body: Option<Value>,
+    call: impl Future<Output = Result<Answer, lumen_engine::Error>>,
     t: &Texts,
 ) -> Result<(Value, Value), Failure> {
-    let (status, kind, raw) = engine
-        .client
-        .raw(method, path, body)
-        .await
-        .map_err(|e| unanswered(engine, e, t))?;
-    let data: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
-    let route = path.split('?').next().unwrap_or_default();
-    let summary = summary(route, status.as_u16(), &kind, &data, raw.len());
+    let answer = call.await.map_err(|e| unanswered(engine, e, t))?;
+    let status = answer.status;
+    let data: Value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
+    let route = answer.path.split('?').next().unwrap_or_default();
+    let summary = summary(
+        route,
+        status.as_u16(),
+        &answer.content_type,
+        &data,
+        answer.body.len(),
+    );
     if !status.is_success() {
         let detail = data["data"]["message"]
             .as_str()
@@ -394,8 +389,12 @@ async fn exchange(
     Ok((data, summary))
 }
 
-pub(crate) async fn ask(engine: &Engine, path: &str, t: &Texts) -> Result<Value, Failure> {
-    Ok(exchange(engine, Method::GET, path, None, t).await?.0)
+pub(crate) async fn ask(
+    engine: &Engine,
+    call: impl Future<Output = Result<Answer, lumen_engine::Error>>,
+    t: &Texts,
+) -> Result<Value, Failure> {
+    Ok(exchange(engine, call, t).await?.0)
 }
 
 /// Python's type names, as the earlier diagnosis wrote them.
@@ -519,7 +518,7 @@ impl Requests {
                 break false;
             }
             chain.push(current.clone());
-            match ask(engine, &format!("/session/{current}"), t).await {
+            match ask(engine, engine.client.session(&current), t).await {
                 Ok(data) => match data["parentID"].as_str() {
                     Some(parent) if !parent.is_empty() => current = parent.to_owned(),
                     _ => break false,
@@ -534,28 +533,30 @@ impl Requests {
     }
 
     async fn open(&self, engine: &Engine, t: &Texts) -> Result<(Vec<Value>, Vec<Value>), Failure> {
-        let mut permissions = Vec::new();
-        let mut questions = Vec::new();
-        for (path, list) in [
-            ("/permission", &mut permissions),
-            ("/question", &mut questions),
-        ] {
-            let rows = ask(engine, path, t).await?;
-            for row in rows.as_array().into_iter().flatten() {
-                if self
-                    .related(engine, row["sessionID"].as_str().unwrap_or_default(), t)
-                    .await
-                {
-                    list.push(row.clone());
-                }
+        let rows = ask(engine, engine.client.permissions(), t).await?;
+        let permissions = self.own(engine, &rows, t).await;
+        let rows = ask(engine, engine.client.questions(), t).await?;
+        let questions = self.own(engine, &rows, t).await;
+        Ok((permissions, questions))
+    }
+
+    /// The rows that belong to this conversation.
+    async fn own(&self, engine: &Engine, rows: &Value, t: &Texts) -> Vec<Value> {
+        let mut own = Vec::new();
+        for row in rows.as_array().into_iter().flatten() {
+            if self
+                .related(engine, row["sessionID"].as_str().unwrap_or_default(), t)
+                .await
+            {
+                own.push(row.clone());
             }
         }
-        Ok((permissions, questions))
+        own
     }
 }
 
 async fn state(engine: &Engine, session: &str, t: &Texts) -> Result<String, Failure> {
-    let status = ask(engine, "/session/status", t).await?;
+    let status = ask(engine, engine.client.session_status(), t).await?;
     Ok(status[session]["type"]
         .as_str()
         .unwrap_or("idle")
@@ -585,9 +586,50 @@ fn reply_error(t: &Texts, info: &Value) -> Option<String> {
     )
 }
 
+/// The views find the replies to a prompt by `parentID`. An engine that compacts a session goes on
+/// under user messages of its own, so what it answers there names the person's prompt here; the
+/// summary of a compaction stays aside. A running turn gives its prompt and when the engine stored
+/// it (`answers`). Only what a view is told changes, nothing stored.
+fn under_prompts(messages: &mut Value, turn: Option<(&str, Option<f64>)>) {
+    let mut asked = String::new();
+    // The user message after a compaction is the engine's: its "Continue", or the prompt once more.
+    let mut compacted = false;
+    for message in messages.as_array_mut().into_iter().flatten() {
+        let compaction = message["parts"].as_array().is_some_and(|parts| {
+            parts
+                .iter()
+                .any(|p| p["type"] == "compaction" && p["auto"] == true)
+        });
+        let Some(info) = message.get_mut("info").filter(|info| info.is_object()) else {
+            continue;
+        };
+        if info["role"] == "user" {
+            if compaction {
+                compacted = true;
+            } else if !std::mem::take(&mut compacted) {
+                asked = info["id"].as_str().unwrap_or_default().to_owned();
+            }
+        } else if info["summary"] == true {
+            compacted &= info["error"].is_null();
+        } else {
+            let prompt = match turn {
+                Some((prompt, since)) if lumen_engine::answers(prompt, since, info) => prompt,
+                _ => &asked,
+            };
+            if !prompt.is_empty() {
+                info["parentID"] = json!(prompt);
+            }
+        }
+    }
+}
+
+/// The assistant messages that answer the prompt `parent`, as the reply loop counts them; without
+/// one every assistant message.
 fn replies<'a>(messages: &'a Value, parent: &'a str) -> impl Iterator<Item = &'a Value> + Clone {
+    let since = lumen_engine::asked_at(messages, parent);
     messages.as_array().into_iter().flatten().filter(move |m| {
-        m["info"]["role"] == "assistant" && (parent.is_empty() || m["info"]["parentID"] == parent)
+        m["info"]["role"] == "assistant"
+            && (parent.is_empty() || lumen_engine::answers(parent, since, &m["info"]))
     })
 }
 
@@ -599,11 +641,12 @@ async fn conversation(
     t: &Texts,
 ) -> Result<Value, Failure> {
     let session = session_id(&request["session"]).ok_or_else(Failure::invalid)?;
-    let row = ask(engine, &format!("/session/{session}"), t).await?;
+    let row = ask(engine, engine.client.session(session), t).await?;
     if !belongs(&row, directory(spec), engine) || row["id"] != session {
         return Err(foreign(t));
     }
-    let messages = ask(engine, &format!("/session/{session}/message?limit=100"), t).await?;
+    let mut messages = ask(engine, engine.client.messages(session, Some(100)), t).await?;
+    under_prompts(&mut messages, None);
     let requests = Requests {
         session: session.into(),
         related: RefCell::default(),
@@ -650,7 +693,8 @@ async fn call(engine: &Engine, request: &Value, t: &Texts) -> Result<Value, Fail
         Method::GET
     };
     let body = request.get("body").filter(|b| !b.is_null()).cloned();
-    let (data, diagnostic) = exchange(engine, method, path, body, t).await?;
+    let (data, diagnostic) =
+        exchange(engine, engine.client.setup_call(method, path, body), t).await?;
     let mut facts = json!({});
     if path == "/config" {
         facts["opencode_endpoint"] = json!(configured_opencode_endpoint(&data));
@@ -667,22 +711,17 @@ async fn call(engine: &Engine, request: &Value, t: &Texts) -> Result<Value, Fail
 
 async fn reply(engine: &Engine, request: &Value) -> Result<Value, Failure> {
     let id = session_id(&request["id"]).ok_or_else(Failure::invalid)?;
-    let (path, body) = match request["kind"].as_str() {
-        Some("permission") => (
-            format!("/permission/{id}/reply"),
-            json!({"reply": if request["allow"] == true {"once"} else {"reject"}}),
-        ),
-        Some("question") if request["answers"].is_array() => (
-            format!("/question/{id}/reply"),
-            json!({"answers": request["answers"]}),
-        ),
-        Some("question") => (format!("/question/{id}/reject"), json!({})),
+    let client = &engine.client;
+    let answered = match request["kind"].as_str() {
+        Some("permission") => client.reply_permission(id, request["allow"] == true).await,
+        Some("question") if request["answers"].is_array() => {
+            client.answer_question(id, request["answers"].clone()).await
+        }
+        Some("question") => client.reject_question(id).await,
         _ => return Err(Failure::invalid()),
     };
-    engine
-        .client
-        .request(Method::POST, &path, Some(body))
-        .await
+    answered
+        .and_then(|answer| answer.json())
         .map_err(|e| unanswered(engine, e, &Texts::default()))?;
     Ok(json!({}))
 }
@@ -715,7 +754,7 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
             "engine.start" => json!({}),
             "engine.call" => call(&engine, request, t).await?,
             "engine.sessions" => {
-                let rows = ask(&engine, "/session?limit=200", t).await?;
+                let rows = ask(&engine, engine.client.sessions(200), t).await?;
                 // An engine without conversations may answer `{}`.
                 let sessions: Vec<_> = rows
                     .as_array()
@@ -775,11 +814,13 @@ struct Turn {
     auto: Rc<Cell<bool>>,
     approvable: bool,
     submitted: Cell<bool>,
+    /// The prompt's id, and when the engine stored it.
+    message: String,
+    since: Cell<Option<f64>>,
     messages: RefCell<Value>,
     shown: RefCell<(String, String, String)>,
     replied: RefCell<HashSet<String>>,
     requests: Requests,
-    idle: Cell<Option<Instant>>,
     checked: Cell<Instant>,
     /// What the sources view shows once the prompt is submitted.
     memory: Value,
@@ -817,12 +858,19 @@ impl Observer for Turn {
             self.emit(json!({"event": "submitted"}));
             self.emit(json!({"event": "memory", "context": self.memory}));
         }
+        let mut messages = messages.clone();
+        self.since.set(
+            self.since
+                .get()
+                .or_else(|| lumen_engine::asked_at(&messages, &self.message)),
+        );
+        under_prompts(&mut messages, Some((&self.message, self.since.get())));
         let text = messages.to_string();
         if self.shown.borrow().0 != text {
             self.emit(json!({"event": "messages", "messages": messages}));
             self.shown.borrow_mut().0 = text;
         }
-        *self.messages.borrow_mut() = messages.clone();
+        *self.messages.borrow_mut() = messages;
         Ok(())
     }
 
@@ -863,23 +911,18 @@ impl Observer for Turn {
         }
         let state = state(&self.engine, &self.session, &self.t).await?;
         let pending = !permissions.is_empty() || !questions.is_empty();
-        if state == "idle" && !pending {
-            let since = *self.idle.get().get_or_insert_with(Instant::now);
-            self.idle.set(Some(since));
-            if since.elapsed() > IDLE_REPLY {
-                return Err(Stop::Failed(Failure::new(self.t.tr(
-                    "Die Engine hat keine abgeschlossene Antwort geliefert. Bitte erneut versuchen.",
-                ))));
-            }
-        } else {
-            self.idle.set(None);
-        }
         let text = status_text(&self.t, !open.is_empty() || !questions.is_empty(), &state);
         if self.shown.borrow().2 != text {
             self.emit(json!({"event": "status", "text": text}));
             self.shown.borrow_mut().2 = text;
         }
         Ok(pending)
+    }
+
+    fn abandoned(&self, _said: Option<&str>) -> Stop {
+        Stop::Failed(Failure::new(self.t.tr(
+            "Die Engine hat keine abgeschlossene Antwort geliefert. Bitte erneut versuchen.",
+        )))
     }
 }
 
@@ -894,8 +937,8 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
             .map(|(p, m)| json!({"providerID": p, "modelID": m}))
     };
     let model = if policy["privacy"] == "local" {
-        let config = ask(engine, "/config", t).await?;
-        let data = ask(engine, "/config/providers", t).await?;
+        let config = ask(engine, engine.client.config(), t).await?;
+        let data = ask(engine, engine.client.config_providers(), t).await?;
         let providers: Vec<_> = data["providers"]
             .as_array()
             .into_iter()
@@ -928,7 +971,7 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
         match split(&choice) {
             Some(model) => model,
             None => {
-                let config = ask(engine, "/config", t).await?;
+                let config = ask(engine, engine.client.config(), t).await?;
                 config["model"].as_str().and_then(split).ok_or_else(|| {
                     needs_model_setup(
                         t.tr("Bitte zuerst ein Modell auswählen oder einen Anbieter verbinden."),
@@ -938,10 +981,10 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
         }
     };
     if model["providerID"] == "opencode" {
-        let data = ask(engine, "/provider", t).await?;
+        let data = ask(engine, engine.client.providers(), t).await?;
         let all = data["all"].as_array().ok_or_else(|| unexpected(t))?;
         if all.iter().any(anonymous_opencode)
-            && !configured_opencode_endpoint(&ask(engine, "/config", t).await?)
+            && !configured_opencode_endpoint(&ask(engine, engine.client.config(), t).await?)
         {
             return Err(needs_model_setup(t.tr("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.")));
         }
@@ -976,7 +1019,7 @@ async fn session(
         };
         if same {
             if engine.managed() {
-                let row = ask(engine, &format!("/session/{existing}"), t).await?;
+                let row = ask(engine, engine.client.session(&existing), t).await?;
                 if !belongs(&row, directory(spec), engine) || row["id"] != existing.as_str() {
                     return Err(foreign(t));
                 }
@@ -1007,7 +1050,7 @@ async fn session(
         }
         row["permission"] = json!(rules);
     }
-    let (created, _) = exchange(engine, Method::POST, "/session", Some(row), t).await?;
+    let (created, _) = exchange(engine, engine.client.create_session(row), t).await?;
     let id = session_id(&created["id"]).ok_or_else(|| unexpected(t))?;
     if let Some(persona) = persona {
         persona::begun(id, persona, t).await?;
@@ -1209,6 +1252,8 @@ pub(crate) async fn run(
         auto: auto.clone(),
         approvable: !mode.proposal() && !mode.screen(),
         submitted: Cell::new(false),
+        message: message.to_owned(),
+        since: Cell::default(),
         messages: RefCell::new(json!([])),
         shown: RefCell::default(),
         replied: RefCell::default(),
@@ -1216,13 +1261,12 @@ pub(crate) async fn run(
             session: session.clone(),
             related: RefCell::default(),
         },
-        idle: Cell::new(None),
         checked: Cell::new(Instant::now()),
         memory: recall::value(&recall::snapshot(&shown, "submitted", message, &session)),
     };
     let result = lumen_engine::response(
         &engine.client,
-        &format!("/session/{session}"),
+        &session,
         body,
         Instant::now() + Duration::from_secs(seconds),
         true,
@@ -1236,6 +1280,8 @@ pub(crate) async fn run(
             let error = mine.last().and_then(|m| reply_error(t, &m["info"]));
             let answer = mine
                 .iter()
+                // The summary of a compaction is no part of the answer.
+                .filter(|m| m["info"]["summary"] != true)
                 .flat_map(|m| m["parts"].as_array().into_iter().flatten())
                 .filter(|p| p["type"] == "text")
                 .map(|p| p["text"].as_str().unwrap_or_default())
@@ -1271,7 +1317,7 @@ pub(crate) async fn run(
                 Stop::Cancelled | Stop::Lost => unreachable!("handled above"),
             };
             if observer.submitted.get() {
-                let _ = abort(&engine, &session).await;
+                let _ = engine.client.abort_session(&session).await;
             }
             failed(failure)
         }
@@ -1388,17 +1434,6 @@ fn cancelled(t: &Texts) -> Value {
     json!({"event": "end", "ok": false, "cancelled": true, "status": t.tr("Abgebrochen")})
 }
 
-async fn abort(engine: &Engine, session: &str) -> Result<Value, lumen_engine::Error> {
-    engine
-        .client
-        .request(
-            Method::POST,
-            &format!("/session/{session}/abort"),
-            Some(json!({})),
-        )
-        .await
-}
-
 /// A cancelled or abandoned turn: no new request reaches its engine, the run is aborted, and the
 /// engine ends with its tools once no other turn uses it.
 async fn stopped_early(
@@ -1410,7 +1445,7 @@ async fn stopped_early(
 ) -> Option<Value> {
     engines.retire(engine);
     if let Some(session) = session {
-        let _ = abort(engine, session).await;
+        let _ = engine.client.abort_session(session).await;
     }
     (!lost).then(|| cancelled(t))
 }
@@ -1658,6 +1693,7 @@ mod tests {
                         .borrow_mut()
                         .push((method.clone(), path.clone(), body.clone()));
                     let reply = match answer(&method, &path, &body) {
+                        Some(Value::String(events)) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len()),
                         Some(value) => {
                             let value = value.to_string();
                             format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{value}", value.len())
@@ -1874,6 +1910,101 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_engine_compacts_keeps_the_whole_answer() {
+        local(async {
+            let (address, _) = fake(|method, path, _| match (method, path) {
+                (_, "/event") => None,
+                ("POST", "/session") => Some(json!({"id": "ses_new"})),
+                (_, "/session/ses_new/message") => {
+                    let user = |id: &str, at: u32| json!({"info": {"id": id, "role": "user", "time": {"created": at}}, "parts": []});
+                    let reply = |id: &str, parent: &str, at: u32, finish: &str, text: &str| {
+                        json!({"info": {"id": id, "role": "assistant", "parentID": parent, "summary": id == "msg_s",
+                            "finish": finish, "time": {"created": at, "completed": at}},
+                            "parts": [{"type": "text", "text": text}]})
+                    };
+                    Some(json!([
+                        user("msg_0", 1),
+                        reply("msg_o", "msg_0", 2, "stop", "Alt"),
+                        user("msg_1", 3),
+                        reply("msg_a", "msg_1", 4, "tool-calls", "Ich sehe nach."),
+                        user("msg_c", 5),
+                        reply("msg_s", "msg_c", 6, "stop", "Zusammenfassung"),
+                        user("msg_n", 7),
+                        reply("msg_f", "msg_n", 8, "stop", "Fertig"),
+                    ]))
+                }
+                (_, "/permission" | "/question") => Some(json!([])),
+                _ => Some(json!({})),
+            })
+            .await;
+            let (client, task) = start(&address, json!({}));
+            let events = events(client).await;
+            task.await.unwrap();
+            let end = events.last().unwrap();
+            assert_eq!(
+                (&end["ok"], &end["answer"]),
+                (&json!(true), &json!("Ich sehe nach.\n\nFertig")),
+                "{end}"
+            );
+            let shown = events.iter().rfind(|e| e["event"] == "messages").unwrap();
+            assert_eq!(
+                parents(&shown["messages"]),
+                ["msg_0", "msg_1", "msg_c", "msg_1"]
+            );
+        });
+    }
+
+    fn parents(messages: &Value) -> Vec<&str> {
+        let rows = messages.as_array().unwrap().iter();
+        rows.filter_map(|m| m["info"]["parentID"].as_str())
+            .collect()
+    }
+
+    /// A conversation opened again knows no turn: the engine's own messages show where it compacted.
+    #[test]
+    fn replies_after_a_compaction_name_the_persons_prompt() {
+        let user =
+            |id: &str, parts: Value| json!({"info": {"id": id, "role": "user"}, "parts": parts});
+        let reply = |parent: &str, summary: bool| json!({"info": {"role": "assistant", "parentID": parent, "summary": summary}, "parts": []});
+        let compaction = json!([{"type": "compaction", "auto": true}]);
+        let asked = json!([{"type": "text", "text": "Bitte"}]);
+        let mut messages = json!([
+            user("msg_1", asked.clone()),
+            reply("msg_1", false),
+            user("msg_c", compaction.clone()),
+            reply("msg_c", true),
+            // The engine's "Continue" …
+            user(
+                "msg_n",
+                json!([{"type": "text", "synthetic": true, "text": "Continue"}])
+            ),
+            reply("msg_n", false),
+            user("msg_d", compaction.clone()),
+            reply("msg_d", true),
+            // … or, after a provider refused the size, the prompt once more.
+            user("msg_r", asked.clone()),
+            reply("msg_r", false),
+            user("msg_2", asked.clone()),
+            reply("msg_2", false),
+        ]);
+        under_prompts(&mut messages, None);
+        assert_eq!(
+            parents(&messages),
+            ["msg_1", "msg_c", "msg_1", "msg_d", "msg_1", "msg_2"]
+        );
+        // A compaction that failed repeats nothing: the next message is the person's.
+        let mut failed = json!([
+            user("msg_1", asked.clone()),
+            user("msg_c", compaction),
+            {"info": {"role": "assistant", "parentID": "msg_c", "summary": true, "error": {"name": "ContextOverflowError"}}, "parts": []},
+            user("msg_2", asked),
+            reply("msg_2", false),
+        ]);
+        under_prompts(&mut failed, None);
+        assert_eq!(parents(&failed), ["msg_c", "msg_2"]);
+    }
+
+    #[test]
     fn cancel_and_a_closed_view_abort_the_run_once() {
         for lose in [false, true] {
             local(async {
@@ -1988,6 +2119,226 @@ mod tests {
                 (&end["failed"], &end["provider"]),
                 (&json!("Kontingent erschöpft"), &json!(true))
             );
+        });
+    }
+
+    /// One streamed chat completion of the stand-in model, as a model with an own address answers.
+    fn completion(text: &str, prompt_tokens: u64) -> Value {
+        let chunk = |choices: Value, usage: Value| {
+            let row = json!({"id": "c", "object": "chat.completion.chunk", "created": 0,
+                "model": "m", "choices": choices, "usage": usage});
+            format!("data: {row}\n\n")
+        };
+        let usage = json!({"prompt_tokens": prompt_tokens, "completion_tokens": 5,
+            "total_tokens": prompt_tokens + 5});
+        Value::String(
+            chunk(
+                json!([{"index": 0, "delta": {"role": "assistant", "content": text}}]),
+                Value::Null,
+            ) + &chunk(
+                json!([{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+                Value::Null,
+            ) + &chunk(json!([]), usage)
+                + "data: [DONE]\n\n",
+        )
+    }
+
+    /// Which of the engine's requests to the model this is.
+    fn step(body: &Value) -> &'static str {
+        if body["messages"][0].to_string().contains("title generator") {
+            "title"
+        } else if body["tools"].is_null() {
+            "summary"
+        } else if body["messages"]
+            .as_array()
+            .and_then(|m| m.last())
+            .is_some_and(|m| m.to_string().contains("Continue if you have next steps"))
+        {
+            "continued"
+        } else {
+            "prompt"
+        }
+    }
+
+    /// The pinned engine against a stand-in model, two conversations on one engine, one model with a
+    /// stated context size and one without. No network, every folder a throwaway one:
+    /// `LUMEN_PROBE_ENGINE=<a copy of opencode, never the installed one>
+    /// LUMEN_PROBE_SDK=<its plugin package folder> cargo test ... -- --ignored a_real_engine`
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE and LUMEN_PROBE_SDK, copies of the pinned engine and package"]
+    fn a_real_engine_goes_on_after_compacting_as_before() {
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        let sdk =
+            std::path::PathBuf::from(std::env::var("LUMEN_PROBE_SDK").expect("LUMEN_PROBE_SDK"));
+        local(async move {
+            let (model, asked) = fake(|_, _, body| {
+                let name = body["model"].as_str().unwrap_or_default();
+                let full = if name == "stated" { 70_000 } else { 200_000 };
+                Some(match step(body) {
+                    "prompt" => completion(&format!("Erste Antwort {name}"), full),
+                    "continued" => completion(&format!("Fertig {name}"), 100),
+                    kind => completion(&format!("{kind} {name}"), 100),
+                })
+            })
+            .await;
+            let folder = profile();
+            let work = folder.join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            // Offline the engine waits for its plugin package: it lies where the engine would install it.
+            let packages = folder.join("config/opencode");
+            std::fs::create_dir_all(&packages).unwrap();
+            for name in ["package.json", "package-lock.json"] {
+                std::fs::copy(sdk.join(name), packages.join(name)).unwrap();
+            }
+            std::os::unix::fs::symlink(sdk.join("node_modules"), packages.join("node_modules"))
+                .unwrap();
+            let config = json!({"provider": {"probe": {"npm": "@ai-sdk/openai-compatible",
+                "options": {"baseURL": format!("{model}/v1"), "apiKey": "stand-in"},
+                "models": {"stated": {"limit": {"context": 64000, "output": 1000}}, "unstated": {}}}}});
+            let env = json!({"HOME": folder, "XDG_CONFIG_HOME": folder.join("config"),
+                "XDG_DATA_HOME": folder.join("data"), "XDG_CACHE_HOME": folder.join("cache"),
+                "XDG_STATE_HOME": folder.join("state"), "XDG_RUNTIME_DIR": folder.join("run"),
+                "PATH": "/usr/bin:/bin", "LUMEN_OPENCODE_BIN": program,
+                "OPENCODE_CONFIG_CONTENT": config.to_string(),
+                "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_AUTOUPDATE": "true"});
+            let engine = json!({"directory": work, "env": env});
+            let engines = Rc::new(Engines::new(crate::engine::plugin(&folder).unwrap()));
+            // The views name their prompts at random: one sorts before the engine's ids, one after.
+            let talks = [
+                ("stated", "msg_00000000000000000000", true),
+                ("unstated", "msg_ffffffffffffffffffff", false),
+            ];
+            let mut running = Vec::new();
+            for (name, message, presentation) in talks {
+                let (client, service) = tokio::net::UnixStream::pair().unwrap();
+                let request = json!({"op": "engine.turn", "engine": engine,
+                    "store": folder.join("lumen.sqlite3"),
+                    "persona": {"profile": "", "override": false, "choice": ""},
+                    "policy": {"timeout_seconds": 90}, "message": message, "text": format!("Gespräch {name}"),
+                    "agent": "build", "session": "", "model": format!("probe/{name}"),
+                    "presentation": presentation});
+                let engines = engines.clone();
+                running.push((
+                    tokio::task::spawn_local(async move {
+                        turn(engines, service, request, Vec::new()).await
+                    }),
+                    tokio::task::spawn_local(events(client)),
+                ));
+            }
+            // Everything that is wrong, so that one run shows it all.
+            let mut wrong: Vec<String> = Vec::new();
+            let mut found = Vec::new();
+            for ((name, message, presentation), (turned, read)) in talks.into_iter().zip(running) {
+                turned.await.unwrap();
+                let events = read.await.unwrap();
+                let end = events.last().unwrap();
+                println!("{name}: {end}");
+                let asked = asked.borrow();
+                let system = |kind: &str| -> Vec<String> {
+                    asked
+                        .iter()
+                        .filter(|(_, _, body)| body["model"] == name && step(body) == kind)
+                        .map(|(_, _, body)| {
+                            body["messages"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|m| m["role"] == "system")
+                                .map(Value::to_string)
+                                .collect()
+                        })
+                        .collect()
+                };
+                let lumen = "Du bist Lumen, der persönliche Desktop-Assistent.";
+                let (first, summary, continued) =
+                    (system("prompt"), system("summary"), system("continued"));
+                let steps = (first.len(), summary.len(), continued.len());
+                println!("{name}: (prompt, summary, continued) = {steps:?}");
+                let mut expect = |ok: bool, what: &str| {
+                    if !ok {
+                        wrong.push(format!("{name}: {what}"));
+                    }
+                };
+                expect(
+                    steps == (1, 1, 1),
+                    "the engine did not compact and go on once",
+                );
+                expect(
+                    first.iter().all(|s| s.contains(lumen)),
+                    "no system text with the prompt",
+                );
+                expect(
+                    !summary.iter().any(|s| s.contains(lumen)),
+                    "the summary is the engine's own work",
+                );
+                for after in &continued {
+                    expect(
+                        after.matches(lumen).count() == 1,
+                        "no system text after compacting",
+                    );
+                    // The conversation's own text, not the other one's.
+                    expect(
+                        after.contains("native result preview") == presentation,
+                        "another conversation's text after compacting",
+                    );
+                }
+                expect(
+                    end["answer"] == format!("Erste Antwort {name}\n\nFertig {name}"),
+                    "the turn's answer is not whole",
+                );
+                let shown = &events.iter().rfind(|e| e["event"] == "messages").unwrap()["messages"];
+                let session =
+                    events.iter().find(|e| e["event"] == "session").unwrap()["id"].clone();
+                found.push((name, message, session, shown.clone()));
+            }
+            let t = Texts::default();
+            for (name, message, session, shown) in found {
+                let opened = once(
+                    &engines,
+                    "engine.conversation",
+                    &json!({"engine": engine, "policy": {}, "session": session}),
+                    &t,
+                )
+                .await;
+                for (view, messages) in [("turn", &shown), ("opened again", &opened["messages"])] {
+                    // What a view finds under the person's prompt.
+                    let mine: Vec<_> = messages
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|m| {
+                            m["info"]["role"] == "assistant" && m["info"]["parentID"] == message
+                        })
+                        .flat_map(|m| m["parts"].as_array().unwrap())
+                        .filter(|p| p["type"] == "text")
+                        .map(|p| p["text"].as_str().unwrap())
+                        .collect();
+                    if mine != [format!("Erste Antwort {name}"), format!("Fertig {name}")] {
+                        wrong.push(format!(
+                            "{name}, view of the {view}: under the prompt only {mine:?}"
+                        ));
+                    }
+                }
+            }
+            let listed = once(
+                &engines,
+                "engine.call",
+                &json!({"engine": engine, "policy": {}, "method": "GET", "path": "/provider"}),
+                &t,
+            )
+            .await;
+            for provider in listed["data"]["all"].as_array().unwrap() {
+                if provider["id"] == "probe" {
+                    println!(
+                        "listed limits: {} / {}",
+                        provider["models"]["stated"]["limit"],
+                        provider["models"]["unstated"]["limit"]
+                    );
+                }
+            }
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(wrong.is_empty(), "{wrong:#?}");
         });
     }
 }

@@ -56,6 +56,16 @@ class SyncPageTest(unittest.TestCase):
             QTest.qWait(12)
         self.assertTrue(condition())
 
+    def test_reconnect_sentences_are_shown_where_the_connection_and_drive_are_named(self):
+        row = dict(enabled=False, status='')
+        self.page.render(dict(server='https://test.invalid', notice='Connect again.', memory=row, preferences=row,
+                              drive=[dict(enabled=True, notice='Connect the folder again.')]))
+        self.assertEqual(self.page.server.text(), 'https://test.invalid\nConnect again.')
+        self.assertEqual(self.page.drive_status.text(), 'Connect the folder again.')
+        self.page.render(dict(server='https://test.invalid', memory=row, preferences=row, drive=[dict(enabled=True)]))
+        self.assertEqual(self.page.server.text(), 'https://test.invalid')
+        self.assertEqual(self.page.drive_status.text(), tr('{0} Ordner · {1} aktiv', 1, 1))
+
     def test_visibility_and_real_worker_failure_recovery(self):
         self.assertFalse(self.page.timer.isActive())
         self.assertFalse((self.root / 'state/lumen.sqlite3').exists())

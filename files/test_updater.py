@@ -66,6 +66,58 @@ class UpdaterTest(unittest.TestCase):
             with self.assertRaises(ValueError):updater.apply(self.revision,['lumen'])
             install.assert_not_called()
 
+    def commit(self,message):
+        self.git('add','-A');self.git('commit','-m',message);return self.git('rev-parse','HEAD')
+
+    def add_component(self):
+        (self.repo/'x').mkdir();(self.repo/'x/.gitignore').write_text('build/\n');(self.repo/'x/main.c').write_text('int main;')
+        return self.commit('Add x')
+
+    def clone_status(self):
+        return updater.run(['git','status','--porcelain'],cwd=updater.source_root())
+
+    def test_untracked_leftovers_in_the_clone_never_block_check_and_apply(self):
+        updater.check();source=updater.source_root()
+        (source/'native/old/target/debug').mkdir(parents=True);(source/'native/old/target/debug/out.o').write_text('built')
+        (source/'stray.txt').write_text('stray')
+        (source/'native/nested').mkdir();subprocess.run(['git','init','-q',str(source/'native/nested')],check=True)
+        self.assertTrue(self.clone_status())
+        self.assertEqual(updater.check()['revision'],self.revision)
+        for leftover in ('native/old','stray.txt','native/nested'):self.assertFalse((source/leftover).exists(),leftover)
+        self.assertEqual(self.clone_status(),'')
+        with patch.object(updater,'install_bundle') as install:
+            self.assertTrue(updater.apply(self.revision,['lumen']));install.assert_called_once()
+
+    def test_a_removed_component_leaves_no_untracked_build_folder_behind(self):
+        self.add_component();updater.check();source=updater.source_root()
+        (source/'x/build').mkdir();(source/'x/build/obj.o').write_text('built')
+        self.assertEqual(self.clone_status(),'')
+        self.git('rm','-rq','x');removed=self.commit('Remove x')
+        self.assertEqual(updater.check()['revision'],removed)
+        self.assertFalse((source/'x').exists());self.assertEqual(self.clone_status(),'')
+        self.assertEqual(updater.check()['revision'],removed)
+
+    def test_ignored_build_folders_of_the_current_revision_stay(self):
+        self.add_component();updater.check();source=updater.source_root()
+        (source/'x/build').mkdir();(source/'x/build/obj.o').write_text('built')
+        (self.repo/'files/other.py').write_text('# next');newer=self.commit('Next')
+        self.assertEqual(updater.check()['revision'],newer)
+        self.assertEqual((source/'x/build/obj.o').read_text(),'built');self.assertEqual(self.clone_status(),'')
+
+    def test_changed_files_halt_with_the_folder_and_nothing_is_deleted(self):
+        updater.check();source=updater.source_root()
+        (source/'files/lumen_setup.py').write_text('local change');(source/'stray.txt').write_text('stray')
+        with self.assertRaises(ValueError) as halted:updater.check()
+        self.assertIn(str(source),str(halted.exception));self.assertNotIn('\n',str(halted.exception))
+        self.assertEqual((source/'files/lumen_setup.py').read_text(),'local change')
+        self.assertEqual((source/'stray.txt').read_text(),'stray')
+
+    def test_another_source_halts_with_the_folder(self):
+        updater.check();source=updater.source_root()
+        updater.run(['git','remote','set-url','origin','https://forge.example.test/other.git'],cwd=source)
+        with self.assertRaises(ValueError) as halted:updater.check()
+        self.assertIn(str(source),str(halted.exception))
+
     def test_apply_uses_checked_revision_records_success_and_preserves_data(self):
         updater.check();real_run=updater.run;calls=[]
         def run(args,**kwargs):

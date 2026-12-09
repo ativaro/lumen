@@ -38,7 +38,7 @@
   "Bitte Lumen zusammen mit seinen Komponenten aktualisieren.": "Please update Lumen together with its components.",
   "Der Schritt ist fehlgeschlagen (Code {0}).": "The step failed (code {0}).",
   "Der Update-Ordner gehört nicht zur Lumen-Quelle.": "The update directory does not belong to the Lumen source.",
-  "Der Update-Ordner enthält eigene Änderungen. Diese zuerst sichern.": "The update directory contains local changes. Please save them first.",
+  "Der Update-Ordner {0} enthält eigene Änderungen. Diese zuerst sichern.": "The update folder {0} contains local changes. Please save them first.",
   "Ungültige Update-Version.": "Invalid update version.",
   "Die Update-Quelle ist nicht erreichbar. Prüfe die Netzwerkverbindung und den Zugriff auf die eingerichtete Repository-Adresse.": "The update source cannot be reached. Check your network connection and access to the configured repository URL.",
   "Lumen und alle Apps": "Lumen and all apps",

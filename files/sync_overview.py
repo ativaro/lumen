@@ -209,7 +209,7 @@ class SyncOverview(QWidget):
 
     def render(self, data):
         self.server.setText(tr('Die Serververbindung konnte nicht geprüft werden.') if data.get('connection_error')
-                            else data['server'] or tr('Noch kein Server verbunden'))
+                            else '\n'.join(filter(None, (data['server'] or tr('Noch kein Server verbunden'), data.get('notice')))))
         for domain, check in self.checks.items():
             row = data[domain]
             check.setChecked(bool(row.get('enabled')))
@@ -221,7 +221,8 @@ class SyncOverview(QWidget):
         roots = data['drive']
         self.has_roots = bool(roots)
         self.drive_check.setChecked(any(r['enabled'] for r in roots))
-        self.drive_status.setText(tr('{0} Ordner · {1} aktiv', len(roots), sum(bool(r['enabled']) for r in roots)))
+        notice = next((r['notice'] for r in roots if r.get('notice')), None)
+        self.drive_status.setText(notice or tr('{0} Ordner · {1} aktiv', len(roots), sum(bool(r['enabled']) for r in roots)))
 
 
 def widget(parent, heading=True):

@@ -601,8 +601,10 @@
   "Ungültiges Gespräch.": "Invalid conversation.",
   "Geräte, Sound, Updates und Diagnose": "Devices, sound, updates and diagnostics",
   "Leistung, Geräte und Sound": "Performance, devices and sound",
-  "Diese Drive-Synchronisation stammt aus einer älteren Lumen-Version und muss neu eingerichtet werden. Lokale Dateien bleiben erhalten.": "This Drive sync comes from an older Lumen version and must be set up again. Local files are kept.",
-  "Diese Übertragung stammt aus einer älteren Lumen-Version und wird nicht gesendet. Bitte neu starten; lokale Dateien bleiben erhalten.": "This transfer comes from an older Lumen version and will not be sent. Please start it again; local files are kept.",
+  "Diese Drive-Synchronisation stammt aus einer älteren Lumen-Version: Bitte ihre Verbindung entfernen und den Ordner neu verbinden; lokale Dateien bleiben erhalten.": "This Drive sync comes from an older Lumen version: please remove its connection and connect the folder again; local files are kept.",
+  "Diese Serververbindung ist veraltet: Bitte den Desktop neu verbinden; lokale Dateien und Notizen bleiben erhalten.": "This server connection is outdated: please connect the desktop again; local files and notes are kept.",
+  "Dieser Abgleich stammt aus einer früheren Serververbindung: Bitte neu einschalten; lokale Erinnerungen bleiben erhalten.": "This sync comes from an earlier server connection: please turn it on again; local memories are kept.",
+  "Dazu die Verbindung unter Einstellungen → Server & Verbindung trennen und im Server unter Geräte „Verbindung wiederherstellen“ wählen.": "To do so, disconnect it under Settings → Server & Connection and choose “Restore connection” under Devices on the server.",
   "Die PDF-Zieldatei existiert bereits.": "The PDF target file already exists.",
   "PDF-Exportprüfung fehlgeschlagen.": "PDF export check failed.",
   "Alte Sicherungseinheit entfernt: ": "Removed old backup unit: "

@@ -8,11 +8,11 @@ from urllib.error import HTTPError
 import lumen_connect as connector
 from lumen_i18n import tr
 from lumen_memory import Memory
+from sync_identity import Outdated, scope as stable_scope
 from wissen_sync import remote_text
 
 
 def connection_scope(config):
-    from sync_identity import scope as stable_scope
     return stable_scope(config, ['memory'], connector.connection_scope(config))
 
 
@@ -20,11 +20,8 @@ def binding(store, config, user):
     connection=connection_scope(config)
     account=str(UUID(user['id']));namespace=str(Memory(store).namespace)
     choice=store.setting('memory/sync-choice',{})
-    # A choice saved with the server's workspace_id keeps its stored scope: pending operations and cursors hang on that key.
-    previous=choice['scope'] if 'workspace_id' in choice and (choice.get('connection'),choice.get('user_id'),choice.get('scope'))==(connection,account,hashlib.sha256(json.dumps([connection,account,choice['workspace_id'],namespace]).encode()).hexdigest()) else None
-    if previous is None and choice.get('protocol')==2 and (choice.get('connection'),choice.get('user_id'),choice.get('namespace'))==(connection,account,namespace):
-        previous=choice['scope']
-    scope=previous or hashlib.sha256(json.dumps([connection,account,namespace]).encode()).hexdigest()
+    same=choice.get('protocol')==2 and (choice.get('connection'),choice.get('user_id'),choice.get('namespace'))==(connection,account,namespace)
+    scope=choice['scope'] if same else hashlib.sha256(json.dumps([connection,account,namespace]).encode()).hexdigest()
     return dict(connection=connection,scope=scope,user_id=account,namespace=namespace,protocol=2)
 
 
@@ -38,10 +35,14 @@ def info(store):
         state=store.setting(key(choice),{})
         result.update(conflicts=len(state.get('conflicts',{})),last_sync=state.get('last_sync',0))
     try:
-        config=connector.read_config();result.update(server=config['server'],connection=connection_scope(config))
-        result['enabled']=result['enabled'] and choice.get('connection')==result['connection']
+        config=connector.read_config();result['server']=config['server']
+        result['connection']=connection_scope(config)
+        current=choice.get('connection')==result['connection'] and choice.get('protocol')==2
+        if result['enabled'] and not current:
+            result.update(enabled=False,notice=tr('Dieser Abgleich stammt aus einer früheren Serververbindung: Bitte neu einschalten; lokale Erinnerungen bleiben erhalten.'))
         user=connector.request(config,'/bridge/me')
         result.update(reachable=True,user=user.get('name',''),allowed='memory_sync' in user.get('capabilities',[]) and 'memory_sync_v1' in user.get('sync_features',[]))
+    except Outdated as error:result['notice']=str(error)
     except (OSError,ValueError,KeyError):pass
     return result
 

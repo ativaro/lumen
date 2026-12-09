@@ -3,8 +3,21 @@ import hashlib
 import json
 from uuid import UUID
 import lumen_connect as connector
+from lumen_i18n import tr
+from seat_notice import WAY
 
 _VERIFIED = object()
+
+
+class Outdated(ValueError):
+    """A binding of another format: not read further, the desktop has to be connected again."""
+    def __init__(self):
+        super().__init__(tr('Diese Serververbindung ist veraltet: Bitte den Desktop neu verbinden; lokale Dateien und Notizen bleiben erhalten.') + ' ' + tr(WAY))
+
+
+def outdated(config):
+    bound = config.get('sync_binding')
+    return bound is not None and (not isinstance(bound, dict) or bound.get('version') != 2)
 
 
 def identity(config, user):
@@ -20,14 +33,12 @@ def scope(config, parts, legacy):
     bound = config.get('sync_binding')
     if bound is None:
         return legacy
-    if not isinstance(bound, dict) or bound.get('version') not in (1, 2):
-        raise ValueError('Invalid synchronization identity; reconnect in settings.')
+    if outdated(config):
+        raise Outdated()
     stamp = key([config['server'], config.get('device_id'), config.get('token'), bound])
     if config.get(_VERIFIED) != stamp:
         current = identity(config, connector.request(config, '/bridge/me'))
-        # Version 1 bindings also stored the server's workspace_id; their scope keys below still hash it.
-        expected = {k: v for k, v in bound.get('identity', {}).items() if k != 'workspace_id'} if bound['version'] == 1 else bound.get('identity')
-        if current != expected or current['device_id'] != config.get('device_id'):
+        if current != bound.get('identity') or current['device_id'] != config.get('device_id'):
             raise ValueError('Synchronization account changed; review the connection in settings.')
         config[_VERIFIED] = stamp
     alias = bound.get('aliases', {}).get(key(parts))

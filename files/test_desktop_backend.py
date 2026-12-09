@@ -118,7 +118,7 @@ class ServerConversationTest(unittest.TestCase):
             rows = {}; requests = []; uncertain = [True]; hold = [False]
             def request(config, path, body=None, **_):
                 requests.append((path, body))
-                if path == '/bridge/me': return {'workspace_id': 'test-workspace'}
+                if path == '/bridge/me': return {'id': 'test-person'}
                 if path == '/bridge/conversations': return {'items': list(rows.values())[-5:]}
                 if path == '/bridge/tasks':
                     identity = str(uuid4())
@@ -216,7 +216,7 @@ class NativeContextTest(unittest.TestCase):
             calls=[]
             def request(route,body=None):
                 calls.append((route,body))
-                if route=='/bridge/me':return dict(workspace_id=str(uuid4()))
+                if route=='/bridge/me':return dict(id=str(uuid4()))
                 if route.startswith('/bridge/context-files/'):return dict(id=str(uuid4()),version=1)
                 return dict(id=str(uuid4()))
             try:

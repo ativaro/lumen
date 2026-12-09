@@ -116,7 +116,9 @@ Events: `memory` (`context`, the sources view's snapshot `{"version":1,"message_
 "loading"|"disabled"|"prepared"|"submitted","server_stamp","server_connection","sources":[…],"retrieval":
 {…}}`, and the `notice` the view shows), `engine` (its facts), `persona` (`notice`), `session` (`id`,
 `created`), `submitted`, `messages` (the newest hundred,
-when they change), `requests` (`permissions` not yet answered, `questions`), `status` (`text`) and last
+when they change; here and in `engine.conversation`, what the engine answers after compacting the
+session names the person's prompt as `parentID`), `requests` (`permissions` not yet answered,
+`questions`), `status` (`text`) and last
 `end`: `{"ok":true,"answer":"…","status":"Bereit"}` (with `"learn":true` when the view is to ask
 `memory.learn` for the message), `{"ok":false,"failed":"…","provider":true}` for a
 reply the provider refused, `{"ok":false,"failed":"…","reset":…}` or `{"ok":false,"cancelled":true}`.
@@ -124,7 +126,7 @@ The view may send `{"op":"cancel"}` and `{"op":"auto_approve","enabled":bool}`. 
 view closing the connection (it ended or crashed), aborts the run (`POST …/abort`) and retires the
 engine, which then ends with its tools; nothing is sent again. With auto-approval each open permission
 of the session and of its agents' sessions is allowed once, never for proposals or the screen
-companion. An engine that goes idle without a reply fails the turn after 30 seconds; the policy's
+companion. An engine that goes idle without a reply fails the turn after 15 seconds; the policy's
 `timeout_seconds` (30 to 7200, default 900) bounds the reply. A changed or broken server pairing ends
 the turn within half a second.
 
@@ -413,7 +415,7 @@ replaced. The engine gets a random password, the view's environment without `OPE
 `OPENCODE_DB` by the earlier rule (the managed engine keeps away from a foreign schema and then keeps
 `lumen-v1.db`; nothing is migrated), and `OPENCODE_CONFIG_CONTENT` with the paired server's MCP entry
 and skills (`lumen-server/connection.json`, read without following links and only when private) and
-the crate's compaction plugin, written to `$XDG_RUNTIME_DIR/lumen/lumen-continuity.mjs`. The binding
+the crate's plugin, written to `$XDG_RUNTIME_DIR/lumen/lumen-continuity.mjs`. The binding
 stamp stored in session metadata is the SHA-256 of the same text Python's `json.dumps` wrote.
 
 Each engine leads its own process group and is sent TERM when the service ends, also when it is killed

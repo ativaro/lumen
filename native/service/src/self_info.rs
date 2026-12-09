@@ -58,10 +58,17 @@ impl ActiveTurns {
             return Ok(json!({"status":"no_active_turn"}));
         };
         engine.binding(t)?;
-        let messages_path = format!("/session/{session}/message?limit=6");
-        let read =
-            |path| tokio::time::timeout(Duration::from_secs(3), crate::turn::ask(&engine, path, t));
-        let (catalogue, messages) = tokio::join!(read("/provider"), read(&messages_path));
+        let limit = Duration::from_secs(3);
+        let (catalogue, messages) = tokio::join!(
+            tokio::time::timeout(
+                limit,
+                crate::turn::ask(&engine, engine.client.providers(), t)
+            ),
+            tokio::time::timeout(
+                limit,
+                crate::turn::ask(&engine, engine.client.messages(&session, Some(6)), t)
+            ),
+        );
         engine.binding(t)?;
         // Recheck after I/O. A turn can end while OpenCode is answering.
         if !id
@@ -79,16 +86,22 @@ impl ActiveTurns {
     }
 }
 
+/// The context size the crate's plugin gives a model without one, so the engine can compact.
+const ASSUMED_CONTEXT: u64 = 128_000;
+
 fn catalogue_limits(model: &Value, catalogue: Option<&Value>) -> Value {
     let entry = catalogue
         .and_then(|v| v["all"].as_array())
         .and_then(|providers| providers.iter().find(|p| p["id"] == model["providerID"]))
         .and_then(|provider| provider["models"].get(model["modelID"].as_str()?));
+    // The engine lists the assumed size too, beside no output size; the catalogue never said it.
+    let assumed = entry
+        .is_some_and(|m| m["limit"]["context"] == ASSUMED_CONTEXT && m["limit"]["output"] == 0);
     let mut tokens = json!({});
     for key in ["context", "input", "output"] {
         if let Some(value) = entry
             .and_then(|m| m["limit"][key].as_u64())
-            .filter(|n| *n > 0)
+            .filter(|n| *n > 0 && !(assumed && key == "context"))
         {
             tokens[key] = json!(value);
         }
@@ -238,6 +251,14 @@ mod tests {
         assert!(facts["remaining_quota"].is_null());
         assert!(!facts.to_string().contains("SECRET"));
         assert_eq!(catalogue_limits(&model, None)["status"], "not_reported");
+        // The plugin's assumed size, as the engine then lists it.
+        assert!(lumen_engine::PLUGIN.contains(&format!("limit.context = {ASSUMED_CONTEXT};")));
+        let listed = json!({"all":[{"id":"p","models":{"m":{"limit":
+            {"context":ASSUMED_CONTEXT,"output":0}}}}]});
+        assert_eq!(
+            catalogue_limits(&model, Some(&listed))["status"],
+            "not_reported"
+        );
     }
 
     #[test]

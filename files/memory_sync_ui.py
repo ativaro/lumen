@@ -40,7 +40,9 @@ def show(window,info):
             QDesktopServices.openUrl(QUrl(info['server'].rstrip('/')+'/?app=note&memory=1'))
         layout.addWidget(button(tr('Erinnerungen auf dem Server prüfen'),open_review))
     enabled=QCheckBox(tr('Persönliches Gedächtnis synchronisieren'));enabled.setChecked(info['enabled']);enabled.setEnabled(info['allowed'] or info['enabled']);layout.addWidget(enabled)
-    if not info['reachable']:layout.addWidget(label(tr('Server nicht erreichbar. Vorhandene Kopien bleiben erhalten.'),'muted'))
+    if info.get('notice'):layout.addWidget(label(info['notice']))
+    if not info['reachable']:
+        if not info.get('notice'):layout.addWidget(label(tr('Server nicht erreichbar. Vorhandene Kopien bleiben erhalten.'),'muted'))
     elif not info['allowed']:layout.addWidget(label(tr('Auf dem Server zuerst „Persönliches Gedächtnis synchronisieren“ freigeben.'),'muted'))
     layout.addWidget(label(tr('{0} Konflikte warten auf deine Entscheidung.',info['conflicts']),'muted'))
     actions=QDialogButtonBox(QDialogButtonBox.Save|QDialogButtonBox.Cancel)

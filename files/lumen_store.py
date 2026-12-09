@@ -30,6 +30,7 @@ class Store:
         self.path = self.directory / 'lumen.sqlite3'
         with self.connect() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
+            # A database of a newer Lumen (user_version above 3) is refused.
             if version > 3:
                 raise ValueError(tr('Diese Lumen-Datenbank benötigt eine neuere Version.'))
             db.executescript('''
@@ -63,13 +64,6 @@ class Store:
             columns = {r[1] for r in db.execute('PRAGMA table_info(workflows)')}
             for name, declaration in [('approved', 'INTEGER NOT NULL DEFAULT 0'), ('prompt', "TEXT NOT NULL DEFAULT ''"),('code_plan',"TEXT NOT NULL DEFAULT ''")]:
                 if name not in columns: db.execute(f'ALTER TABLE workflows ADD COLUMN {name} {declaration}')
-            if version < 3:
-                # Version 3 renames the transfer and history keys once; the rename and the version commit together.
-                db.execute("""UPDATE settings SET key=substr(key,11)
-                    WHERE (key >= 'workplace/transfer/' AND key < 'workplace/transfer0'
-                        OR key >= 'workplace/history/' AND key < 'workplace/history0')
-                    AND NOT EXISTS (SELECT 1 FROM settings AS target WHERE target.key=substr(settings.key,11))""")
-                db.execute('PRAGMA user_version=3')
         os.chmod(self.path, 0o600)
 
     @contextmanager

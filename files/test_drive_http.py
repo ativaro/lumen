@@ -103,46 +103,27 @@ class CleanupTest(unittest.TestCase):
         # The assertions name the German source text; do not depend on the language of the test machine.
         language = patch('lumen_i18n.language', return_value='de'); language.start(); self.addCleanup(language.stop)
 
-    def test_current_tickets_cancel_only_unfinished_uploads_and_legacy_stays_intact(self):
+    def test_current_tickets_cancel_only_unfinished_uploads_and_others_stay_intact(self):
         import lumen_transfers
         import drive_transport
         import drive_sync
         import lumen_connect
         config = SessionTest.config
-        for legacy in (None, 'old-project'):
-            drive = dict(scope=drive_sync.scope(config), folder=None)
-            if legacy:
-                drive['space'] = legacy
-            ticket = dict(drive=drive, upload_plan=dict(files=[dict(request='done'), dict(request='pending')]), upload_done=['done'], action='drive-upload')
-            before=deepcopy(ticket)
-            with patch.object(lumen_connect, 'read_config', return_value=config), patch.object(drive_transport, 'request') as request:
-                if legacy:
-                    with self.assertRaisesRegex(ValueError,'älteren Lumen-Version'):lumen_transfers.cleanup(None,ticket)
-                    request.assert_not_called()
-                else:
-                    lumen_transfers.cleanup(None, ticket)
-                    request.assert_called_once_with(config, '/uploads/pending', method='DELETE')
-                self.assertEqual(ticket,before)
-                request.reset_mock()
-                ticket['drive'] = {}
-                with self.assertRaises(KeyError):
-                    lumen_transfers.cleanup(None, ticket)
-                request.assert_not_called()
-                ticket['drive'] = dict(scope='another-account')
-                with self.assertRaises(ValueError):
-                    lumen_transfers.cleanup(None, ticket)
-                request.assert_not_called()
-
-    def test_legacy_upload_ticket_stops_before_plan_changes_or_any_network(self):
-        import drive_transfers,drive_transport,drive_sync,lumen_transfers
-        for plan in (None,dict(folders=[],files=[dict(request='same-request',path='staged')])):
-            ticket=dict(id=str(uuid4()),drive=dict(space='old-source',folder=str(uuid4())),upload_plan=plan,upload_done=[])
-            before=deepcopy(ticket)
-            with patch.object(lumen_transfers,'update') as update,patch.object(drive_sync,'request') as request, \
-                 patch.object(drive_transport,'upload') as upload:
-                with self.assertRaisesRegex(ValueError,'älteren Lumen-Version'):drive_transfers.upload(None,ticket,{},[],lambda *_:None)
-            update.assert_not_called();request.assert_not_called();upload.assert_not_called()
+        ticket = dict(drive=dict(scope=drive_sync.scope(config), folder=None), upload_plan=dict(files=[dict(request='done'), dict(request='pending')]), upload_done=['done'], action='drive-upload')
+        before=deepcopy(ticket)
+        with patch.object(lumen_connect, 'read_config', return_value=config), patch.object(drive_transport, 'request') as request:
+            lumen_transfers.cleanup(None, ticket)
+            request.assert_called_once_with(config, '/uploads/pending', method='DELETE')
             self.assertEqual(ticket,before)
+            request.reset_mock()
+            ticket['drive'] = {}
+            with self.assertRaises(KeyError):
+                lumen_transfers.cleanup(None, ticket)
+            request.assert_not_called()
+            ticket['drive'] = dict(scope='another-account')
+            with self.assertRaises(ValueError):
+                lumen_transfers.cleanup(None, ticket)
+            request.assert_not_called()
 
 
 class UploadStampTest(unittest.TestCase):

@@ -1193,6 +1193,13 @@ class ConnectionDialog(QDialog):
             client.system_access_allowed(self.config) and "system_read" in data["capabilities"]
         )
         self.status.setText(t("Verbunden · ", "Connected · ") + data["name"])
+        try:
+            from sync_identity import Outdated, outdated
+        except ImportError:
+            pass  # Standalone connector without the native apps.
+        else:
+            if outdated(self.config):
+                self.status.setText(str(Outdated()))
         states = {
             "completed": t("Erledigt", "Completed"),
             "running": t("Läuft", "Running"),

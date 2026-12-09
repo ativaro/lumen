@@ -1,6 +1,10 @@
 {
-  "version": "1.2.0-259",
+  "version": "1.2.0-260",
   "changes": [
+    "Long conversations on this desktop keep going after the engine compacts them: the next step again carries Lumen’s instructions, a model without a known context size is now compacted at about 128,000 tokens instead of never, and the desktop views show the answers written after compacting. A prompt the engine has given up on now ends after 15 seconds instead of 30.",
+    "When the engine reports an answer as finished, the desktop notices it at once instead of at the next check, so “Send” is free again up to a second sooner.",
+    "Connections and Drive folders saved in an older format are no longer read. Where one is found, the windows say that the desktop must be connected again; local files and notes stay. Every Drive folder has to be connected once more: choose “Remove connection” in the Drive window, then connect it again with “Available offline …”. Settings that an older version saved under the retired prefix are no longer taken over when the store opens, so such old transfers and histories are no longer shown.",
+    "The updater removes leftover files from components that Lumen has dropped in its own update folder, instead of stopping at them with “The update folder contains local changes”. Changes to the files it tracks still stop it, and the message now names the folder.",
     "The card that asks before commands on your computer now says what your yes covers: “Allow for this task” instead of “Allow once”, in the words of the web card.",
     "While Lumen runs a command here, this computer no longer goes to sleep by itself. A full disk keeps the server connection, and revoking the pairing turns “Lumen may use this computer” off and ends running commands. Commands finished for 30 days are deleted. An unwatched run that has read foreign content now asks you once instead of being refused.",
     "Once your Lumen Server is updated, “Lumen may use this computer” also covers your own routines and wake-ups: commands run unwatched, without a yes each time, changing and deleting included. None starts once the run or its conversation has read foreign content (mail, web, a service’s answer, things others shared). Turning it off works at once.",

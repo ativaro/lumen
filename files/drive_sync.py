@@ -168,7 +168,7 @@ def configure(path, folder):
                 tr("Auf dem Server zuerst „Lumen Drive synchronisieren“ freigeben.")
             )
         state = read()
-        if state["scope"] not in ("", scope(config)):
+        if state["roots"] and state["scope"] not in ("", scope(config)):
             raise ValueError(
                 tr(
                     "Serverkonto geändert. Bestehende Drive-Zuordnungen zuerst entfernen."
@@ -222,6 +222,7 @@ def configure(path, folder):
                 )
         info = chosen.stat()
         root = dict(
+            version=2,
             id=uuid4().hex,
             path=str(chosen),
             identity=[info.st_dev, info.st_ino],
@@ -242,19 +243,12 @@ def configure(path, folder):
 
 
 def reconnect_required():
-    return ValueError(tr("Diese Drive-Synchronisation stammt aus einer älteren Lumen-Version und muss neu eingerichtet werden. Lokale Dateien bleiben erhalten."))
+    return ValueError(tr("Diese Drive-Synchronisation stammt aus einer älteren Lumen-Version: Bitte ihre Verbindung entfernen und den Ordner neu verbinden; lokale Dateien bleiben erhalten."))
 
 
 def outdated(root):
-    """Bindings and queued uploads saved before account-based sync; refused, never sent or rewritten."""
-    return bool(
-        not root.get("folder")
-        or {"workspace", "workspace_id"} & set(root) and not root.get("account_sync_migrated")
-        or any(
-            "legacy_upload_target" in entry or "legacy_upload_target" in (entry.get("pending") or {})
-            for entry in root.get("entries", {}).values()
-        )
-    )
+    """A binding of another format; refused, never run or rewritten."""
+    return root.get("version") != 2
 
 
 def toggle(identity, enabled=None, remove=False):

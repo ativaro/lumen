@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch, Mock
 from PySide6.QtWidgets import QApplication, QComboBox
 from PySide6.QtCore import Qt
+import drive_sync as sync
 from drive_ui import Drive
 from lumen_i18n import tr
 
@@ -45,6 +46,22 @@ class DriveBrowseTest(unittest.TestCase):
                 self.assertEqual(window.status.text(),tr('Zum Synchronisieren zuerst einen Drive-Ordner öffnen.'))
             finally:
                 # Execute queued refreshes against the same synthetic transport.
+                self.app.processEvents();window.close();window.deleteLater();self.app.processEvents()
+
+    def test_binding_of_another_format_says_in_the_window_to_connect_the_folder_again(self):
+        old=dict(id='a',path='/fixture/Folder',folder='remote',enabled=True,status=tr('Synchronisiert'),entries={})
+        roots=[old]
+        with patch('drive_ui.sync.read',side_effect=lambda:{'roots':roots}):
+            window=Drive();window.work=lambda fn,done=None: None
+            try:
+                window.show();window.refresh_roots()
+                self.assertEqual(window.roots.currentText(),'Folder · '+tr('Prüfung erforderlich'))
+                self.assertTrue(window.notice.isVisible())
+                self.assertEqual(window.notice.text(),str(sync.reconnect_required()))
+                roots=[dict(old,version=2)];window.refresh_roots()
+                self.assertEqual(window.roots.currentText(),'Folder · '+tr('Synchronisiert'))
+                self.assertFalse(window.notice.isVisible())
+            finally:
                 self.app.processEvents();window.close();window.deleteLater();self.app.processEvents()
 
     def test_failed_refresh_clears_old_inventory_instead_of_showing_revoked_files(self):

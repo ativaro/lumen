@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -245,6 +247,34 @@ class ServerMCPBindingTest(unittest.TestCase):
         ready = []; backend.ensure_server(lambda: ready.append(True))
         self.wait(lambda: bool(ready))
         self.assertFalse(Path(str(self.engine)+'.env').exists())
+
+
+@unittest.skipUnless(shutil.which('node'), 'Node runs the plugin')
+class PluginTest(unittest.TestCase):
+    def test_long_runs_keep_each_conversations_system_text_and_get_a_context_size(self):
+        # The hooks' contract; native/service runs them in a real engine (its ignored test a_real_engine_...).
+        plugin = Path(__file__).parents[1]/'native/engine/src/lumen-continuity.mjs'
+        result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', """
+import assert from 'node:assert/strict';
+const {LumenLongRuns} = await import(process.argv[1]);
+const hooks = await LumenLongRuns();
+for (const id of ['a', 'b']) await hooks['chat.message']({sessionID: id}, {message: {system: 'text ' + id}});
+const step = async (sessionID, part) => {
+  const messages = [{info: {role: 'user', sessionID}, parts: [part]}, {info: {role: 'assistant'}, parts: []}];
+  await hooks['experimental.chat.messages.transform']({}, {messages});
+  return messages[0].info.system;
+};
+const goOn = {type: 'text', synthetic: true, metadata: {compaction_continue: true}};
+assert.equal(await step('a', goOn), 'text a');
+assert.equal(await step('b', goOn), 'text b');
+assert.equal(await step('a', {type: 'text'}), undefined);
+for (const [context, expected] of [[0, 128000], [64000, 64000]]) {
+  const model = {limit: {context, output: 0}};
+  await hooks['chat.params']({model});
+  assert.equal(model.limit.context, expected);
+}
+""", plugin.as_uri()], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == '__main__': unittest.main()

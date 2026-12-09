@@ -21,7 +21,7 @@ class DriveSyncScalingTests(unittest.TestCase):
             path=Path(temporary)
             for n in range(count): (path/f'{n}.txt').write_bytes(b'Synthetic')
             info=path.stat();folder=str(uuid4());entries=Entries();durable=set();uploads=[]
-            root=dict(path=str(path),identity=[info.st_dev,info.st_ino],folder=folder,enabled=True,
+            root=dict(version=2,path=str(path),identity=[info.st_dev,info.st_ino],folder=folder,enabled=True,
                       entries=entries,dirs={},conflicts={},cache=dict(files={},folders={folder:dict(id=folder,name='Root',parent_id=None,trashed=False,can_write=True)}))
             def persist(): durable.update(entries)
             def upload(config, target, staged, destination, request_id, digest, previous, progress, **options):

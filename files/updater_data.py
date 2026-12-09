@@ -135,13 +135,18 @@ def prepare_source():
                 run(['git', 'clone', '--depth=50', '--single-branch', '--branch', 'main', remote, str(staged)], timeout=180)
                 staged.rename(source)
         if run(['git','remote','get-url','origin'], cwd=source) != remote:
-            raise ValueError(tr('Der Update-Ordner gehört zu einer anderen Quelle. Bitte den vorhandenen Update-Ordner sichern und entfernen.'))
-        if run(['git','status','--porcelain'], cwd=source):
-            raise ValueError(tr('Der Update-Ordner enthält eigene Änderungen. Diese zuerst sichern.'))
+            raise ValueError(tr('Der Update-Ordner {0} gehört zu einer anderen Quelle. Bitte den vorhandenen Update-Ordner sichern und entfernen.', source))
+        if run(['git','status','--porcelain','--untracked-files=no'], cwd=source):
+            raise ValueError(tr('Der Update-Ordner {0} enthält eigene Änderungen. Diese zuerst sichern.', source))
+        # The folder is only the updater's cache. Build leftovers of components a revision dropped are untracked
+        # once their .gitignore is gone; they must never block it. Ignored build folders of this revision stay.
+        clean = ['git','clean','-ffd']
+        run(clean, cwd=source)
         run(['git','fetch','--no-tags','origin','main'], cwd=source, timeout=180)
         revision = run(['git','rev-parse','FETCH_HEAD'], cwd=source)
         if not re.fullmatch(r'[a-f0-9]{40}', revision): raise ValueError(tr('Ungültige Update-Version.'))
         run(['git','checkout','--detach', revision], cwd=source)
+        run(clean, cwd=source)
         return revision
     except RuntimeError as error:
         raise RuntimeError(tr('Update-Quelle prüfen. {0}', str(error))) from error

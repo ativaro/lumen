@@ -111,20 +111,13 @@ ALLOWED = (
           'Lines are old file names that upgrades delete; they must keep the retired names.'),
     allow(SELF, None,
           'This guard defines the forbidden terms and their exceptions.'),
-    allow('files/lumen_store.py', r'workplace/',
-          'One-time takeover of settings stored under the old key prefix "workplace/"; '
-          'limited to the two lines of that single SQL statement.', limit=2),
-    allow('files/test_store_migration.py', r'workplace/?',
-          'The takeover test has to create a database that still holds the old key prefix.'),
-    # Knowingly kept until Lumen Server stops sending the field and version 1 pairings are renewed
-    # (see HANDOVER-server-arbeitsplatz-reste.md). Removing these lines changes stored scope keys.
-    *(allow(path, r'\bworkspace(?:_id)?\b', 'Stored version 1 pairings and the reply of /bridge/me still carry '
-            'workspace_id, and existing scope keys hash it; the desktop only reads it to keep those scopes or to refuse old records.')
-      for path in ('files/sync_identity.py', 'files/memory_sync.py', 'files/drive_sync.py')),
-    *(allow(path, r'workspace(?:_id)?', 'Test data for the kept server contract: replies that still carry workspace_id, '
-            'and old records or requests with the retired field that must be refused.')
-      for path in ('files/test_desktop_backend.py', 'files/test_sync_identity.py', 'files/test_sync_settings.py',
-                   'files/test_drive_http.py', 'files/test_drive_mcp.py', 'files/test_drive_outdated.py')),
+    allow('files/test_store_open.py', r'workplace/',
+          'The test seeds a database that still holds the retired key prefix to show that opening the store leaves it alone.',
+          limit=1),
+    *(allow(path, r'workspace(?:_id)?', 'Test that Drive neither accepts nor sends the retired field; '
+            'the assertion itself has to name it.', limit=limit)
+      for path, limit in (('files/test_drive_http.py', 2), ('files/test_drive_mcp.py', 1),
+                          ('files/test_drive_outdated.py', 1))),
     allow('files/translations/en/troubleshooter.json', r'\bMake room so\b',
           'English idiom for freeing disk space, not the room model.'),
     allow('files/translations/en/desktop-workbench.json', r'\bRoom for your result\b',

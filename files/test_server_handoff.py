@@ -92,6 +92,10 @@ class ConnectionTests(unittest.TestCase):
             self.assertIn('2026-10-06',dialog.sections['backup'].text())
             self.assertIn('Speichergrenze erreicht',dialog.sections['backup'].text())
             self.assertIn('2',dialog.sections['memory'].text())
+            outdated={'server':'https://synthetic.invalid','sync_binding':{'version':1}}
+            with patch.object(gui.client,'read_config',return_value=outdated):
+                dialog.refresh();wait(lambda:dialog.refresh_button.isEnabled())
+                self.assertIn('neu verbinden',dialog.status.text())
             with patch.object(gui.client,'request',side_effect=OSError('offline')):
                 dialog.refresh();wait(lambda:dialog.refresh_button.isEnabled())
                 self.assertTrue(all(not section.text() for section in dialog.sections.values()))

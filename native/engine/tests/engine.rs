@@ -1,5 +1,7 @@
 //! The client and the reply loop against a deterministic local engine.
-use lumen_engine::{Client, Error, FAILED, Observer, StatusCode, TIMEOUT, response};
+use lumen_engine::{
+    Answer, Client, Error, FAILED, Method, Observer, StatusCode, TIMEOUT, response,
+};
 use serde_json::{Value, json};
 use std::{
     sync::{
@@ -17,17 +19,19 @@ use tokio::{
 /// What the local engine sends back for one request.
 enum Reply {
     Json(Value),
-    /// A JSON answer after a pause: a prompt that stays open meanwhile.
-    Delayed(Duration, Value),
     Raw(u16, &'static str, Vec<u8>),
     /// An event stream: each piece after a pause, then the flag is raised and the connection closes.
     Stream(Vec<Vec<u8>>, Option<Arc<AtomicBool>>),
+    /// An event stream that stays open as the engine's does: once the flag is up it sends the piece,
+    /// and only the client ends it.
+    Live(Arc<AtomicBool>, Vec<u8>),
 }
 
 struct Request {
     method: String,
     target: String,
     authorization: String,
+    body: String,
 }
 
 type Handler = dyn Fn(&Request) -> Reply + Send + Sync;
@@ -84,6 +88,7 @@ async fn answer(mut stream: TcpStream, handler: Arc<Handler>) {
         method: method.into(),
         target: target.into(),
         authorization: header("authorization"),
+        body: String::from_utf8_lossy(&body).into_owned(),
     };
     let (status, kind, pieces, sent) = match handler(&request) {
         Reply::Json(value) => (
@@ -92,17 +97,18 @@ async fn answer(mut stream: TcpStream, handler: Arc<Handler>) {
             vec![value.to_string().into_bytes()],
             None,
         ),
-        Reply::Delayed(pause, value) => {
-            tokio::time::sleep(pause).await;
-            (
-                200,
-                "application/json",
-                vec![value.to_string().into_bytes()],
-                None,
-            )
-        }
         Reply::Raw(status, kind, body) => (status, kind, vec![body], None),
         Reply::Stream(pieces, sent) => (200, "text/event-stream", pieces, sent),
+        Reply::Live(when, piece) => {
+            let head = b"HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\n\r\n";
+            let _ = stream.write_all(head).await;
+            while !when.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = stream.write_all(&piece).await;
+            while stream.read(&mut buffer).await.is_ok_and(|n| n > 0) {}
+            return;
+        }
     };
     let streamed = kind == "text/event-stream";
     let mut head = format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nConnection: close\r\n");
@@ -148,6 +154,8 @@ struct Watch {
     /// `waiting` answers `true` this many times.
     hold: AtomicUsize,
     asked: AtomicUsize,
+    /// What `abandoned` was told.
+    said: Mutex<Option<String>>,
 }
 impl Observer for Watch {
     type Error = Error;
@@ -173,7 +181,13 @@ impl Observer for Watch {
         }
         Ok(held)
     }
+    fn abandoned(&self, said: Option<&str>) -> Error {
+        *self.said.lock().unwrap() = said.map(str::to_owned);
+        GAVE_UP
+    }
 }
+
+const GAVE_UP: Error = Error(StatusCode::BAD_GATEWAY, "gave up");
 
 /// The engine of the reply-loop tests: a first stream with foreign and private parts, then a
 /// second one with a repeated delta, after which the answer is complete.
@@ -228,7 +242,7 @@ async fn stream_reconnect_keeps_one_prompt_and_final_text() {
     let engine = client(&engine(peer(state.clone())).await);
     let watch = Watch::default();
     let deadline = Instant::now() + Duration::from_secs(4);
-    let value = response(&engine, "/session/s", json!({}), deadline, true, &watch)
+    let value = response(&engine, "s", json!({}), deadline, true, &watch)
         .await
         .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
     assert_eq!(value["parts"][0]["text"], "Hallo 🌍");
@@ -243,6 +257,59 @@ async fn stream_reconnect_keeps_one_prompt_and_final_text() {
 }
 
 #[tokio::test]
+async fn the_idle_event_ends_the_reply_without_waiting_for_the_next_poll() {
+    // The engine finishes right after the first poll and says so on the open event stream.
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(Mutex::new(None));
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (up, at, count) = (done.clone(), finished.clone(), polls.clone());
+    let address = engine(Arc::new(move |request: &Request| {
+        match request.target.as_str() {
+            "/event" => Reply::Live(
+                up.clone(),
+                frames(&[json!({"id":"e1","type":"session.status","properties":{"sessionID":"s","status":{"type":"idle"}}})])
+                    .remove(0),
+            ),
+            "/session/s/prompt_async" => Reply::Json(json!({})),
+            "/session/s/message" => {
+                count.fetch_add(1, Ordering::SeqCst);
+                let finish = if up.load(Ordering::SeqCst) { "stop" } else { "tool-calls" };
+                Reply::Json(json!([{"info":{"id":"a","sessionID":"s","role":"assistant","finish":finish,"time":{"completed":1}},
+                    "parts":[{"id":"p","sessionID":"s","messageID":"a","type":"text","text":"Fertig"}]}]))
+            }
+            "/session/status" if up.load(Ordering::SeqCst) => Reply::Json(json!({})),
+            "/session/status" => {
+                *at.lock().unwrap() = Some(Instant::now());
+                up.store(true, Ordering::SeqCst);
+                Reply::Json(json!({"s":{"type":"busy"}}))
+            }
+            other => panic!("unexpected request {other}"),
+        }
+    }))
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let value = response(
+        &client(&address),
+        "s",
+        json!({}),
+        deadline,
+        true,
+        &Watch::default(),
+    )
+    .await
+    .unwrap();
+    let late = finished
+        .lock()
+        .unwrap()
+        .expect("the engine finished")
+        .elapsed();
+    assert_eq!(value["info"]["finish"], "stop");
+    assert!(late < Duration::from_millis(500), "{late:?}");
+    // The event brings the one poll forward; it does not add polls.
+    assert_eq!(polls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn revoked_stream_cannot_emit_a_later_result() {
     let state = Arc::new(Peer::default());
     let engine = client(&engine(peer(state.clone())).await);
@@ -251,7 +318,7 @@ async fn revoked_stream_cannot_emit_a_later_result() {
         ..Watch::default()
     };
     let deadline = Instant::now() + Duration::from_secs(4);
-    let error = response(&engine, "/session/s", json!({}), deadline, true, &watch)
+    let error = response(&engine, "s", json!({}), deadline, true, &watch)
         .await
         .unwrap_err();
     assert_eq!(error.0, StatusCode::FORBIDDEN);
@@ -268,7 +335,7 @@ async fn deadline_stops_a_live_stream() {
     let start = Instant::now();
     let error = response(
         &engine,
-        "/session/s",
+        "s",
         json!({}),
         start + Duration::from_millis(120),
         true,
@@ -327,7 +394,7 @@ async fn continuing_session_ignores_the_earlier_answer() {
     let watch = Watch::default();
     let deadline = Instant::now() + Duration::from_secs(6);
     let payload = json!({"messageID":"q2","parts":[{"type":"text","text":"Neue Frage"}]});
-    let value = response(&engine, "/session/s", payload, deadline, true, &watch)
+    let value = response(&engine, "s", payload, deadline, true, &watch)
         .await
         .unwrap();
     assert_eq!(value["info"]["id"], "a2");
@@ -359,7 +426,7 @@ async fn empty_reply_completes_only_for_a_named_prompt() {
         };
         let result = response(
             &engine,
-            "/session/s",
+            "s",
             payload,
             Instant::now() + Duration::from_millis(1500),
             true,
@@ -377,52 +444,81 @@ async fn empty_reply_completes_only_for_a_named_prompt() {
     }
 }
 
-/// An engine whose message queries are all refused (404): the structured prompt answers after a
-/// pause, `prompt_async` at once. The counter is the number of refused queries.
-fn refusing(count: Arc<AtomicUsize>) -> Arc<Handler> {
-    Arc::new(
-        move |request: &Request| match (request.method.as_str(), request.target.as_str()) {
-            ("POST", "/session/s/message") => Reply::Delayed(
-                Duration::from_millis(1500),
-                json!({"info":{"role":"assistant","time":{"completed":1},"structured":{"answer":"ok"}},"parts":[]}),
-            ),
-            ("POST", "/session/s/prompt_async") => Reply::Json(json!({})),
-            ("GET", "/session/s/message") => {
-                count.fetch_add(1, Ordering::SeqCst);
-                Reply::Raw(404, "application/json", vec![])
+/// A session that continues and that the engine compacts while it answers the new prompt: it goes on
+/// under user messages of its own.
+#[tokio::test]
+async fn a_reply_after_a_compaction_answers_the_prompt() {
+    for streaming in [true, false] {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let address = engine(Arc::new(move |request: &Request| {
+            let user = |id: &str, at: u32| json!({"info":{"id":id,"sessionID":"s","role":"user","time":{"created":at}},"parts":[]});
+            let reply = |id: &str, parent: &str, at: u32, finish: &str, text: &str| {
+                json!({"info":{"id":id,"sessionID":"s","role":"assistant","parentID":parent,"summary":id == "sum",
+                    "finish":finish,"time":{"created":at,"completed":at}},
+                    "parts":[{"id":format!("p{id}"),"sessionID":"s","messageID":id,"type":"text","text":text}]})
+            };
+            match request.target.as_str() {
+                "/event" => Reply::Raw(404, "application/json", b"{}".to_vec()),
+                "/session/s/prompt_async" => Reply::Json(json!({})),
+                "/session/s/message" => {
+                    let poll = polls.fetch_add(1, Ordering::SeqCst);
+                    let mut rows = vec![
+                        user("q1", 1),
+                        reply("a1", "q1", 2, "stop", "Alte Antwort"),
+                        user("q2", 3),
+                        reply("a2", "q2", 4, "tool-calls", "Ich sehe nach."),
+                        user("compaction", 5),
+                        reply("sum", "compaction", 6, "stop", "Zusammenfassung"),
+                    ];
+                    if poll >= 2 {
+                        rows.extend([user("continue", 7), reply("f", "continue", 8, "stop", "Fertig")]);
+                    }
+                    Reply::Json(json!(rows))
+                }
+                "/session/status" if polls.load(Ordering::SeqCst) < 2 => {
+                    Reply::Json(json!({"s":{"type":"busy"}}))
+                }
+                "/session/status" => Reply::Json(json!({})),
+                other => panic!("unexpected request {other}"),
             }
+        }))
+        .await;
+        let watch = Watch::default();
+        let value = response(
+            &client(&address),
+            "s",
+            json!({"messageID":"q2"}),
+            Instant::now() + Duration::from_secs(8),
+            streaming,
+            &watch,
+        )
+        .await
+        .unwrap();
+        assert_eq!(value["info"]["id"], "f", "streaming: {streaming}");
+        let shown = watch.values.lock().unwrap();
+        assert!(
+            shown
+                .iter()
+                .all(|v| !v.contains("Alte Antwort") && !v.contains("Zusammenfassung")),
+            "{shown:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_poll_ends_the_reply() {
+    // The polls decide completion: a refused one ends the reply.
+    let address = engine(Arc::new(|request: &Request| {
+        match (request.method.as_str(), request.target.as_str()) {
+            ("POST", "/session/s/prompt_async") => Reply::Json(json!({})),
+            ("GET", "/session/s/message") => Reply::Raw(404, "application/json", vec![]),
             other => panic!("unexpected request {other:?}"),
-        },
-    )
-}
-
-#[tokio::test]
-async fn a_failed_progress_poll_does_not_end_an_open_structured_prompt() {
-    let refused = Arc::new(AtomicUsize::new(0));
-    let engine = client(&engine(refusing(refused.clone())).await);
-    let payload = json!({"format":{"type":"json_schema","schema":{"type":"object"}}});
-    let value = response(
-        &engine,
-        "/session/s",
-        payload,
-        None::<Instant>,
-        false,
-        &Watch::default(),
-    )
-    .await
-    .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
-    assert_eq!(value["info"]["structured"]["answer"], "ok");
-    // The poll ran while the prompt was open, and failed.
-    assert!(refused.load(Ordering::SeqCst) >= 1);
-}
-
-#[tokio::test]
-async fn a_failed_poll_still_ends_a_prompt_async_reply() {
-    // Without the synchronous prompt the poll is the only channel: a refused one ends the reply.
-    let engine = client(&engine(refusing(Arc::default())).await);
+        }
+    }))
+    .await;
     let result = response(
-        &engine,
-        "/session/s",
+        &client(&address),
+        "s",
         json!({}),
         None::<Instant>,
         false,
@@ -447,7 +543,7 @@ async fn waiting_holds_completion() {
     let started = Instant::now();
     let value = response(
         &engine,
-        "/session/s",
+        "s",
         json!({"messageID":"q2"}),
         Instant::now() + Duration::from_secs(6),
         true,
@@ -460,6 +556,96 @@ async fn waiting_holds_completion() {
     assert_eq!(watch.asked.load(Ordering::SeqCst), 3);
     assert!(started.elapsed() >= Duration::from_secs(2));
     assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
+}
+
+/// An engine as with a model it does not know: it accepts the prompt and is idle at once; with
+/// `events` it reports an error. Its reply is there `answers_after` the engine started.
+fn failing(prompts: Arc<AtomicUsize>, events: bool, answers_after: Duration) -> Arc<Handler> {
+    let started = Instant::now();
+    Arc::new(move |request: &Request| match request.target.as_str() {
+        "/event" if !events => Reply::Raw(404, "application/json", b"{}".to_vec()),
+        "/event" => {
+            let error = |session: &str, message: &str| json!({"type":"session.error","properties":{"sessionID":session,"error":{"name":"UnknownError","data":{"message":message}}}});
+            Reply::Stream(
+                frames(&[
+                    error("s", "Model not found: p/none.\n    at chunk.js:1"),
+                    error("other", "FOREIGN"),
+                ]),
+                None,
+            )
+        }
+        "/session/s/prompt_async" => {
+            prompts.fetch_add(1, Ordering::SeqCst);
+            Reply::Raw(204, "application/json", vec![])
+        }
+        "/session/s/message" => {
+            let mut rows = vec![
+                json!({"info":{"id":"q","sessionID":"s","role":"user"},"parts":[{"type":"text","text":"Frage"}]}),
+            ];
+            if started.elapsed() >= answers_after {
+                rows.push(json!({"info":{"id":"a","sessionID":"s","role":"assistant","parentID":"q","finish":"stop","time":{"completed":1}},"parts":[{"id":"p","sessionID":"s","messageID":"a","type":"text","text":"Doch noch"}]}));
+            }
+            Reply::Json(json!(rows))
+        }
+        "/session/status" => Reply::Json(json!({})),
+        other => panic!("unexpected request {other}"),
+    })
+}
+
+/// One prompt against `failing`, with a deadline well beyond the reply loop's own patience.
+async fn failed_prompt(
+    events: bool,
+    answers_after: Duration,
+    watch: &Watch,
+) -> (Result<Value, Error>, usize) {
+    let prompts = Arc::new(AtomicUsize::new(0));
+    let engine = client(&engine(failing(prompts.clone(), events, answers_after)).await);
+    let result = response(
+        &engine,
+        "s",
+        json!({"messageID":"q"}),
+        Instant::now() + Duration::from_secs(45),
+        true,
+        watch,
+    )
+    .await;
+    (result, prompts.load(Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn an_engine_that_gives_up_ends_the_reply_with_what_it_said() {
+    let watch = Watch::default();
+    let started = Instant::now();
+    let (result, prompts) = failed_prompt(true, Duration::MAX, &watch).await;
+    assert_eq!(result.unwrap_err(), GAVE_UP);
+    // One window for desktop and server.
+    assert!((15..25).contains(&started.elapsed().as_secs()));
+    assert_eq!(
+        watch.said.lock().unwrap().as_deref(),
+        Some("Model not found: p/none.")
+    );
+    assert_eq!(prompts, 1);
+}
+
+#[tokio::test]
+async fn an_error_the_engine_got_over_does_not_cut_the_time_its_reply_has() {
+    let (result, prompts) = failed_prompt(true, Duration::from_secs(6), &Watch::default()).await;
+    assert_eq!(result.unwrap()["info"]["id"], "a");
+    assert_eq!(prompts, 1);
+}
+
+#[tokio::test]
+async fn waiting_for_the_user_is_not_giving_up() {
+    // A question stays open longer than the engine may be idle without a reply. Without an event
+    // stream the polls are a second apart, so it is held for more than 15 s.
+    let watch = Watch {
+        hold: AtomicUsize::new(18),
+        ..Watch::default()
+    };
+    let started = Instant::now();
+    let (result, _) = failed_prompt(false, Duration::from_secs(20), &watch).await;
+    assert_eq!(result.unwrap()["info"]["id"], "a");
+    assert!(started.elapsed() >= Duration::from_secs(20));
 }
 
 #[tokio::test]
@@ -491,7 +677,7 @@ async fn directory_page_and_limit_shape_every_request() {
     assert!(engine.health(Duration::from_secs(1)).await);
     response(
         &engine,
-        "/session/s",
+        "s",
         json!({"messageID":"m"}),
         Instant::now() + Duration::from_secs(4),
         true,
@@ -513,67 +699,114 @@ async fn directory_page_and_limit_shape_every_request() {
             "{method} {target} in {targets:?}"
         );
     }
-    let small = client(&address).limit(32);
+    let ask = |client: Client, path: &'static str| async move {
+        client.setup_call(Method::GET, path, None).await
+    };
+    // The answer limit.
     assert_eq!(
-        small
-            .request(lumen_engine::Method::GET, "/large", None)
-            .await
-            .unwrap_err(),
+        ask(client(&address).limit(32), "/large").await.unwrap_err(),
         FAILED
     );
     assert!(
-        client(&address)
-            .request(lumen_engine::Method::GET, "/large", None)
+        ask(client(&address), "/large")
             .await
+            .unwrap()
+            .json()
             .is_ok()
     );
-    let plain = client(&address);
+    // Any answer comes as it is; only a successful one with API data reads as JSON.
     assert_eq!(
-        plain
-            .call(lumen_engine::Method::GET, "/refused", None)
-            .await
-            .unwrap(),
-        (
-            StatusCode::NOT_FOUND,
-            json!({"data":{"message":"Session not found"}})
-        )
+        ask(client(&address), "/refused").await.unwrap(),
+        Answer {
+            path: "/refused".into(),
+            status: StatusCode::NOT_FOUND,
+            content_type: "application/json".into(),
+            body: br#"{"data":{"message":"Session not found"}}"#.to_vec(),
+        }
     );
+    for (path, status) in [
+        ("/refused", StatusCode::NOT_FOUND),
+        ("/html", StatusCode::INTERNAL_SERVER_ERROR),
+        ("/html-ok", StatusCode::OK),
+    ] {
+        let answer = ask(client(&address), path).await.unwrap();
+        assert_eq!(
+            (answer.status, answer.json()),
+            (status, Err(FAILED)),
+            "{path}"
+        );
+        assert!(!answer.body.is_empty(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn each_call_has_its_method_address_and_body() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let address = engine(Arc::new(move |request: &Request| {
+        record.lock().unwrap().push(format!(
+            "{} {} {}",
+            request.method, request.target, request.body
+        ));
+        Reply::Json(json!({}))
+    }))
+    .await;
+    let e = client(&address);
+    // An id stays one segment of its address.
+    let odd = "a/b?c";
+    for answer in [
+        e.sessions(200).await,
+        e.create_session(json!({"title":"t"})).await,
+        e.session("ses_a-1").await,
+        e.session(odd).await,
+        e.session_usage("ses_1").await,
+        e.abort_session("ses_1").await,
+        e.delete_session("ses_1").await,
+        e.session_status().await,
+        e.messages("ses_1", None).await,
+        e.messages("ses_1", Some(6)).await,
+        e.replace_part("ses_1", "msg_1", "prt_1", json!({"id":"prt_1"}))
+            .await,
+        e.permissions().await,
+        e.reply_permission("per_1", true).await,
+        e.reply_permission("per_1", false).await,
+        e.questions().await,
+        e.answer_question("que_1", json!([["Ja"]])).await,
+        e.reject_question("que_1").await,
+        e.mcp().await,
+        e.skills().await,
+        e.providers().await,
+        e.config().await,
+        e.config_providers().await,
+    ] {
+        assert_eq!(answer.unwrap().json(), Ok(json!({})));
+    }
     assert_eq!(
-        plain
-            .call(lumen_engine::Method::GET, "/html", None)
-            .await
-            .unwrap(),
-        (StatusCode::INTERNAL_SERVER_ERROR, Value::Null)
-    );
-    assert_eq!(
-        plain
-            .call(lumen_engine::Method::GET, "/html-ok", None)
-            .await
-            .unwrap_err(),
-        FAILED
-    );
-    assert_eq!(
-        plain
-            .request(lumen_engine::Method::GET, "/refused", None)
-            .await
-            .unwrap_err(),
-        FAILED
-    );
-    // `raw` hands over any answer as it came, for the desktop's diagnosis.
-    let (status, kind, body) = plain
-        .raw(lumen_engine::Method::GET, "/html-ok", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        (status, kind.starts_with("text/html"), body.is_empty()),
-        (StatusCode::OK, true, false)
-    );
-    assert_eq!(
-        small
-            .raw(lumen_engine::Method::GET, "/large", None)
-            .await
-            .unwrap_err(),
-        FAILED
+        *seen.lock().unwrap(),
+        [
+            r#"GET /session?limit=200 "#,
+            r#"POST /session {"title":"t"}"#,
+            r#"GET /session/ses_a-1 "#,
+            r#"GET /session/a%2Fb%3Fc "#,
+            r#"GET /api/session/ses_1 "#,
+            r#"POST /session/ses_1/abort {}"#,
+            r#"DELETE /session/ses_1 "#,
+            r#"GET /session/status "#,
+            r#"GET /session/ses_1/message "#,
+            r#"GET /session/ses_1/message?limit=6 "#,
+            r#"PATCH /session/ses_1/message/msg_1/part/prt_1 {"id":"prt_1"}"#,
+            r#"GET /permission "#,
+            r#"POST /permission/per_1/reply {"reply":"once"}"#,
+            r#"POST /permission/per_1/reply {"reply":"reject"}"#,
+            r#"GET /question "#,
+            r#"POST /question/que_1/reply {"answers":[["Ja"]]}"#,
+            r#"POST /question/que_1/reject {}"#,
+            r#"GET /mcp "#,
+            r#"GET /skill "#,
+            r#"GET /provider "#,
+            r#"GET /config "#,
+            r#"GET /config/providers "#,
+        ]
     );
 }
 

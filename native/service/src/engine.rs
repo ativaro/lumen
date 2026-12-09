@@ -652,7 +652,7 @@ pub struct Engines {
     pub active_turns: crate::self_info::ActiveTurns,
 }
 
-/// The compaction plugin is written next to the socket, so every engine loads the crate's copy;
+/// The crate's plugin is written next to the socket, so every engine loads the crate's copy;
 /// the answer is its file URL.
 pub fn plugin(folder: &Path) -> Result<String, String> {
     let path = folder.join("lumen-continuity.mjs");

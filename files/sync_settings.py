@@ -5,12 +5,12 @@ import time
 from pathlib import Path
 
 import lumen_connect as connector
+import sync_identity
 from lumen_i18n import tr
 from lumen_store import Store
 
 
 def prepare_connection():
-    from sync_identity import prepare
     import memory_sync, drive_sync
     store = Store()
     connector.ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -18,10 +18,10 @@ def prepare_connection():
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = connector.read_config()
         if config.get('sync_binding'):
-            return prepare(config, [])
+            return sync_identity.prepare(config, [])
         aliases = [(['memory'], memory_sync.connection_scope(config)),
                    (['drive'], drive_sync.scope(config))]
-        prepared = prepare(config, aliases)
+        prepared = sync_identity.prepare(config, aliases)
         if connector.read_config() != config: raise ValueError("Connection changed during setup")
         connector.save_private(connector.CONFIG, json.dumps(prepared))
         return prepared
@@ -33,8 +33,12 @@ def snapshot():
     memory = store.setting('memory/sync-choice', {})
     memory_state = store.setting('memory/server-sync/'+memory.get('scope', ''), {})
     connection_error = False
+    notice = ''
     try:
-        server = connector.read_config()['server']
+        config = connector.read_config()
+        server = config['server']
+        if sync_identity.outdated(config):
+            notice = str(sync_identity.Outdated())
     except FileNotFoundError:
         server = ''
     except (OSError, ValueError):
@@ -52,9 +56,12 @@ def snapshot():
         row['status'] = state_label(row)
     rows['drive'] = [dict(id=r['id'], name=Path(r['path']).name, enabled=r['enabled'],
                           status=r.get('status', ''), conflicts=len(r.get('conflicts', {})),
-                          skipped=len(r.get('errors', [])), last_sync=r.get('last_sync', 0))
+                          skipped=len(r.get('errors', [])), last_sync=r.get('last_sync', 0),
+                          **({'notice': str(drive_sync.reconnect_required())} if drive_sync.outdated(r) else {}))
                      for r in drive_sync.read()['roots']]
     rows['server'] = server
+    if notice:
+        rows['notice'] = notice
     if connection_error:
         rows['connection_error'] = True
     return rows
@@ -104,6 +111,10 @@ def sync_now(progress=lambda text: None, manual=False):
     except Exception as error:
         for name in ('memory','preferences'):
             store.set_setting('sync/report/'+name, dict(time=time.time(),ok=False,error=type(error).__name__))
+        if isinstance(error, sync_identity.Outdated):
+            # The background pass stops here; without a notice nobody would learn why.
+            from lumen_notifications import report as notify
+            notify('Lumen Synchronisation','memory',True,tr('Abgleich braucht Aufmerksamkeit'),str(error),target='app:settings')
         raise
     from preferences_sync import synchronize as preferences
     def drive():

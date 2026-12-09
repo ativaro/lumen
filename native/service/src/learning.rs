@@ -1017,7 +1017,7 @@ async fn local(
     let outcome = async {
         let spec = Spec::of(request, t).map_err(|_| ())?;
         let engine = engines.get(&spec, t).await.map_err(|_| ())?;
-        let config = crate::turn::ask(&engine, "/config", t).await.map_err(|_| ())?;
+        let config = crate::turn::ask(&engine, engine.client.config(), t).await.map_err(|_| ())?;
         let prepared = event.prepared.clone();
         let fresh = blocking(request, move |store, ctx| {
             Ok(same(&recall::stamp(store, ctx)?, get(&prepared, "stamp").unwrap_or(&Py::None)))

@@ -83,6 +83,10 @@ class Drive(QDialog):
         self.roots.setAccessibleName(tr("Synchronisierte Ordner"))
         self.roots.currentTextChanged.connect(self.roots.setToolTip)
         outer.addWidget(self.roots)
+        self.notice = QLabel()
+        self.notice.setWordWrap(True)
+        self.notice.hide()
+        outer.addWidget(self.notice)
         commands = QHBoxLayout()
         for title, fn, icon in [
             (tr("Jetzt abgleichen"), self.sync_now, "view-refresh"),
@@ -365,7 +369,10 @@ class Drive(QDialog):
         previous = self.roots.currentData()
         self.roots.blockSignals(True)
         self.roots.clear()
-        for root in sync.read()["roots"]:
+        roots = sync.read()["roots"]
+        self.notice.setVisible(any(map(sync.outdated, roots)))
+        self.notice.setText(str(sync.reconnect_required()))
+        for root in roots:
             title = (
                 Path(root["path"]).name
                 + " · "
