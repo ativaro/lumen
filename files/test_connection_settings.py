@@ -39,6 +39,28 @@ class ConnectionPaths(SettingsFixture):
         self.dialog.show()
         self.app.processEvents()
 
+    def test_paired_only_has_a_guarded_account_link_and_no_management_target(self):
+        self.request.return_value = dict(STATUS, name='Verwalter', account_role='admin', can_create=True)
+        d = self.dialog
+        d.open_page(d.server_page)
+        view = d.connection
+        settle(view)
+        self.assertEqual(view.role.text(), 'Rolle unbekannt')
+        self.assertEqual(view.account.text(), 'Konto im Browser öffnen')
+        self.assertTrue(view.account.isVisible())
+        with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+            view.account.click()
+            self.assertEqual(browser.call_args.args[0].toString(), SERVER + '/?app=settings&section=general')
+            self.read.return_value = dict(CONFIG, device_id='bbbbbbbb-1111-2222-3333-444444444444')
+            view.account.click()
+            self.assertEqual(browser.call_count, 1)
+        for term in ('Personen und Rollen', 'People and roles'):
+            self.assertFalse(matching_pages(term))
+            d.nav_search.setText(term)
+            self.assertFalse(d.navigation.hits)
+        self.assertTrue(all(c.args[1:] == ('/bridge/connection',) for c in self.request.call_args_list))
+        self.initialize.assert_not_called()
+
     def test_keyboard_and_global_search_open_local_dialogs_only_on_activation(self):
         d = self.dialog
         self.request.assert_not_called()

@@ -9,7 +9,7 @@ import sys
 import urllib.error
 from uuid import UUID
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -947,7 +947,8 @@ def open_server_page(page, status, expected=None):
         config = client.read_config()
         if expected is not None and any(config.get(k) != expected.get(k) for k in ("server", "device_id", "token")):
             raise ValueError
-        path = {"home": "", "connections": "/?app=settings&section=connections",
+        path = {"home": "", "account": "/?app=settings&section=general",
+                "connections": "/?app=settings&section=connections",
                 "provider": "/?app=settings&section=provider",
                 "usage": "/?app=settings&section=provider#tokenverbrauch",
                 "notifications": "/?app=settings&section=notifications",
@@ -965,13 +966,16 @@ def open_server_page(page, status, expected=None):
 class ConnectionDialog(QDialog):
     """Direct entry from Drive, the app dialogs and --status."""
 
-    def __init__(self, parent=None):
+    reactivated = Signal()
+
+    def __init__(self, parent=None, *, app_binding=None):
         super().__init__(parent)
         from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
         from window_geometry import fit
 
+        self._first_activation = True
         self.setWindowTitle(t("Lumen · Serververbindung", "Lumen · Server connection"))
-        fit(self, (960, 780))
+        fit(self, (600, 440) if app_binding else (960, 780))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         layout.setSpacing(PAGE_SPACING)
@@ -979,13 +983,29 @@ class ConnectionDialog(QDialog):
         area = QScrollArea()
         area.setWidgetResizable(True)
         area.setFrameShape(QFrame.NoFrame)
-        self.panel = ConnectionPanel(self)
+        if app_binding:
+            self.panel = ConnectionIdentity(self)
+            self.panel.status.setText(parent.windowTitle())
+            self.panel.identity.setText(f"{app_binding.origin} · {app_binding.device}")
+            self.panel.set_role(loading=True)
+            self.panel.layout().addStretch()
+        else:
+            self.panel = ConnectionPanel(self)
         area.setWidget(self.panel)
         layout.addWidget(area)
         close = QPushButton(t("Schließen", "Close"))
         close.clicked.connect(self.reject)
         layout.addWidget(close, 0, Qt.AlignRight)
-        self.panel.refresh()
+        if not app_binding:
+            self.panel.refresh()
+
+    def event(self, event):
+        if event.type() == QEvent.WindowActivate:
+            # Showing the dialog already starts a read.
+            if not self._first_activation:
+                self.reactivated.emit()
+            self._first_activation = False
+        return super().event(event)
 
     def reject(self):
         if not self.panel.busy():
@@ -998,18 +1018,12 @@ class ConnectionDialog(QDialog):
             super().closeEvent(event)
 
 
-class ConnectionPanel(QWidget):
-    """The same connection controls in settings and in the direct status window."""
+class ConnectionIdentity(QWidget):
+    """The app dialog only shows this part. It never reads or changes device grants."""
 
-    def __init__(self, parent, show_sync=None):
+    def __init__(self, parent):
         super().__init__(parent)
-        from PySide6.QtWidgets import QComboBox, QMenu, QTabWidget
-        from desktop_design import PAGE_MARGIN, PAGE_SPACING
-
         self.worker = None
-        self.config = None
-        self.choosers = set()
-        self.embedded = show_sync is not None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -1020,6 +1034,58 @@ class ConnectionPanel(QWidget):
         self.identity.setObjectName("settingsDescription")
         layout.addWidget(self.identity)
         self.status.setAccessibleName(t("Verbindungsstatus", "Connection status"))
+        self.role_title = label(t("Rolle auf diesem Server", "Role on this server"))
+        self.role_title.setObjectName("settingsSectionTitle")
+        layout.addWidget(self.role_title)
+        self.role = label("")
+        layout.addWidget(self.role)
+        self.grants = label(t("Auf diesem Gerät gelten deine Gerätefreigaben.",
+                              "Your device permissions apply on this device."))
+        self.grants.setObjectName("settingsDescription")
+        layout.addWidget(self.grants)
+        self.account = QPushButton(t("Konto im Browser öffnen", "Open account in browser"))
+        self.account.setAutoDefault(False)
+        layout.addWidget(self.account, 0, Qt.AlignLeft)
+        self.account_hint = label(t("Prüfe im Browser Name und Server. Dort kann ein anderes Konto angemeldet sein.",
+                                    "Check your name and server in the browser. A different account may be signed in."))
+        self.account_hint.setObjectName("settingsDescription")
+        layout.addWidget(self.account_hint)
+
+    def set_role(self, role=None, *, loading=False, connected=True):
+        if loading:
+            text = t("Wird geladen …", "Loading …")
+        elif role == "admin":
+            text = t("Verwalter · Personen und Rollen verwaltest du im Web.",
+                     "Administrator · Manage people and roles on the web.")
+        elif role == "member":
+            text = t("Mitglied · Du kannst eigene und für dich freigegebene Inhalte nutzen.",
+                     "Member · You can use your own content and content shared with you.")
+        else:
+            text = t("Rolle unbekannt", "Role unknown")
+        self.role.setText(text)
+        self.role.setAccessibleName(self.role_title.text() + " · " + text)
+        self.grants.setVisible(connected)
+        for widget in (self.account, self.account_hint):
+            widget.setVisible(connected and not loading and role is None)
+
+    def busy(self):
+        return self.worker is not None and self.worker.isRunning()
+
+
+class ConnectionPanel(ConnectionIdentity):
+    """The same connection controls in settings and in the direct status window."""
+
+    def __init__(self, parent, show_sync=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QComboBox, QMenu, QTabWidget
+        from desktop_design import PAGE_MARGIN, PAGE_SPACING
+
+        self.config = None
+        self.choosers = set()
+        self.embedded = show_sync is not None
+        self.account.clicked.connect(lambda: self.open_browser("account"))
+        self.set_role(connected=False)
+        layout = self.layout()
         heading = label(t("Auf diesem Rechner", "On this computer"))
         heading.setObjectName("settingsSectionTitle")
         layout.addWidget(heading)
@@ -1113,10 +1179,8 @@ class ConnectionPanel(QWidget):
         if self.embedded:
             self.refresh()
 
-    def busy(self):
-        return self.worker is not None and self.worker.isRunning()
-
     def set_connected(self, connected):
+        self.set_role(connected=connected)
         self.browser.setEnabled(connected)
         self.disconnect_button.setEnabled(connected)
         self.system_access_button.setEnabled(connected)
@@ -1290,13 +1354,8 @@ class ConnectionPanel(QWidget):
         self.status.setText(t("Verbindung wird geprüft …", "Checking connection …"))
         self.refresh_button.setEnabled(False)
 
-        def connection_status():
-            # Opening a page via settings search must never initialize or change a grant.
-            if not self.embedded:
-                client.initialize_system_access(self.config)
-            return client.request(self.config, "/bridge/connection")
-
-        self.worker = Worker(connection_status, self)
+        # Looking at a connection must never initialize or change a grant.
+        self.worker = Worker(lambda: client.request(self.config, "/bridge/connection"), self)
         self.worker.finished.connect(self.loaded)
         self.worker.start()
 

@@ -11,7 +11,7 @@ import time
 from urllib.parse import urlsplit
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, QDateTime, QFileSystemWatcher, Signal, QLockFile, Slot, QSettings
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QAction, QPalette
 from PySide6.QtNetwork import QNetworkCookie, QSslCertificate
 from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QLabel, QPushButton, QStackedWidget, QMessageBox
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
@@ -277,6 +277,8 @@ class ServerAppWindow(QMainWindow):
         self._live = self._loaded = self._disposed = self._closing = False
         self._generation = 0; self._worker = None; self._temporary = None
         self._opening_link=False
+        self._role_dialog = None
+        self._role_pending = False
         self._cancelled_link=None
         self._gui_thread=threading.get_ident();self._import_destroyed=threading.Event()
         self.destroyed.connect(self._import_destroyed.set)
@@ -369,9 +371,13 @@ class ServerAppWindow(QMainWindow):
         if self._binding.app=='code':
             from server_code_host import install
             install(self, root)
-        if self._binding.app=='notes':
-            from server_notes_links import install
-            install(self)
+        from lumen_i18n import tr
+        self.connection_action = QAction(tr('Serververbindung'), self)
+        self.connection_action.setShortcut('Ctrl+,')
+        self.connection_action.triggered.connect(self._show_connection)
+        self.addAction(self.connection_action)
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._context_menu)
         settings = self.page.settings()
         for name in ('LocalContentCanAccessRemoteUrls','LocalContentCanAccessFileUrls','JavascriptCanOpenWindows',
                      'JavascriptCanAccessClipboard','JavascriptCanPaste','PluginsEnabled','HyperlinkAuditingEnabled',
@@ -516,6 +522,57 @@ class ServerAppWindow(QMainWindow):
             self.verify(ready=opened,failed=done)
         check()
 
+    def _context_menu(self, point):
+        from desktop_design import MENU_STYLE
+        if self._disposed or self._closing:
+            return
+        menu = self.view.createStandardContextMenu()
+        menu.setStyleSheet(MENU_STYLE)
+        if self._binding.app == 'notes':
+            from server_notes_links import controller
+            controller(self).add_to_menu(menu)
+        menu.addSeparator()
+        menu.addAction(self.connection_action)
+        menu.exec(self.view.mapToGlobal(self.view.rect().center() if point.x() < 0 else point))
+        if not is_deleted(menu):
+            menu.deleteLater()
+
+    def _show_connection(self):
+        from lumen_connect_gui import ConnectionDialog, open_server_page
+        if self._disposed or self._closing or not self._live or not self._loaded:
+            return
+        if self._role_dialog is not None:
+            self._role_dialog.activateWindow()
+            return
+        dialog = ConnectionDialog(self, app_binding=self._binding)
+        self._role_dialog = dialog
+
+        def open_account():
+            if self._pilot_current():
+                open_server_page('account', dialog.panel.status, self.session._config)
+
+        def closed():
+            self._role_pending = False
+            self._role_dialog = None
+            dialog.deleteLater()
+
+        dialog.panel.account.clicked.connect(open_account)
+        dialog.finished.connect(closed)
+        dialog.reactivated.connect(self._refresh_role)
+        dialog.open()
+        self._refresh_role()
+
+    def _refresh_role(self):
+        # A return during a poll supersedes its result. Keep just one follow-up in the same queue.
+        if self._role_dialog is None or self._closing or self._disposed:
+            return
+        if not self._live or not self._cookie_valid() or not self._pilot_current():
+            self._role_dialog.panel.set_role(connected=False)
+            return
+        self._role_pending = self._worker is not None
+        if not self._role_pending:
+            self.verify()
+
     def verify(self, *, reconnect=False, ready=None, failed=None):
         def unavailable():
             if failed is not None:failed()
@@ -530,10 +587,21 @@ class ServerAppWindow(QMainWindow):
         generation = self._generation
         self.retry.setEnabled(False)
         connection=self._pilot_connection
+        dialog = self._role_dialog
+        session = self.session
+        session_generation = session._generation
+        role = None
+
+        def display_role(value):
+            nonlocal role
+            role = value
+
         def check():
             if connection is not None and _connection()[1]!=connection:raise SessionError('connection')
-            if reconnect and not self.session.has_cookie and not self.session.can_renew:self.session.connect()
-            else:self.session.check()
+            if reconnect and not session.has_cookie and not session.can_renew:
+                session.connect()
+            else:
+                session.check(display_role=display_role if dialog is not None else None)
             if connection is not None and _connection()[1]!=connection:raise SessionError('connection')
         worker = Call(check,self);self._worker = worker
         def finished():
@@ -541,10 +609,15 @@ class ServerAppWindow(QMainWindow):
             def available():
                 nonlocal notified
                 notified=True
+                if dialog is not None and dialog is self._role_dialog and not self._role_pending:
+                    current = session is self.session and session_generation == session._generation
+                    dialog.panel.set_role(role if current else None)
                 if ready is not None:ready()
             try:self._verified(worker,generation,available)
             finally:
                 if not notified:unavailable()
+                if self._role_pending:
+                    self._refresh_role()
         worker.finished.connect(finished);worker.start()
 
     def _verified(self, worker, generation, ready=None):
@@ -753,6 +826,9 @@ class ServerAppWindow(QMainWindow):
             QWebEngineScript.ScriptWorldId.ApplicationWorld,captured)
 
     def block(self, reason='offline'):
+        if self._role_dialog is not None:
+            self._role_pending = False
+            self._role_dialog.panel.set_role(connected=False)
         if self._disposed or self._closing:return
         self._cancel_theme()
         self._invalidate_import('session')
@@ -786,6 +862,8 @@ class ServerAppWindow(QMainWindow):
         if self._disposed:event.accept();return
         self._cancel_theme()
         event.ignore()
+        if self._role_dialog is not None:
+            self._role_dialog.reject()
         self._invalidate_import('closed')
         if self._import_running:
             self._import_close=True;self._generation+=1;self.timer.stop()

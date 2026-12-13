@@ -172,6 +172,15 @@ def ask(request, timeout=3, limit=2 * MAX_INPUT, payload=b''):
     return exchange(binary, path, request, deadline, limit, payload)
 
 
+def account_role(user, seat):
+    """Display field only. Keep session credentials and personal data out of the request."""
+    try:
+        return ask({'op': 'desktop.account_role', 'seat': seat,
+                    'user': {'account_role': user.get('account_role')}}).get('role')
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def seat_proof():
     """The proof of the running service that a request for the person's own seat key carries
     (native/service/src/seat.rs): a private file of the service's runtime folder, new at every start. The service

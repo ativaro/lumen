@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QDialog,QDialogButtonBox,QListWidget,QListWidgetIt
 from interop_data import Registry,validate_ref
 from interop_dialogs import run_job
 from interop_open import open_url
-from desktop_design import AppHeader,MENU_STYLE,PAGE_MARGIN,PAGE_SPACING
+from desktop_design import AppHeader,PAGE_MARGIN,PAGE_SPACING
 from lumen_i18n import tr
 from lumen_qt import is_deleted
 import drive_references as drive
@@ -168,20 +168,17 @@ class Links(QObject):
     def __init__(self,window):
         super().__init__(window);self.window=window;self.pending=False
 
-    def menu(self,point):
-        w=self.window
-        if w._disposed or w._closing or self.pending:return
-        menu=w.view.createStandardContextMenu();menu.setStyleSheet(MENU_STYLE)
-        menu.addSeparator();action=menu.addAction(tr('Dateiverweise in Lumen Files …'))
+    def add_to_menu(self, menu):
+        w = self.window
+        menu.addSeparator()
+        action = menu.addAction(tr('Dateiverweise in Lumen Files …'))
         action.setObjectName('lumen-notes-file-references')
-        action.setEnabled(w._live and w._loaded and w.session.usable and not w._import_running)
-        chosen=menu.exec(w.view.mapToGlobal(w.view.rect().center() if point.x()<0 else point))
-        if not is_deleted(menu):menu.deleteLater()
-        if chosen is action and not is_deleted(w) and not w._disposed and not w._closing:self.current_sources()
+        action.setEnabled(w._live and w._loaded and w.session.usable and not w._import_running and not self.pending)
+        action.triggered.connect(self.current_sources)
 
     def current_sources(self):
         w=self.window
-        if self.pending or w._import_running or w._worker is not None:return
+        if w._disposed or w._closing or self.pending or w._import_running or w._worker is not None:return
         from server_app_window import _connection
         try:
             context=Context(w,w.page,w.profile,w.view,w.session,w._binding,w._generation,w.session._generation,
@@ -257,9 +254,3 @@ class Links(QObject):
 def controller(window):
     if not hasattr(window,'_notes_link_controller'):window._notes_link_controller=Links(window)
     return window._notes_link_controller
-
-
-def install(window):
-    value=controller(window)
-    window.view.setContextMenuPolicy(Qt.CustomContextMenu)
-    window.view.customContextMenuRequested.connect(value.menu)

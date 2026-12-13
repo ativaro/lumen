@@ -480,6 +480,17 @@ fn respond(memory: &mut memory::Memory, build: &str, request: Option<Value>) -> 
     match request.remove("op").as_ref().and_then(Value::as_str) {
         Some("hello") => (json!({"v": VERSION, "build": build}), false),
         Some("quit") => (json!({"v": VERSION}), true),
+        Some("desktop.account_role") => {
+            // Only a display value from an already verified app profile. Never a permission.
+            let role = match (
+                request["seat"].as_str(),
+                request["user"]["account_role"].as_str(),
+            ) {
+                (Some("used"), Some(role @ ("admin" | "member"))) => Some(role),
+                _ => None,
+            };
+            (json!({"v":VERSION, "role":role}), false)
+        }
         Some("pairing.read") => {
             let mut answer = engine::read_pairing(&request);
             answer["v"] = json!(VERSION);
@@ -685,6 +696,38 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_role_is_display_only_and_needs_a_personal_ticket_and_known_value() {
+        let mut memory = memory::Memory::new();
+        let mut role = |seat: &str, user: Value| {
+            let request = json!({"v":1, "op":"desktop.account_role", "seat":seat, "user":user});
+            let (answer, quit) = respond(&mut memory, "build", Some(request));
+            assert!(!quit);
+            assert!(answer.get("role").is_some());
+            answer["role"].clone()
+        };
+        for name in ["admin", "member"] {
+            let user = json!({"account_role":name});
+            assert_eq!(role("used", user.clone()), name);
+            for seat in ["missing", "rejected", ""] {
+                assert_eq!(role(seat, user.clone()), Value::Null);
+            }
+        }
+        let old = json!({"admin":false,"can_create":true,"name":"admin","capabilities":["notes"]});
+        assert_eq!(role("used", old), Value::Null);
+        for invalid in [
+            json!(null),
+            json!(false),
+            json!(1),
+            json!(["admin"]),
+            json!({}),
+            json!("owner"),
+            json!("Admin"),
+        ] {
+            assert_eq!(role("used", json!({"account_role":invalid})), Value::Null);
+        }
+    }
 
     #[test]
     fn another_protocol_version_gets_an_error_and_nothing_is_done() {

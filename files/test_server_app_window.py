@@ -17,7 +17,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QUrl, QPoint, QDateTime, QTimer, QThread, QFileSystemWatcher, QSettings
+from PySide6.QtCore import QEvent, Qt, QUrl, QPoint, QDateTime, QTimer, QThread, QFileSystemWatcher, QSettings
 from PySide6.QtNetwork import QNetworkCookie
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QFileDialog, QDialog, QLineEdit, QComboBox
@@ -130,12 +130,16 @@ class PrivateHostFixture(unittest.TestCase):
                             or self.headers.get('Origin')!=cls.origin or self.headers.get('Authorization')):status=403
                     cookie=True;data=dict(user_id=USER,device_id=DEVICE,app=cls.app_kind,access='read',csrf='fixture',
                                           expires=(datetime.now(timezone.utc)+timedelta(seconds=899)).isoformat())
+                elif self.path=='/bridge/connection':
+                    data=dict(name='Demo', capabilities=['notes'], tasks=[], backup=None, memory=None)
                 elif self.path=='/api/me':
+                    profile = cls.profile_fields.copy()
                     if cls.hold_check:
                         cls.check_started.set();cls.release_check.wait(timeout=10)
                     status=403 if cls.revoked or 'lumen_session='+'c'*43 not in self.headers.get('Cookie','') else 200
                     data=dict(user=dict(id=USER,device_id=DEVICE,desktop_app=cls.app_kind,device_kind='desktop',
                                         capabilities=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos'}[cls.app_kind]],admin=False,csrf='fixture'))
+                    data['user'].update(profile)
                 elif self.path=='/api/note-drafts/tags':data=dict(body=body['body'],tags=[])
                 elif self.path=='/api/translate':
                     if cls.hold_write:
@@ -172,6 +176,7 @@ class PrivateHostFixture(unittest.TestCase):
         cls.app.processEvents();cls.temp.cleanup()
 
     def setUp(self):
+        type(self).profile_fields={}
         type(self).app_kind='compose';type(self).hold_check=False
         type(self).preview_document=None;type(self).ticket_bearers=[]
         self.pair();self.addCleanup(shutil.rmtree,lumen_connect.CONFIG.parent,True)
@@ -240,6 +245,144 @@ class PrivateHostFixture(unittest.TestCase):
                        "field.dispatchEvent(new Event('input',{bubbles:true}))")
         captured=[];window._capture(lambda:captured.append(True));self.wait(lambda:bool(captured))
         self.assertIn('Own unsaved Notes text',window.session.draft(window._binding))
+
+
+class AccountRoleTest(PrivateHostFixture):
+    def open_connection(self, window):
+        from lumen_connect_gui import ConnectionDialog
+        action = next((a for a in window.actions() if a.text() == 'Serververbindung'), None)
+        self.assertIsNotNone(action)
+        action.trigger()
+        dialog = window.findChild(ConnectionDialog)
+        self.assertTrue(dialog.isVisible())
+        return dialog
+
+    def test_personal_notes_and_separate_dialog_keep_one_ticket_and_separate_roles(self):
+        from lumen_connect_gui import ConnectionDialog
+        from PySide6.QtWidgets import QCheckBox, QPushButton
+        self.profile_fields.update(account_role='admin')
+        window = self.import_window(drive=False, pilot=True, app='notes')
+        self.assertEqual(window.session.seat, 'used')
+        cookie = window.session.web_cookie()
+        def pairing():
+            return {p.name:p.read_bytes() for p in lumen_connect.CONFIG.parent.iterdir() if p.is_file()}
+        before = pairing()
+        with patch.object(lumen_connect, 'initialize_system_access') as initialize:
+            other = ConnectionDialog()
+            other.show()
+            self.addCleanup(other.close)
+            self.wait(lambda: other.panel.refresh_button.isEnabled())
+            dialog = self.open_connection(window)
+            panel = dialog.panel
+            self.wait(lambda: panel.role.text().startswith('Verwalter'))
+            self.assertEqual(panel.role.text(), 'Verwalter · Personen und Rollen verwaltest du im Web.')
+            self.assertIn(self.origin, panel.identity.text())
+            self.assertFalse(dialog.findChildren(QCheckBox))
+            self.assertEqual([b.text() for b in dialog.findChildren(QPushButton) if b.isVisible()], ['Schließen'])
+            self.assertEqual(other.panel.role.text(), 'Rolle unbekannt')
+            self.assertTrue(other.panel.account.isVisible())
+            self.assertTrue(window.session.usable and window._live)
+            self.assertEqual(window.session.web_cookie(), cookie)
+            self.assertEqual(len(self.ticket_bearers), 1)
+            self.assertEqual([c['path'] for c in self.calls[self.import_call_start:] if c['method'] != 'GET'],
+                             ['/bridge/apps/session-ticket', '/api/auth/desktop/exchange'])
+            initialize.assert_not_called()
+            self.assertTrue(before == pairing())
+
+    def test_open_reads_once_and_unknown_profile_fits_the_dialog(self):
+        from PySide6.QtWidgets import QScrollArea
+        window = self.import_window(drive=False, pilot=True, app='notes')
+        start = len(self.calls)
+        dialog = self.open_connection(window)
+        self.wait(lambda: dialog.panel.role.text() == 'Rolle unbekannt')
+        self.app.processEvents()
+        reads = [c for c in self.calls[start:] if c['path'] == '/api/me']
+        with self.subTest('opening the window and its first activation are one read'):
+            self.assertEqual(len(reads), 1)
+        with self.subTest('browser account hint fits at default size'):
+            self.assertEqual(dialog.findChild(QScrollArea).verticalScrollBar().maximum(), 0)
+        for invalid in [None, False, 1, ['admin'], {}, 'owner']:
+            self.profile_fields.update(account_role=invalid)
+            window.verify()
+            self.wait(lambda: window._worker is None)
+            self.assertEqual(dialog.panel.role.text(), 'Rolle unbekannt')
+            self.assertTrue(window.session.usable)
+
+    def test_foreground_supersedes_pending_answer_and_refresh_does_not_flicker(self):
+        window = self.import_window(drive=False, pilot=True, app='notes')
+        type(self).hold_check = True
+        self.profile_fields.update(account_role='admin')
+        dialog = self.open_connection(window)
+        self.wait(self.check_started.is_set)
+        role = dialog.panel.role
+        self.assertEqual(role.text(), 'Wird geladen …')
+        seen = []
+        original = role.setText
+        with patch.object(role, 'setText', side_effect=lambda text: (seen.append(text), original(text))[-1]):
+            self.profile_fields.update(account_role='member')
+            QApplication.sendEvent(dialog, QEvent(QEvent.WindowActivate))
+            self.release_check.set()
+            self.wait(lambda: role.text().startswith('Mitglied'))
+        self.assertFalse(any('Verwalter' in text for text in seen))
+        member = 'Mitglied · Du kannst eigene und für dich freigegebene Inhalte nutzen.'
+        self.assertEqual(role.text(), member)
+        self.wait(lambda: window._worker is None)
+        self.check_started.clear()
+        self.release_check.clear()
+        self.profile_fields.update(account_role='admin')
+        window.timer.timeout.emit()
+        self.wait(self.check_started.is_set)
+        self.assertEqual(role.text(), member)
+        self.release_check.set()
+        self.wait(lambda: role.text().startswith('Verwalter'))
+        # Personal confirmation expired. The same profile as on an old server.
+        self.profile_fields.clear()
+        QApplication.sendEvent(dialog, QEvent(QEvent.WindowActivate))
+        self.wait(lambda: role.text() == 'Rolle unbekannt')
+        self.assertTrue(window.session.usable)
+        self.assertTrue(dialog.panel.account.isVisible())
+        self.assertEqual(len(self.ticket_bearers), 1)
+
+    def test_device_only_cannot_claim_admin_and_admin_session_is_still_rejected(self):
+        self.pair(seat=False)
+        self.profile_fields.update(account_role='admin')
+        window = self.import_window(drive=False, pilot=True, app='notes')
+        dialog = self.open_connection(window)
+        self.wait(lambda: dialog.panel.role.text() == 'Rolle unbekannt')
+        self.assertTrue(window.session.usable)
+        self.profile_fields.update(admin=True)
+        window.verify()
+        self.wait(lambda: not window._live)
+        self.assertEqual(window.session.state, 'identity')
+        self.assertEqual(dialog.panel.role.text(), 'Rolle unbekannt')
+
+    def test_replaced_pairing_clears_visible_role_before_pending_response(self):
+        self.profile_fields.update(account_role='admin')
+        window = self.import_window(drive=False, pilot=True, app='notes')
+        dialog = self.open_connection(window)
+        self.wait(lambda: dialog.panel.role.text().startswith('Verwalter'))
+        type(self).hold_check = True
+        window.verify()
+        self.wait(self.check_started.is_set)
+        self.pair()
+        self.wait(lambda: window._pilot_invalid)
+        self.assertEqual(dialog.panel.role.text(), 'Rolle unbekannt')
+        self.release_check.set()
+        self.wait(lambda: window._worker is None)
+        self.assertEqual(dialog.panel.role.text(), 'Rolle unbekannt')
+        self.assertFalse(window.session.usable)
+
+    def test_revocation_clears_role_without_reconnecting(self):
+        self.profile_fields.update(account_role='admin')
+        window = self.import_window(drive=False, pilot=True, app='compose')
+        dialog = self.open_connection(window)
+        self.wait(lambda: dialog.panel.role.text().startswith('Verwalter'))
+        type(self).revoked = True
+        window.verify()
+        self.wait(lambda: not window._live)
+        self.assertEqual(dialog.panel.role.text(), 'Rolle unbekannt')
+        self.assertFalse(window.session.usable)
+        self.assertEqual(len(self.ticket_bearers), 1)
 
 
 class WindowTest(PrivateHostFixture):

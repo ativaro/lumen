@@ -283,7 +283,7 @@ class AppSession:
         except Exception:
             self.close('unavailable'); raise SessionError() from None
 
-    def check(self):
+    def check(self, *, display_role=None):
         if not self._cookie:
             self.close('expired'); return False
         try:
@@ -305,7 +305,10 @@ class AppSession:
                     or user.get('csrf') != self._csrf):
                 self.close('identity'); return False
             self.state = 'uncertain' if self.uncertain else 'ready'
-            return self.usable
+            if display_role is not None and self.usable:
+                from lumen_service import account_role
+                display_role(account_role(user, self.seat))
+            return generation == self._generation and self.usable
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 410):self.close('revoked')
             else:self.suspend('offline')

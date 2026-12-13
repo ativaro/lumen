@@ -1,6 +1,8 @@
 {
-  "version": "1.2.0-261",
+  "version": "1.2.0-262",
   "changes": [
+    "Im Verbindungsdialog zeigt der Desktop jetzt deine Rolle auf dem verbundenen Server an. Das ist nur eine Anzeige: Rechte ändern sich dadurch nicht. Ist die Rolle nicht bekannt, steht dort ein Hinweis mit Link zum Konto im Browser.",
+    "In the connection dialog the desktop now shows your role on the connected server. It is display only and changes no permissions. When the role is not known, a note links to your account in the browser.",
     "Die Einstellungen sind wie im Web geordnet: Ich, Lumen, Verbindungen und Geräte, Daten und Sicherung und Dieser Desktop. Alles Bisherige bleibt erreichbar; die Suche und die Hilfe nennen die neuen Wege.",
     "The settings are arranged as on the web: Me, Lumen, Connections and devices, Data and backup, and This desktop. Everything you had stays reachable; search and help name the new paths.",
     "Die Serververbindung hat ihren Platz unter Verbindungen und Geräte. „Programme für Lumen“ und die Befehle auf diesem Rechner öffnen als eigene Fenster, und „Im Browser verwalten“ führt zu den passenden Seiten deines Servers.",

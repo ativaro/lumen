@@ -38,6 +38,7 @@ another version gets `{"v":1,"error":"unsupported_version"}` and nothing is done
 | `{"v":1,"op":"hello"}` | `{"v":1,"build":"<SHA-256 of the running program>"}` |
 | `{"v":1,"op":"quit"}` | `{"v":1}`; socket and lock are freed before the answer, then the service ends |
 | `{"v":1,"op":"pairing.read","path":"/…/lumen-server/connection.json"}` | `{"v":1,"pairing":"<the file's text>"}`, `"pairing":null` without one, or `{"v":1,"failed":"unusable"}` |
+| `{"v":1,"op":"desktop.account_role","seat":"used","user":{"account_role":"member"}}` | Display only, after the app verified its own profile. Returns `role` as `admin` or `member` for a personal ticket with a known value, otherwise null. No lookup, storage or authorization. |
 | `{"v":1,"op":"memory.search","home":"/…/memory-search","checksums":["<model>","<tokenizer>","<runtime>"],"path":"/…/memory-index/<key>.sqlite3","query":"Wann war der Arzttermin?","entries":[{"id":"m3","revision":"1","title":"Arzttermin 3","text":"…","digest":"…"}]}` | `{"v":1,"ready":200,"total":200,"mode":"hybrid","reason":"","scores":[["m3","1",0.62]],"excerpts":[["m3","1","…"]]}`, or `{"v":1,"mode":"text","reason":"unavailable","scores":[]}` |
 
 `pairing.read` is the only reader of a pairing (`files/lumen_connect.py`'s `read_config`, for every
