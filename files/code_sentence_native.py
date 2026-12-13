@@ -61,7 +61,7 @@ class NativeSentence(QObject):
         d.prompt=QPlainTextEdit(task.get('prompt',''),self.scratch);d.prompt.setAccessibleName(tr('KI-Auftrag'))
         d.roots=QListWidget(self.scratch)
         for root in task.get('roots',[]):self.add_root_item(d.roots,root)
-        d.approve=QCheckBox(tr('Diese Schritte und Ordner freigeben'),self.scratch)
+        d.approve=QCheckBox(tr('Diese Schritte in den gewählten Ordnern erlauben'),self.scratch)
         scroll=QScrollArea();scroll.setWidgetResizable(True);scroll.setFrameShape(QScrollArea.NoFrame)
         body=QWidget();content=QVBoxLayout(body);content.setContentsMargins(0,0,0,0);content.setSpacing(16)
         self.sentence=QFrame();self.sentence.setObjectName('sentence');self.lines=QVBoxLayout(self.sentence)
@@ -69,9 +69,9 @@ class NativeSentence(QObject):
         action_bar=QWidget();actions=SentenceFlow(action_bar)
         actions.addWidget(button(tr('Aktion ergänzen'),d.add_step,'list-add'))
         actions.addWidget(button(tr('KI-Auftrag bearbeiten'),self.prompt,'tools-wizard'))
-        permissions=button(tr('Ordner & Freigabe').replace('&','&&'),self.permissions,'dialog-password')
-        permissions.setAccessibleName(tr('Ordner & Freigabe'));actions.addWidget(permissions);content.addWidget(action_bar)
-        content.addWidget(label(tr('Jeder hervorgehobene Satzteil ist bearbeitbar. Freigabedetails legst du bei Bedarf fest.'),'muted'))
+        permissions=button(tr('Ordner & Erlaubnis').replace('&','&&'),self.permissions,'dialog-password')
+        permissions.setAccessibleName(tr('Ordner & Erlaubnis'));actions.addWidget(permissions);content.addWidget(action_bar)
+        content.addWidget(label(tr('Jeder hervorgehobene Satzteil ist bearbeitbar. Du bestimmst, was Lumen in den Ordnern tun darf.'),'muted'))
         self.summary=label('','muted');content.addWidget(self.summary);content.addStretch();scroll.setWidget(body);box.addWidget(scroll,1)
         d.error=label('');d.error.setWordWrap(True);box.addWidget(d.error)
         footer=QVBoxLayout();hint=label(tr('Änderungen gelten erst nach dem Speichern.'),'muted');hint.setWordWrap(True);footer.addWidget(hint)
@@ -134,7 +134,7 @@ class NativeSentence(QObject):
         elif not d.steps.count():chip(tr('eine Aktion ausführen'),d.add_step,'list-add')
         text('.')
         roots=tr('1 freigegebener Ordner') if d.roots.count()==1 else tr('{0} freigegebene Ordner',QLocale(language()).toString(d.roots.count()))
-        self.summary.setText(roots+' · '+(tr('Freigabe bestätigt') if d.approve.isChecked() else tr('Freigabe noch erforderlich')))
+        self.summary.setText(roots+' · '+(tr('Erlaubnis erteilt') if d.approve.isChecked() else tr('Erlaubnis fehlt noch')))
 
     def edit(self,index):self.d.steps.setCurrentRow(index);self.d.edit_step()
 
@@ -161,7 +161,7 @@ class NativeSentence(QObject):
         buttons.accepted.connect(dialog.accept);buttons.rejected.connect(dialog.reject);box.addWidget(buttons)
 
     def permissions(self):
-        d=self.d;dialog,box=self.detail('Ordner & Freigabe');roots=QListWidget();roots.setObjectName('codeSteps');roots.setAccessibleName(tr('Freigegebene Ordner'));roots.setWordWrap(True);box.addWidget(roots,1)
+        d=self.d;dialog,box=self.detail('Ordner & Erlaubnis');roots=QListWidget();roots.setObjectName('codeSteps');roots.setAccessibleName(tr('Freigegebene Ordner'));roots.setWordWrap(True);box.addWidget(roots,1)
         for i in range(d.roots.count()):self.add_root_item(roots,d.roots.item(i).data(Qt.UserRole))
         row=QHBoxLayout()
         def add():
@@ -169,7 +169,7 @@ class NativeSentence(QObject):
             if path:self.add_root_item(roots,path)
         row.addWidget(button(tr('Ordner hinzufügen'),add,'folder-new'));row.addWidget(button(tr('Ordner entfernen'),lambda:roots.takeItem(roots.currentRow()),'list-remove'));row.addStretch();box.addLayout(row)
         approve=QCheckBox(d.approve.text());approve.setChecked(d.approve.isChecked());box.addWidget(approve)
-        box.addWidget(label(tr('Freigabe gilt für genau diese gespeicherten Schritte. KI-Werkzeuge behalten ihre eigenen Rückfragen.'),'muted'));self.detail_buttons(dialog,box)
+        box.addWidget(label(tr('Deine Erlaubnis gilt genau für diese gespeicherten Schritte. KI-Werkzeuge behalten ihre eigenen Rückfragen.'),'muted'));self.detail_buttons(dialog,box)
         if dialog.exec():
             d.roots.clear()
             for i in range(roots.count()):self.add_root_item(d.roots,roots.item(i).data(Qt.UserRole))

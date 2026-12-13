@@ -68,6 +68,21 @@ sha256sum "lumen-$PKGVER.tar.gz" > "lumen-$PKGVER.tar.gz.sha256"
 say "Tarball: $(du -h "$ARCHDIR/lumen-$PKGVER.tar.gz" | cut -f1)"
 [[ "$SOURCE_ONLY" = 0 ]] || exit 0
 
+# makepkg stops checking once a runtime dependency is missing. Ask pacman about
+# both sets together so the person can resolve everything in one transaction.
+(
+    export LOCALSRC=1
+    source ./PKGBUILD
+    if missing=$(pacman -T "${depends[@]}" "${makedepends[@]}"); then
+        exit 0
+    else
+        status=$?
+    fi
+    [[ "$status" == 127 && -n "$missing" ]] || exit "$status"
+    printf 'Missing dependencies: %s\n' "${missing//$'\n'/ }" >&2
+    exit 8
+)
+
 say "Baue Paket mit makepkg (lokaler Quell-Tarball)"
 cd "$ARCHDIR"
 rm -rf src pkg

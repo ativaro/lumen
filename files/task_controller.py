@@ -1,4 +1,5 @@
 """Controller of the task page: list, inspector, execution and results of durable Lumen tasks."""
+from desktop_design import ask_permission
 from lumen_i18n import worker_process, tr
 from pathlib import Path
 import sys
@@ -118,7 +119,7 @@ class TaskController(QObject):
             if not getattr(self, 'task_result_key', None) or self.task_result_key[0] != task['id']: self.task_result_link.setChecked(False)
             self.task_result_key = key
             from PySide6.QtGui import QTextDocument
-            self.task_result.document().setMarkdown(task['result'] or task['error'] or tr('Noch kein Ergebnis. Auftrag und freigegebene Schritte stehen in den Details.'),
+            self.task_result.document().setMarkdown(task['result'] or task['error'] or tr('Noch kein Ergebnis. Auftrag und erlaubte Schritte stehen in den Details.'),
                 QTextDocument.MarkdownFeatures(QTextDocument.MarkdownDialectGitHub | QTextDocument.MarkdownNoHTML))
             from ui_typography import format_document
             format_document(self.task_result.document(), getattr(self.window, 'settings', None))
@@ -171,7 +172,7 @@ class TaskController(QObject):
             value = dialog.value
             task = self.store.create_task(value['name'], prompt=value['prompt'], roots=value['roots'],
                 directory=value['roots'][0], steps=value['steps'], approved=True)
-            self.store.event(task, 'approved', tr('Schritte und Ordner im Lumen-Dialog freigegeben.')); self.refresh_tasks()
+            self.store.event(task, 'approved', tr('Schritte in den gewählten Ordnern im Lumen-Dialog erlaubt.')); self.refresh_tasks()
 
     def run_task(self, identity=None):
         task = self.store.task(identity or selected(self.tasks))
@@ -187,8 +188,10 @@ class TaskController(QObject):
             self.store.update_task(task['id'], status='cancelled')
             self.store.event(replacement, 'approved', tr('Geprüfter Entwurf ') + task['id'])
             task = self.store.task(replacement)
-        if task['status'] in ('interrupted', 'failed') and QMessageBox.question(self.window, tr('Letzten Schritt prüfen'),
-            tr('Der letzte Schritt könnte bereits teilweise ausgeführt worden sein. Verlauf und Ergebnis geprüft und Wiederholung freigegeben?')) != QMessageBox.Yes: return
+        if task['status'] in ('interrupted', 'failed') and not ask_permission(
+                self.window, tr('Letzten Schritt prüfen'),
+                tr('Der letzte Schritt könnte bereits teilweise ausgeführt worden sein. Prüfe Verlauf und Ergebnis. Wiederholung erlauben?')):
+            return
         if task['steps']:
             self.start_process([str(Path(__file__).with_name('lumen_tasks.py')), '--task', task['id']])
         else:

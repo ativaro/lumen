@@ -116,6 +116,8 @@ if Path(sys.argv[0]).name == 'systemd-run':
     home = os.environ['HOME']
     env = dict(HOME=home, PATH='/usr/local/bin:/usr/bin', SHELL=os.environ.get('MANAGER_SHELL', '/bin/bash'),
                XDG_RUNTIME_DIR=os.environ['XDG_RUNTIME_DIR'],
+               **{key: os.environ[key] for key in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME',
+                                                  'XDG_STATE_HOME')},
                DBUS_SESSION_BUS_ADDRESS=os.environ['DBUS_SESSION_BUS_ADDRESS'])
     child = subprocess.Popen(command, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=(units / 'journal').open('a'), cwd='/')
@@ -123,6 +125,8 @@ if Path(sys.argv[0]).name == 'systemd-run':
     with (units / 'started').open('a') as log:
         log.write(unit + '\n')
 elif args[1] == 'list-units':
+    if (units / 'listing-fails').exists():
+        sys.exit(1)
     for unit in units.glob('*.service'):
         if members(int(unit.read_text())):
             print(unit.name, 'loaded active running Lumen')
@@ -233,7 +237,7 @@ class Paired(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='lp-')))
         # An installation of its own: the program finds its chooser and interpreter beside itself.
-        for folder in ('bin', 'files', 'home', 'run', 'config/lumen-server', 'ca'):
+        for folder in ('bin', 'files', 'home', 'run', 'config/lumen-server', 'data', 'cache', 'state', 'ca'):
             (self.root / folder).mkdir(parents=True, mode=0o700)
         self.service = self.root / 'bin/lumen-service'
         shutil.copy2(PROGRAM, self.service)
@@ -244,7 +248,9 @@ class Paired(unittest.TestCase):
         self.fake.write_text(FAKE)
         self.log = self.root / 'program.log'
         self.env = dict(PATH=os.environ['PATH'], HOME=str(self.root / 'home'),
-                        XDG_CONFIG_HOME=str(self.root / 'config'), XDG_RUNTIME_DIR=str(self.root / 'run'))
+                        XDG_CONFIG_HOME=str(self.root / 'config'), XDG_RUNTIME_DIR=str(self.root / 'run'),
+                        XDG_DATA_HOME=str(self.root / 'data'), XDG_CACHE_HOME=str(self.root / 'cache'),
+                        XDG_STATE_HOME=str(self.root / 'state'))
         self.asked = queue.Queue()
         self.replies = {}
         self.polls = []
@@ -474,8 +480,7 @@ class ComputerTest(Paired):
             (manager / name).write_text('#!' + sys.executable + MANAGER)
             (manager / name).chmod(0o700)
         # Only the stand-ins: no call can reach the user's real systemd.
-        self.env['PATH'] = str(manager) + ':' + os.environ['PATH']
-        self.env['XDG_STATE_HOME'] = str(self.root / 'state')
+        self.env['PATH'] = str(manager)
         # No command's unit reaches a real session bus and its power management.
         self.env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + str(self.root / 'no-session-bus')
         self.home = Path(self.env['HOME'])
@@ -514,6 +519,61 @@ class ComputerTest(Paired):
 
     def folder(self, job):
         return self.root / 'state/lumen/computer' / job
+
+    def test_a_failed_command_listing_stays_unknown_until_a_successful_poll(self):
+        self.window(dict(op='on'))
+        self.runner()
+        job, begun = self.run_command('echo ready; while [ ! -f finish ]; do sleep .05; done', wait=0)
+        self.assertTrue(begun['running'])
+        self.wait(lambda: any(job in poll.get('computer', {}).get('running', []) for poll in self.polls))
+        group = int((self.units / f'lumen-computer-{job}.service').read_text())
+        failure = self.units / 'listing-fails'
+
+        def unknown_polls():
+            first = len(self.polls)
+            # Allow one question already in flight; the following two use the current state.
+            self.wait(lambda: len(self.polls) >= first + 3)
+            for poll in self.polls[first + 1:]:
+                self.assertNotIn('computer', poll, 'an unknown list must not report that the command ended')
+
+        failure.touch()
+        self.addCleanup(failure.unlink, missing_ok=True)
+        unknown_polls()
+        self.assertTrue(alive(group), 'the command still runs while its state cannot be read')
+        self.assertFalse((self.folder(job) / 'end.json').exists())
+
+        failure.unlink()
+        first = len(self.polls)
+        self.wait(lambda: any(job in poll.get('computer', {}).get('running', []) for poll in self.polls[first:]))
+        failure.touch()
+        (self.home / 'finish').touch()
+        self.wait(lambda: not alive(group) and (self.folder(job) / 'end.json').exists())
+        unknown_polls()  # Even an ended command is unknown until the manager can be asked again.
+
+        first = len(self.polls)
+        failure.unlink()
+        finished = dict(programs=[], computer=dict(running=[]))
+        self.wait(lambda: self.polls[first:].count(finished) >= 2)
+        self.assertEqual(json.loads((self.folder(job) / 'end.json').read_text()), dict(exit_code=0, stopped=False))
+        self.assertEqual(len(self.started()), 1)
+
+    def test_a_command_listing_that_cannot_start_is_not_an_empty_list(self):
+        self.window(dict(op='on'))
+        text = json.dumps(dict(fake=dict(command=sys.executable, args=[str(self.fake)], env=dict(LOG=str(self.log)))))
+        _, _, stored = self.choose(dict(op='preview', text=text), dict(op='confirm'))
+        entry = stored['programs'][0]['id']
+        offered = [dict(id=entry, name='fake')]
+        manager = self.root / 'manager/systemctl'
+        manager.chmod(0o600)
+        self.addCleanup(manager.chmod, 0o700)
+        self.runner()
+        self.wait(lambda: len(self.polls) >= 2)
+        self.assertTrue(all(poll == dict(programs=offered) for poll in self.polls), self.polls)
+        self.asked.put(dict(id='list', program=entry, message=dict(jsonrpc='2.0', id=1, method='tools/list', params={})))
+        self.assertEqual(self.answer('list')['result']['tools'][0]['name'], 'echo')
+        first = len(self.polls)
+        manager.chmod(0o700)
+        self.wait(lambda: dict(programs=offered, computer=dict(running=[])) in self.polls[first:])
 
     def test_the_switch_is_off_until_the_window_turns_it_on_and_off_again(self):
         first, on, off = self.window(dict(op='on'), dict(op='off'))

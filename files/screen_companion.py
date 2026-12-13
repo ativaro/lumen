@@ -89,9 +89,9 @@ class Companion(QWidget):
         self.notice = QLabel(tr('Nur das gewählte Fenster wird geteilt. Bilder gehen an deinen eingestellten Modellanbieter; bei Cloud-Modellen verlassen sie den Rechner. Engine und Anbieter können den Verlauf speichern. Sichtbare Geheimnisse werden nicht zuverlässig erkannt. Vor ihrer Eingabe pausieren.'))
         self.notice.setWordWrap(True); self.notice.setObjectName('guideNotice'); body.addWidget(self.notice)
         self.auto = QCheckBox(tr('Änderungen automatisch begleiten'))
-        self.auto.setToolTip(tr('Nach der ersten Bildfreigabe: höchstens alle 5 Sekunden prüfen. Bei unklarem Schutzstatus wird pausiert.'))
+        self.auto.setToolTip(tr('Wenn du die erste Bildverarbeitung erlaubst: höchstens alle 5 Sekunden prüfen. Bei unklarem Schutzstatus wird pausiert.'))
         self.auto.toggled.connect(self.automatic_changed); body.addWidget(self.auto)
-        self.approve = QPushButton(tr('Dieses Bild freigeben und starten')); self.approve.setObjectName('primary')
+        self.approve = QPushButton(tr('Bildverarbeitung erlauben und starten')); self.approve.setObjectName('primary')
         self.approve.clicked.connect(self.send_image); self.approve.hide(); body.addWidget(self.approve)
         self.answer = AnswerView(); self.answer.setOpenLinks(False)
         # No external resources or automatic remote image downloads from model output.
@@ -212,7 +212,7 @@ class Companion(QWidget):
         if automatic: self.pending = tr('Das Fenster hat sich verändert. Was ist jetzt der nächste Schritt für mein Ziel?')
         if self.reviewed and self.auto.isChecked() and state == 'clear': self.send_image()
         else:
-            self.timer.stop(); self.approve.show(); self.approve.setText(tr('Dieses Bild freigeben und weiter'))
+            self.timer.stop(); self.approve.show(); self.approve.setText(tr('Bildverarbeitung erlauben und fortfahren'))
             self.status.setText(tr('Lokale Vorschau · zum Prüfen vergrößern · noch nicht gesendet'))
             if state != 'clear': self.auto.setChecked(False)
 

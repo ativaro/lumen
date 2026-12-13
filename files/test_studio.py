@@ -293,8 +293,8 @@ class StudioTest(unittest.TestCase):
         from appearance import apply_design
         chat, space, surface = self.window.chat, self.window.task_controller, self.window.studio
         chat.mode.setCurrentIndex(chat.mode.findData('build'))
-        chat.dont_ask.setChecked(True); self.assertIn('Automatische', chat.mode_hint.text())
-        chat.dont_ask.setChecked(False); self.assertEqual(chat.mode_hint.text(), 'Mit Freigaben')
+        chat.dont_ask.setChecked(True); self.assertEqual(chat.mode_hint.text(), 'Automatisch erlauben')
+        chat.dont_ask.setChecked(False); self.assertEqual(chat.mode_hint.text(), 'Mit Rückfragen')
         chat.mode.setCurrentIndex(chat.mode.findData('plan')); self.assertEqual(chat.mode_hint.text(), 'Nur lesen')
         for theme in ('graphite', 'atelier', 'midnight', 'glass'):
             apply_design(self.app, theme); QTest.qWait(30)
@@ -410,6 +410,32 @@ class StudioTest(unittest.TestCase):
             controller.select_session('two'); select.assert_not_called()
             self.assertEqual(chat.paths, [self.tmp+'/attachment.txt'])
             chat.paths = []; controller.select_session('two'); select.assert_called_once_with('two')
+
+    def test_retry_only_starts_when_explicitly_allowed(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QMessageBox
+        controller = self.window.task_controller
+        task = controller.store.create_task('Test', directory=self.tmp, roots=[self.tmp], approved=True,
+            steps=[dict(action='diagnose')], status='failed')
+        for language, allow, deny in [('de', 'Erlauben', 'Ablehnen'), ('en', 'Allow', 'Deny')]:
+            for choice in (None, deny, allow):
+                seen = []
+                def answer():
+                    box = self.app.activeModalWidget()
+                    try:
+                        seen.append((box.button(QMessageBox.Yes).text(), box.button(QMessageBox.No).text(),
+                                     box.defaultButton().text()))
+                        if choice is not None:
+                            box.button(QMessageBox.Yes if choice == allow else QMessageBox.No).click()
+                    finally:
+                        if box.isVisible():
+                            box.close()
+                with self.subTest(language=language, choice=choice), patch('lumen_i18n.language', return_value=language), \
+                        patch.object(controller, 'start_process') as start:
+                    QTimer.singleShot(0, answer)
+                    controller.run_task(task)
+                    self.assertEqual(seen, [(allow, deny, deny)])
+                    self.assertEqual(start.call_count, int(choice == allow))
 
     def test_task_overview_search_controls_export_and_conversation(self):
         from plan_dialog import selected

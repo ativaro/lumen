@@ -51,7 +51,7 @@ def visible(text):
 
 
 def search_card(row):
-    """The request of a search the Server holds back until the person's yes (kind `tool`, operation `search`): the
+    """The request of a search the Server holds back until the person's permission (kind `tool`, operation `search`): the
     words of the web card, the query as it would leave and who receives it. Its `heading` stands in place of a
     surface's general one, `meta` numbers the labels and `field` the query, which stands in a field of its own;
     without a query or a recipient there is nothing to allow."""
@@ -59,7 +59,7 @@ def search_card(row):
     # Each title is marked here, where the catalogue check reads it.
     titles = {'Websuche': tr('Websuche'), 'Ortssuche für das Wetter': tr('Ortssuche für das Wetter')}
     title = row.get('title') or 'Websuche'
-    lines = [(tr('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deinem Ja '
+    lines = [(tr('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deiner Erlaubnis '
                  'hinaus: genau so, genau einmal.'), False), (tr('Suchfrage'), True), (visible(query), False)]
     if country:
         lines += [(tr('Land'), True), (visible(country), False)]
@@ -69,18 +69,25 @@ def search_card(row):
                 field=2, incomplete=not (query and recipient))
 
 
-def computer_card(row):
-    """The one yes of a run for commands on the person's own computer (kind `tool` without an operation), in the words
-    of the web card. The yes holds for the whole task (`allow` names the button); without a command there is nothing
-    to allow. Line breaks of a command stay line breaks."""
-    command = row.get('body') or ''
-    lines = [tr('Rechner'), visible(row.get('device_name') or ''), tr('Befehl'),
-             '\n'.join(map(visible, command.split('\n'))),
-             tr('Niemand schaut zu, und Lumen hat Fremdes gelesen. Dein Ja gilt für alle weiteren Befehle dieses '
-                'Auftrags, auch auf anderen deiner Rechner.')]
-    return dict(id='tool:' + str(row['id']), permission='server', heading=tr('Befehl auf deinem Rechner erlauben?'),
+def tool_card(row):
+    """Show the scope of the server's request. A chat message is allowed only once."""
+    body = row.get('body') or ''
+    text = '\n'.join(map(visible, body.split('\n')))
+    name = visible(row.get('device_name') or '')
+    if row.get('chat'):
+        return dict(id='tool:' + str(row['id']), permission='server',
+                    heading=tr('Nachricht in „{0}“ senden?', name), allow=tr('Einmal erlauben'),
+                    patterns=[tr('Nachricht'), text,
+                              tr('Mit deiner Erlaubnis steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.')],
+                    meta=[0, 2], field=1, incomplete=not (name and body))
+    transfer = row.get('tool') == 'lumen_files_transfer'
+    heading = tr('Dateiübertragung auf deinem Rechner erlauben?') if transfer else tr('Befehl auf deinem Rechner erlauben?')
+    lines = [tr('Rechner'), name, tr('Datei') if transfer else tr('Befehl'), text,
+             tr('Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und '
+                'Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.')]
+    return dict(id='tool:' + str(row['id']), permission='server', heading=heading,
                 allow=tr('Für diesen Auftrag erlauben'), patterns=lines, meta=[0, 2, 4], field=3,
-                incomplete=not command)
+                incomplete=not body)
 
 
 def message_rows(rows):
@@ -98,6 +105,7 @@ class DesktopBackend(OpenCodeBackend):
     executionChanged = Signal()
     serverModelsChanged = Signal(object)
     seatChanged = Signal()
+    partsChanged = Signal()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -115,6 +123,11 @@ class DesktopBackend(OpenCodeBackend):
         self.server_cursor = None
         self.history_rows = []
         self.history_more = False
+        self.waits_for_part = False
+        self.task_parts = {}
+        self.part_requests = {}
+        self.previous_task = ''
+        self.sessionChanged.connect(self.clear_steps)
         self.attempt = None  # what a new server conversation sends, while this device could still answer it instead
         self.fell_back = False  # this conversation runs on this device because the Lumen Server was out of reach
         # A paired desktop begins its conversation on the Lumen Server, as every conversation after it (start_conversation).
@@ -201,6 +214,35 @@ class DesktopBackend(OpenCodeBackend):
             raise ValueError('Different server identity')
         return str(UUID(self.session.removeprefix(prefix)))
 
+    def clear_steps(self):
+        self.task_parts.clear()
+        self.part_requests.clear()
+        self.previous_task = ''
+        self.partsChanged.emit()
+
+    def show_previous_steps(self, identity):
+        if identity and (identity == self.message_id or not any(r['id'] == identity for r in self.history_rows)):
+            raise ValueError(tr('Dieses Gespräch gehört zu einer anderen Serververbindung.'))
+        self.task_parts.pop(self.previous_task, None)
+        self.part_requests.pop(self.previous_task, None)
+        self.previous_task = identity
+        self.partsChanged.emit()
+        if identity:
+            self.refresh_steps(identity)
+
+    def refresh_steps(self, identity):
+        # Re-read only the visible detail. Replaying a poll here would also replay completion and approvals.
+        if self.execution != 'server' or not identity or identity in self.part_requests:
+            return
+        if identity == self.message_id and (self.busy or self.remote_key or self.polling):
+            return
+        if identity not in (self.message_id, self.previous_task):
+            return
+        path = '/bridge/tasks/' + str(UUID(identity))
+        token = object()
+        self.part_requests[identity] = token
+        self._run(('parts', identity, token), lambda request: request(path))
+
     def _run(self, operation, function):
         generation, binding = self.generation, self.binding
         submission = (binding, self.session, self.remote_key)
@@ -217,6 +259,9 @@ class DesktopBackend(OpenCodeBackend):
                 # else); every other call keeps the device token. The state says what the service did.
                 call.seated = lambda path, body: request_seated(config, path, body)
                 result = function(call)
+                if operation in ('poll', 'cancel', 'approvals') or isinstance(operation, tuple):
+                    if connection()[1] != binding:
+                        raise ValueError('Connection changed')
                 return generation, operation, result, False
             except HTTPError as error:
                 rejected = operation == 'submit' and bool(submission[2]) and error.code == 413 and error.geturl() == origin + '/bridge/tasks'
@@ -251,6 +296,19 @@ class DesktopBackend(OpenCodeBackend):
         # The server's models belong to the pairing, not to a conversation: a conversation that began meanwhile keeps them.
         if (generation != self.generation and operation != 'models') or self.execution != 'server':
             return
+        if isinstance(operation, tuple):
+            _, identity, token = operation
+            if self.part_requests.get(identity) is not token:
+                return
+            del self.part_requests[identity]
+            if error or not isinstance(data, dict) or data.get('id') != identity:
+                self.clear_steps()
+                return
+            parts = data.get('parts') or []
+            if self.task_parts.get(identity) != parts:
+                self.task_parts[identity] = parts
+                self.partsChanged.emit()
+            return
         if operation == 'sessions_overview':
             if error:
                 self.overviewHistoryFailed.emit(tr('Serververlauf konnte nicht geladen werden.'))
@@ -276,12 +334,15 @@ class DesktopBackend(OpenCodeBackend):
                 elif operation=='approval_reply':
                     self.permission_replies.clear()
                     # The Server confirms only with the person's own key of this desktop.
-                    self.failed.emit(tr('Freigabe nicht bestätigt. Sie gilt nur mit dem Schlüssel der Person; zuerst die Verbindung wiederherstellen.')
-                                     if self.seat != 'used' else tr('Freigabe nicht bestätigt. Serverstatus erneut prüfen.'))
+                    self.failed.emit(tr('Erlaubnis nicht bestätigt. Sie gilt nur mit dem Schlüssel der Person; zuerst die Verbindung wiederherstellen.')
+                                     if self.seat != 'used' else tr('Erlaubnis nicht bestätigt. Serverstatus erneut prüfen.'))
                 return
             if operation in ('sessions', 'sessions_more'):
                 self.failed.emit(tr('Serververlauf konnte nicht geladen werden.'))
                 return
+            self.clear_steps()
+            self.permissions.clear()
+            self.publish_requests()
             self.polling = False
             self.timer.stop()
             self.set_busy(False)
@@ -289,12 +350,14 @@ class DesktopBackend(OpenCodeBackend):
             self.statusChanged.emit(tr('Serverstatus unbekannt · Verbindung prüfen'))
             return
         if operation == 'approvals':
+            if self.waits_for_part:
+                return
             self.permissions = []
             for item in data:
                 if item['kind'] == 'tool' and item.get('operation') == 'search':
                     self.permissions.append(search_card(item))
                 elif item['kind'] == 'tool' and not item.get('operation'):
-                    self.permissions.append(computer_card(item))
+                    self.permissions.append(tool_card(item))
                 else:
                     self.permissions.append(dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]))
             self.permission_replies.intersection_update(item['id'] for item in self.permissions)
@@ -343,14 +406,24 @@ class DesktopBackend(OpenCodeBackend):
             return
         self.polling = False
         row, history = data
+        if self.session and self.session != PREFIX + self.binding + '/' + str(row['id']):
+            self.clear_steps()
+            return
         self.message_id = str(row['id'])
+        self.part_requests.pop(self.message_id, None)
+        self.task_parts[self.message_id] = row.get('parts') or []
+        self.partsChanged.emit()
         latest = {item['id'] for item in history}
         self.history_rows = [item for item in self.history_rows if item['id'] not in latest]+history
         self.history_more = bool(self.history_rows and self.history_rows[0].get('parent_id'))
         self.messages = message_rows(self.history_rows)
         self.messagesChanged.emit(self.messages)
         state = row['state']
-        if state in TERMINAL or state=='waiting_approval':
+        self.waits_for_part = state == 'waiting_approval' and row.get('waits_for_part') is True
+        if self.waits_for_part:
+            self.permissions.clear()
+            self.publish_requests()
+        elif state in TERMINAL or state == 'waiting_approval':
             self._run('approvals', lambda request: request('/bridge/tasks/'+str(row['id'])+'/approvals'))
         if state in TERMINAL:
             was_active = self.remote_active
@@ -370,7 +443,10 @@ class DesktopBackend(OpenCodeBackend):
         else:
             self.remote_active = True
             self.set_busy(True)
-            self.statusChanged.emit(tr('Server · Wartet auf Erlaubnis') if state == 'waiting_approval' else tr('Server · Lumen arbeitet …'))
+            status = tr('Server · Lumen arbeitet …')
+            if state == 'waiting_approval':
+                status = tr('Server · Wartet auf Teilaufträge') if self.waits_for_part else tr('Server · Wartet auf Erlaubnis')
+            self.statusChanged.emit(status)
             self.timer.start(1200)
 
     def _answer_here(self):
@@ -403,6 +479,7 @@ class DesktopBackend(OpenCodeBackend):
         self.remote_key = ''
         self.cancel_requested = False
         self.attempt = None
+        self.waits_for_part = False
         self.fell_back = False
         self.history_rows = []
         self.history_more = False
@@ -517,6 +594,7 @@ class DesktopBackend(OpenCodeBackend):
         if len(context)+sum(ref['kind']=='drive_file' for ref in drive_refs)+bool(note)>20:
             self.remember(self.remote_key,remove=True);self.remote_key=''
             self.failed.emit(tr('Ein Servergespräch unterstützt höchstens 20 Anhänge einschließlich Auswahlbeschreibung. Bitte weniger Dateien auswählen oder in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'));return False
+        self.clear_steps()
         receipt = UUID(self.remote_key)
         self.remote_active = True
         self.set_busy(True)

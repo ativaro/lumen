@@ -127,7 +127,7 @@ def execute(store, task_id, step):
     validate_steps([step]); task = store.task(task_id)
     if (not task['approved'] or task['status'] != 'running' or task['cursor'] >= len(task['steps'])
             or step != task['steps'][task['cursor']]):
-        raise PermissionError(tr('Nur der freigegebene aktuelle Schritt eines laufenden Auftrags darf ausgeführt werden.'))
+        raise PermissionError(tr('Nur der erlaubte aktuelle Schritt eines laufenden Auftrags darf ausgeführt werden.'))
     action = step['action']; result = ''
     store.event(task_id, 'started', json.dumps(step, ensure_ascii=False) if action != 'write' else tr('Datei schreiben: ') + step['path'])
     if action in ('write', 'copy'):

@@ -216,7 +216,7 @@ class StudioChat(ChatPanel):
             Path(self.paths[0]).name if self.paths else directory)
         self.context_chip.setToolTip(self.context.toolTip())
         self.mode_hint.setText(tr('Nur lesen') if self.mode.currentData() == 'plan' else
-            tr('Automatische Freigabe') if self.dont_ask.isChecked() else tr('Mit Freigaben'))
+            tr('Automatisch erlauben') if self.dont_ask.isChecked() else tr('Mit Rückfragen'))
 
     def set_action(self, action):
         super().set_action(action)

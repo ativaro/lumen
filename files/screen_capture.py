@@ -75,7 +75,7 @@ def capture(bus, target, automatic=False):
     if result.returncode:
         code = result.stderr.decode(errors='replace').strip()
         if not re.fullmatch(r'org\.[A-Za-z0-9_.]{1,150}', code): code = str(result.returncode)
-        raise ValueError(tr('KDE hat die Aufnahme nicht freigegeben. Bitte Lumen neu installieren und erneut anmelden.') + ' (' + code + ')')
+        raise ValueError(tr('KDE hat die Aufnahme nicht erlaubt. Bitte Lumen neu installieren und erneut anmelden.') + ' (' + code + ')')
     meta = json.loads(result.stderr)
     width, height, stride = (int(meta[key]) for key in ('width', 'height', 'stride'))
     if meta.get('type') != 'raw' or not (0 < width <= 16384 and 0 < height <= 16384

@@ -83,15 +83,16 @@ def save_private(path, text):
     os.replace(temp, path)
 
 
-def read_config():
+def read_config(path=None):
     """The pairing in CONFIG, read by the service alone (`pairing.read`: the user's own file, 0600, no link,
     at most 64 KiB, a plain HTTPS address, device ID and token). FileNotFoundError without one, ValueError
     when it cannot be used."""
-    answer = lumen_service.ask(dict(op="pairing.read", path=str(CONFIG.absolute())))
+    path = CONFIG if path is None else path
+    answer = lumen_service.ask(dict(op="pairing.read", path=str(path.absolute())))
     if "failed" in answer:
         raise ValueError("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.")
     if answer["pairing"] is None:
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(CONFIG))
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
     return json.loads(answer["pairing"])
 
 
@@ -104,6 +105,18 @@ def stop_computer():
         print("Lumen an diesem Rechner ließ sich nicht ausschalten.", file=sys.stderr)
 
 
+def save_disconnected(config):
+    archive = ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json")
+    if archive.exists() and config.get("sync_binding"):
+        try:
+            from drive_sync import disconnected_config
+            config = disconnected_config(config)
+        except (ImportError, OSError, ValueError, KeyError, TypeError):
+            # A standalone connector or unreadable Drive state must still be able to detach.
+            pass
+    save_private(archive, json.dumps(config))
+
+
 def disconnect(config):
     """Keep the old backup coordinates; detach locally only after the server confirms."""
     with (ROOT / "pairing.lock").open("a") as lock:
@@ -113,7 +126,7 @@ def disconnect(config):
         result = request(config, "/bridge/disconnect", {})
         if result.get("ok") is not True or result.get("device_id") != config["device_id"]:
             raise ValueError("Der Server hat die Trennung nicht bestätigt.")
-        save_private(ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config))
+        save_disconnected(config)
         if CONFIG.exists():
             if read_config() != config:
                 raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
@@ -500,9 +513,7 @@ def synchronize(config):
                                 db.execute("DELETE FROM " + table)
             if CONFIG.exists() and read_config().get("token") == config.get("token"):
                 # Preserve the old backup coordinates/key; a revoked connection can be paired again in the UI.
-                save_private(
-                    ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json"), json.dumps(config)
-                )
+                save_disconnected(config)
                 CONFIG.unlink()
                 forget_seat()
         raise
@@ -628,7 +639,8 @@ def receive_artifact(config, action, *, job=None):
         latest = request(config, "/bridge/actions/" + identity)
         check()
         if latest.get("state") != "claimed" or latest.get("revision") != revision:
-            raise ValueError("Die Freigabe ist nicht mehr aktuell.")
+            from lumen_i18n import tr
+            raise ValueError(tr("Die Erlaubnis ist nicht mehr gültig."))
         check()
         os.replace(temporary, target)
         temporary = None
@@ -812,21 +824,37 @@ def management_result(data):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
-        if code:
-            raise ValueError("Update operation did not complete")
         output.seek(0)
         raw = output.read(2 * 1024 * 1024 + 1)
     if len(raw) > 2 * 1024 * 1024:
         raise ValueError("Update result too large")
     version = data.get("revision")
-    if operation == "update-check":
-        for line in raw.splitlines():
-            try:
-                value = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(value, dict) and isinstance(value.get("plan"), dict):
-                version = value["plan"].get("revision")
+    reason = None
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if code:
+            # The connector runs in the background. Show the worker's terminal
+            # message on this PC; private paths do not belong in a server receipt.
+            reason = event.get("error")
+            if isinstance(reason, str) and reason:
+                break
+            if event.get("finished") and event.get("success") is False and isinstance(event.get("message"), str):
+                raise ValueError(event["message"])  # apply already posted the local notification
+        elif operation == "update-check" and isinstance(event.get("plan"), dict):
+            version = event["plan"].get("revision")
+    if code:
+        from lumen_i18n import tr
+        if not isinstance(reason, str) or not reason.strip():
+            reason = tr('Der Update-Vorgang wurde mit Code {0} beendet.', code)
+        from lumen_notifications import announce
+        announce("Lumen Updater", operation, tr('Aktualisierung braucht deine Aufmerksamkeit'), reason,
+                 target="app:updater", attention=True, revision=time.time_ns())
+        raise ValueError(reason)
     if not isinstance(version, str) or not re.fullmatch(r"[a-f0-9]{40}", version):
         raise ValueError("Missing update receipt")
     return dict(operation=operation, version=version)

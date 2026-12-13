@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFor
     QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 from assistant_backend import OpenCodeBackend
-from desktop_design import PAGE_MARGIN, PAGE_SPACING
+from desktop_design import NAV_WIDTH, PAGE_MARGIN, PAGE_SPACING
 
 
 def text(value):
@@ -50,7 +50,7 @@ class SettingsDialog(QDialog):
         prepare_frost_window(self)
         self.setWindowTitle(tr('Einstellungen — Lumen'))
         self.resize(1000, 760)
-        self.setMinimumSize(800, 580)
+        self.setMinimumSize(320, 540)
         self.assistant = assistant_settings if assistant_settings is not None else QSettings('Lumen', 'Assistant')
         self.files = files_settings if files_settings is not None else QSettings('Lumen', 'Files')
         self._geometry_key='windows/settings/files' if files_only else 'windows/settings/lumen'
@@ -144,7 +144,7 @@ class SettingsDialog(QDialog):
         personality.addWidget(self.persona_editor); personality.addStretch()
         from troubleshooter_ui import Troubleshooter
         self.troubleshooter_page = self.stack.count()
-        troubleshooting = self.page('Lumen Troubleshooter', tr('Probleme erkennen und passende Lösungen finden'))
+        troubleshooting = self.page(tr('Hilfe und Diagnose'), tr('Probleme erkennen und passende Lösungen finden'))
         self.troubleshooter = Troubleshooter(self)
         troubleshooting.addWidget(self.troubleshooter); troubleshooting.addStretch()
         from online_accounts import AccountsWidget
@@ -154,16 +154,11 @@ class SettingsDialog(QDialog):
         for action in self.stack.findChildren(QPushButton):
             action.setAutoDefault(False); action.setDefault(False)
         self.server_page = self.stack.count()
-        server = self.page(tr('Server & Verbindung'), tr('Server-Apps, Gerätefreigaben und lokaler Datenabgleich'))
-        server.addWidget(text(tr('Notes, Projekte, Code, Audio Studio, Vault und Inbox arbeiten direkt auf deinem Lumen Server. Sie benötigen keinen zusätzlichen App-Abgleich. Hier verwaltest du die Verbindung und den Abgleich ausdrücklich lokaler Daten.')))
-        def open_server():
-            from lumen_connect_gui import ConnectionDialog
-            self.connection_dialog = ConnectionDialog(self)
-            self.connection_dialog.show()
-        server.addWidget(button(tr('Serververbindung öffnen'), open_server))
-        from sync_overview import widget as sync_widget
-        server.addWidget(sync_widget(self, heading=False))
-        server.addStretch()
+        from lumen_connect_gui import ConnectionPanel
+        server = self.page(tr('Serververbindung'), tr('Verbindung, Programme und Befehle auf diesem Rechner'), show_subtitle=False)
+        server.setSpacing(8)
+        self.connection = ConnectionPanel(self, lambda: self.open_page(self.sync_page))
+        server.addWidget(self.connection, 1)
         from model_policy_page import ModelPolicyPage
         self.resource_pages = ModelPolicyPage(self)
         self.models_page = self.stack.count()
@@ -335,6 +330,11 @@ class SettingsDialog(QDialog):
         colors = self.page(tr('Systemfarben'), tr('Farbschema und Akzent für den Desktop und Anwendungen mit Systempalette.'))
         self.colors = SystemColors(self)
         colors.addWidget(self.colors, 1)
+        from sync_overview import SyncOverview
+        self.sync_page = self.stack.count()
+        sync = self.page(tr('Lokaler Datenabgleich'), tr('Gedächtnis, persönliche Einstellungen und Drive-Ordner'))
+        sync.addWidget(SyncOverview(self, heading=False))
+        sync.addStretch()
         from settings_navigation import SettingsNavigation, categories
         self.navigation = SettingsNavigation(self.stack, self.page_info, categories(self), self)
         self.nav = self.navigation.nav; self.nav_search = self.navigation.search
@@ -355,6 +355,18 @@ class SettingsDialog(QDialog):
     def open_page(self, index, target=None):
         self.navigation.open_page(index, target)
 
+    def open_destination(self, arguments):
+        from settings_destinations import requested_page
+        destination = requested_page(self, arguments)
+        if destination is not None:
+            self.open_page(destination)
+        if destination == self.server_page:
+            if '--server-programs' in arguments:
+                self.connection.activate_local(self.connection.programs)
+            elif '--computer' in arguments:
+                self.connection.activate_local(self.connection.computer)
+        return destination
+
     def open_event_sounds(self):
         self.event_sounds.preferred = self.notice_rules.current().get('id', '')
         self.open_page(self.event_sounds_page)
@@ -373,7 +385,7 @@ class SettingsDialog(QDialog):
     def build_apps(self):
         from lumen_apps import catalogue, COMPANIONS, SERVER_APPS, launch
         explanations = {
-            'companion': tr('Fenster, Bildfreigabe und automatische Begleitung steuerst du direkt in Companion. Modell, Darstellung und lokale Sprache teilt sich Companion mit Lumen.'),
+            'companion': tr('Fenster, Erlaubnis zur Bildverarbeitung und automatische Begleitung steuerst du direkt in Companion. Modell, Darstellung und lokale Sprache teilt sich Companion mit Lumen.'),
             'updater': tr('Prüft Lumen, alle Apps und installierte Erweiterungen. Systempakete und Flatpaks sind zusätzlich auswählbar.'),
             'translate': tr('Texte übersetzen, den Schreibstil ändern oder nur Fehler korrigieren. PDFs werden als neue Datei exportiert. Das konfigurierte Lumen-Modell wird erst nach deinem Start verwendet.'),
             'wissen': tr('Notizen, Sammlungen und Quellen liegen auf deinem Lumen Server. Das persönliche Lumen-Gedächtnis bleibt ein eigener Bereich in Lumen Desktop.'),
@@ -384,7 +396,7 @@ class SettingsDialog(QDialog):
             'meetings': tr('Aufnahmen, Transkripte und Hörstücke liegen auf deinem Lumen Server. Mikrofon und Dateiauswahl werden lokal bestätigt. Verarbeitung und Sprachmodelle werden auf dem Server eingerichtet.'),
             'household': tr('Dokumente, Kategorien und Erinnerungsfristen stellst du je Eintrag im Digitalen Haushalt ein.'),
             'workbench': tr('Projekte, Vorhaben, Aufgaben und Material verwaltest du in Lumen Projekte.'),
-            'code': tr('Werkzeuge, Automationen, Zeitpläne und Code-Projekte werden auf deinem Lumen Server verwaltet und ausgeführt. Geräteaktionen benötigen weiterhin ihre eigene Freigabe.'),
+            'code': tr('Werkzeuge, Automationen, Zeitpläne und Code-Projekte werden auf deinem Lumen Server verwaltet und ausgeführt. Geräteaktionen musst du weiterhin einzeln erlauben.'),
             'radio': tr('Quellen, Programme, Stimmen und Audioausgabe verwaltest du im Bereich Radio von Lumen Audio Studio.'),
         }
         self.app_controls = {}
@@ -397,8 +409,9 @@ class SettingsDialog(QDialog):
                 continue
             if key in self.app_pages: continue
             self.app_pages[key] = self.stack.count()
-            panel = self.page(title, description)
-            panel.addWidget(text(explanations.get(key, description)))
+            panel = self.page(tr('Meldungen und Ruhezeit') if key == 'notification' else title, description)
+            if key in explanations:
+                panel.addWidget(text(explanations[key]))
             panel.addWidget(button(tr('App öffnen'), lambda _=False, app=key: open_app(app)))
             if key in SERVER_APPS:
                 panel.addWidget(text(tr('Inhalte und App-Einstellungen liegen auf deinem Lumen Server. Hier stellst du Fenster und Darstellung auf diesem Desktop ein.')))
@@ -419,8 +432,13 @@ class SettingsDialog(QDialog):
                 quiet.toggled.connect(lambda enabled: self.save(self.assistant, {'notifications/quietGames':enabled}))
                 panel.addWidget(quiet)
                 panel.addWidget(button(tr('Mitteilungen pro App'), lambda: self.open_page(self.notice_rules_page)))
+                panel.addWidget(button(tr('Meldungen und Ton'), lambda: self.navigation.show_group(self.sound_group)))
+                from lumen_connect_gui import open_server_page
+                panel.addWidget(button(tr('Zustellung im Browser ↗'), lambda: open_server_page('notifications', self.status)))
                 modes=preferences()
-                form=QFormLayout();panel.addLayout(form)
+                form = QFormLayout()
+                form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+                panel.addLayout(form)
                 for source in ('Lumen','Lumen Projekte','Lumen Server','Lumen Drive','Lumen Wissen','Lumen Updater','Lumen Notification'):
                     selector=combo([(tr('Popup und Zentrale'),'popup'),(tr('Nur Zentrale'),'center'),(tr('Stumm'),'muted')],modes.get(source,'popup'))
                     selector.currentIndexChanged.connect(lambda _=0,s=source,c=selector:set_preference(s,c.currentData()))
@@ -438,7 +456,7 @@ class SettingsDialog(QDialog):
                     except (OSError, ValueError) as error: self.status.setText(str(error))
                 panel.addWidget(button(tr('Compose-Vorgaben übernehmen'), save_translate))
             if key == 'wissen':
-                panel.addWidget(button(tr('Lumen-Gedächtnis öffnen'), lambda: open_app('wissen', 'lumen')))
+                panel.addWidget(button(tr('Gedächtnis und Lernen öffnen'), lambda: open_app('wissen', 'lumen')))
             if key in COMPANIONS:
                 for app_key in (key,):
                     controls = {}
@@ -456,15 +474,15 @@ class SettingsDialog(QDialog):
                         except (OSError, ValueError) as error: self.status.setText(str(error))
                     panel.addWidget(button(tr('App-Einstellungen übernehmen'), save_app))
             panel.addWidget(text(tr('Auf diesem Desktop')))
-            if key not in SERVER_APPS:panel.addWidget(button(tr('Sprache, Modell und Arbeitsweise'), lambda: self.open_page(0)))
-            panel.addWidget(button(tr('Erscheinungsbild'), lambda: self.open_page(3)))
+            if key not in SERVER_APPS:panel.addWidget(button(tr('Vorgaben für Gespräche'), lambda: self.open_page(0)))
+            panel.addWidget(button(tr('Sprache und Darstellung'), lambda: self.open_page(3)))
             if key in ('search', 'reader', 'companion'):
                 panel.addWidget(button(tr('Spracheingabe und Einrichtung'), lambda: self.open_page(self.speech_input_page)))
             panel.addStretch()
 
     def build_mcp(self):
         from engine_extensions import ExtensionsView
-        page = self.page(tr('Fähigkeiten & Erweiterungen'), tr('MCP, Plugins und Skills von Lumen'))
+        page = self.page(tr('Fähigkeiten und Erweiterungen'), tr('MCP, Plugins und Skills von Lumen'))
         self.extensions = ExtensionsView(lambda parent:OpenCodeBackend(str(Path(self.assistant.value('workdir', str(Path.home()))).expanduser()), parent))
         page.addWidget(self.extensions, 1)
         def server_extensions():
@@ -578,7 +596,7 @@ class SettingsDialog(QDialog):
         page.addWidget(button(tr('Stabilität übernehmen'), save))
         page.addStretch()
 
-    def page(self, title, subtitle):
+    def page(self, title, subtitle, *, show_subtitle=True):
         self.page_info.append(dict(title=title, subtitle=subtitle))
         scroll = QScrollArea()
         scroll.setObjectName('settingsSheet')
@@ -591,7 +609,8 @@ class SettingsDialog(QDialog):
         heading = text(title)
         heading.setObjectName('heading')
         layout.addWidget(heading)
-        layout.addWidget(text(subtitle))
+        if show_subtitle:
+            layout.addWidget(text(subtitle))
         page.setObjectName('settingsSheetBody')
         scroll.setWidget(page)
         self.stack.addWidget(scroll)
@@ -631,8 +650,9 @@ class SettingsDialog(QDialog):
         return edit
 
     def build_lumen(self):
-        page = self.page('Lumen', tr('Vorgaben für neue Gespräche und Fenster'))
+        page = self.page(tr('Vorgaben für Gespräche'), tr('Vorgaben für neue Gespräche und Fenster'))
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.ui_language = combo([(tr('Systemsprache'), 'system'), ('Deutsch', 'de'), ('English', 'en')],
                                  self.field(self.assistant, 'uiLanguage', 'system'))
         self.ui_language.setAccessibleName(tr('Oberflächensprache'))
@@ -645,7 +665,7 @@ class SettingsDialog(QDialog):
         form.addRow(tr('Übersetzen nach'), self.language)
         self.model = combo([(tr('Vorgabe der Engine'), '')], '')
         self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.model.setMinimumContentsLength(18)
+        self.model.setMinimumContentsLength(10)
         current = self.field(self.assistant, 'model', '')
         if current:
             self.model.addItem(current, current)
@@ -710,8 +730,9 @@ class SettingsDialog(QDialog):
         self.status.setText(tr('Modelle konnten nicht geladen werden: ') + error)
 
     def build_files(self):
-        page = self.page('Lumen Files', tr('Navigation, Vorschau und schnelle Suche'))
+        page = self.page(tr('Dateien und Vorschau'), tr('Navigation, Vorschau und schnelle Suche'))
         form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.resume = QCheckBox(tr('Geöffnete Tabs wiederherstellen'))
         self.resume.setChecked(self.field(self.files, 'restoreLastFolder', True, bool))
         form.addRow(tr('Beim Start'), self.resume)
@@ -817,14 +838,29 @@ class SettingsDialog(QDialog):
         okay, _pid = QProcess.startDetached(program, arguments, str(Path.home()))
         self.status.setText(tr('Nativer Einstellungsdialog geöffnet.') if okay else tr('Der Einstellungsdialog konnte nicht geöffnet werden.'))
 
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, 'choices'): return
+        available = self.width() - 2 * PAGE_MARGIN
+        if available >= 710:
+            available -= NAV_WIDTH + PAGE_SPACING
+        columns = 1 if available < 500 else 2
+        if columns == getattr(self, '_theme_columns', 2): return
+        self._theme_columns = columns
+        for index, choice in enumerate(self.theme_buttons.values()):
+            if choice.objectName() == 'themeChoice':
+                self.choices.addWidget(choice, index // columns, index % columns)
+
     def build_appearance(self):
         self.appearance_page = self.stack.count()
-        page = self.page(tr('Erscheinungsbild'), tr('Lumen und dein KDE-Desktop'))
+        page = self.page(tr('Sprache und Darstellung'), tr('Lumen und dein KDE-Desktop'))
+        page.addWidget(button(tr('Oberflächensprache'), lambda: self.open_page(0, self.ui_language)), 0, Qt.AlignLeft)
         from appearance import DEFAULT_DESIGN, DESIGNS, DESCRIPTIONS, apply_design, normalize_design, theme_icon
         page.addWidget(text(tr('Ein Design für Lumen, Files, Leisten, Panels und Fensterdekorationen.')))
         value = normalize_design(self.field(self.assistant, 'appearance', DEFAULT_DESIGN))
         self.appearance = QButtonGroup(self)
-        choices = QGridLayout(); choices.setSpacing(12)
+        self.choices = QGridLayout()
+        self.choices.setSpacing(12)
         self.theme_buttons = {}
         for index, (title, name) in enumerate(DESIGNS):
             choice = QPushButton(title + ('\nStandard' if name == DEFAULT_DESIGN else ''))
@@ -833,8 +869,8 @@ class SettingsDialog(QDialog):
             choice.setMinimumHeight(90); choice.setAccessibleName(title + ': ' + DESCRIPTIONS[name])
             choice.setToolTip(DESCRIPTIONS[name]); self.appearance.addButton(choice)
             choice.setChecked(value == name); self.theme_buttons[name] = choice
-            choices.addWidget(choice, index // 2, index % 2)
-        page.addLayout(choices)
+            self.choices.addWidget(choice, index // 2, index % 2)
+        page.addLayout(self.choices)
         extras = QHBoxLayout()
         for title, name in [(tr('KDE-Systemstil'), 'system')] + ([(tr('Bisheriges helles Design'), 'clear')] if value == 'clear' else []):
             choice = QPushButton(title); choice.setObjectName('chip'); choice.setCheckable(True)
@@ -903,6 +939,7 @@ class SettingsDialog(QDialog):
                 self.status.setText(tr('Textdarstellung übernommen.'))
             except (OSError, ValueError) as error: self.status.setText(str(error))
         page.addWidget(button(tr('Textdarstellung übernehmen'), save_reading), 0, Qt.AlignLeft)
+        page.addWidget(button(tr('KDE und Plasma'), lambda: self.navigation.show_group(self.kde_group)), 0, Qt.AlignLeft)
         page.addWidget(button(tr('Bildschirme …'), lambda: self.open_page(self.displays_page)), 0, Qt.AlignLeft)
         page.addWidget(button(tr('Hintergrundbild …'), lambda: self.open_page(self.wallpaper_page)), 0, Qt.AlignLeft)
         page.addWidget(button(tr('Systemfarben …'), lambda: self.open_page(self.colors_page)), 0, Qt.AlignLeft)
@@ -1182,6 +1219,9 @@ class SettingsDialog(QDialog):
         timer.start(100000 if action == 'service' and data.get('scope') == 'system' else 60000)
 
     def done(self, result):
+        if hasattr(self, 'connection') and self.connection.busy():
+            self.status.setText(tr('Bitte die laufende Systemaktion abwarten.'))
+            return
         pages=getattr(self,'resource_pages',None)
         if pages is not None and not pages.can_close(): return
         if (self.job and not self.job.property('snapshot')) or any(getattr(getattr(self, name, None), 'writing', False)
@@ -1210,7 +1250,7 @@ def main():
     app.setApplicationName('lumen-settings'); app.setApplicationDisplayName(tr('Lumen Einstellungen'))
     app.setDesktopFileName('lumen-settings')
     from lumen_activation import SingleWindow, present
-    from settings_destinations import DESTINATIONS, requested_page
+    from settings_destinations import DESTINATIONS
     flags = {flag for flag, *_ in DESTINATIONS} | {'--hidden-wifi', '--import-wireguard'}
     request = {'pages': list(dict.fromkeys(arg for arg in sys.argv[1:] if arg in flags))}
     activation = SingleWindow('org.lumen.Settings')
@@ -1222,9 +1262,7 @@ def main():
     deferred = None
 
     def navigate(arguments):
-        destination = requested_page(dialog, arguments)
-        if destination is not None:
-            dialog.open_page(destination)
+        destination = dialog.open_destination(arguments)
         if '--krunner-modules' in arguments and destination == dialog.app_pages['search']:
             dialog.open_krunner_modules()
         elif '--hidden-wifi' in arguments:

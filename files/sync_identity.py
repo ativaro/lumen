@@ -41,6 +41,16 @@ def scope(config, parts, legacy):
         if current != bound.get('identity') or current['device_id'] != config.get('device_id'):
             raise ValueError('Synchronization account changed; review the connection in settings.')
         config[_VERIFIED] = stamp
+    return saved_scope(config, parts, legacy)
+
+
+def saved_scope(config, parts, legacy):
+    """Local comparison for status and saved checkpoints. scope() verifies online before sync."""
+    bound = config.get('sync_binding')
+    if bound is None:
+        return legacy
+    if outdated(config):
+        raise Outdated()
     alias = bound.get('aliases', {}).get(key(parts))
     if alias is not None:
         if not isinstance(alias, str) or len(alias) != 64 or any(c not in '0123456789abcdef' for c in alias):

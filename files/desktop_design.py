@@ -1,6 +1,7 @@
 """Shared Desktop chrome: app heading and existing menu surfaces, no app launcher."""
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QLabel
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QLabel, QMessageBox
+from lumen_i18n import tr
 from studio_design import font
 
 PAGE_MARGIN = 24
@@ -8,6 +9,14 @@ PAGE_SPACING = 16
 NAV_WIDTH = 224
 HEADER_HEIGHT = 76
 WEB_TOKENS = {'desktop-page-margin': str(PAGE_MARGIN)+'px','desktop-spacing': str(PAGE_SPACING)+'px','desktop-nav-width': str(NAV_WIDTH)+'px','desktop-header-height': str(HEADER_HEIGHT)+'px'}
+
+
+def ask_permission(parent, title, text):
+    dialog = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Yes | QMessageBox.No, parent)
+    dialog.button(QMessageBox.Yes).setText(tr('Erlauben'))
+    dialog.button(QMessageBox.No).setText(tr('Ablehnen'))
+    dialog.setDefaultButton(QMessageBox.No)
+    return dialog.exec() == QMessageBox.Yes
 
 
 class AppHeader(QFrame):

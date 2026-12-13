@@ -1,0 +1,229 @@
+"""Settings navigation with a synthetic pairing. No service, launcher or browser actions."""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QMessageBox, QLabel
+import lumen_connect_gui as gui
+from settings_destinations import matching_pages, requested_page
+from settings_navigation import help_paths
+from sync_overview import SyncOverview
+from test_settings_navigation import SettingsFixture
+
+
+DEVICE = 'aaaaaaaa-1111-2222-3333-444444444444'
+SERVER = 'https://synthetic.invalid:9443'
+CONFIG = dict(server=SERVER, device_id=DEVICE)
+STATUS = dict(name='Demo', capabilities=['tasks', 'system_read'], tasks=[
+    dict(title='Private example', state='running', target='server')], memory=None, backup=None)
+
+
+def settle(panel):
+    if panel.worker:
+        assert panel.worker.wait(2000)
+    QApplication.processEvents()
+
+
+class ConnectionPaths(SettingsFixture):
+    def setUp(self):
+        super().setUp()
+        self.read = self.enterContext(patch.object(gui.client, 'read_config', return_value=CONFIG))
+        self.request = self.enterContext(patch.object(gui.client, 'request', return_value=STATUS))
+        self.enterContext(patch.object(gui.client, 'system_access_allowed', return_value=True))
+        self.initialize = self.enterContext(patch.object(gui.client, 'initialize_system_access'))
+        self.enterContext(patch.object(SyncOverview, 'refresh'))
+        self.addCleanup(settle, self.dialog.connection)
+        self.dialog.show()
+        self.app.processEvents()
+
+    def test_keyboard_and_global_search_open_local_dialogs_only_on_activation(self):
+        d = self.dialog
+        self.request.assert_not_called()
+        self.assertEqual(help_paths()['devices_and_pairing'],
+                         ['Einstellungen', 'Verbindungen und Geräte', 'Serververbindung'])
+        for term, command in [('Programme', 'server-programs'), ('Befehle', 'computer')]:
+            with patch.object(gui.ConnectionPanel, 'open_chooser') as choose:
+                QTest.keyClick(d, Qt.Key_F, Qt.ControlModifier)
+                self.assertTrue(d.nav_search.hasFocus())
+                QTest.keyClicks(d.nav_search, term)
+                self.assertIn('Serververbindung', d.navigation.results.item(0).text())
+                choose.assert_not_called()
+                QTest.keyClick(d.nav_search, Qt.Key_Return)
+                settle(d.connection)
+                self.assertEqual(d.stack.currentIndex(), d.server_page)
+                self.assertEqual(choose.call_args.args[1], command)
+                self.assertEqual(choose.call_count, 1)
+                flag = matching_pages(term)[0][1]
+                self.assertEqual(requested_page(d, [flag]), d.server_page)
+                d.open_destination([flag])
+                self.assertEqual(choose.call_count, 2)
+                d.navigation.back.click()
+                self.assertEqual(d.navigation.view, ('category', 2))
+        self.initialize.assert_not_called()
+        self.assertEqual(matching_pages('Abgleich')[0][1], '--sync')
+        self.assertEqual(matching_pages('Serververbindung')[0][1], '--server-connection')
+        self.assertEqual(self.settings.allKeys(), [])
+
+    def test_one_sync_destination_including_pairing_and_standalone_window(self):
+        d = self.dialog
+        d.open_page(d.server_page)
+        settle(d.connection)
+        self.assertEqual(len(d.findChildren(SyncOverview)), 1)
+        d.connection.sync_button.click()
+        self.assertEqual(d.stack.currentIndex(), requested_page(d, ['--sync']))
+        self.assertTrue(d.stack.currentWidget().findChild(SyncOverview).isVisible())
+        with patch('PySide6.QtCore.QProcess.startDetached', return_value=(True, 1)) as start:
+            other = gui.ConnectionDialog()
+            settle(other.panel)
+            other.panel.sync_button.click()
+            self.assertEqual(start.call_args.args[1], ['--sync'])
+            pairing = gui.PairingDialog('')
+            pairing.connected(dict(watching=True))
+            self.assertIn('Verbindungen und Geräte → Lokaler Datenabgleich', pairing.status.text())
+            pairing.approve.click()
+            pairing.close()
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(start.call_args.args[1], ["--sync"])
+            other.close()
+
+    def test_links_follow_displayed_connection_and_clear_after_disconnect(self):
+        d = self.dialog
+        d.open_page(d.server_page)
+        view = d.connection
+        settle(view)
+        self.assertIn(DEVICE, view.identity.text())
+        self.assertIn('Demo', view.status.text())
+        self.assertIn('Private example', view.sections['tasks'].text())
+        d.nav_search.setText('Private example')
+        self.assertFalse(d.navigation.hits)
+        d.nav_search.clear()
+        settle(view)
+        with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+            actions = view.browser.menu().actions()
+            self.assertEqual([a.text() for a in actions], ['Geräte', 'Dienstzugänge', 'Gerätesicherungen', 'Startseite'])
+            for action in actions:
+                action.trigger()
+            self.assertEqual([c.args[0].toString() for c in browser.call_args_list], [
+                SERVER + '/?app=devices&device=' + DEVICE, SERVER + '/?app=settings&section=connections',
+                SERVER + '/?app=backups', SERVER])
+            self.read.return_value = dict(CONFIG, server='https://other.invalid')
+            actions[0].trigger()
+            self.assertEqual(browser.call_count, 4)
+        self.read.return_value = CONFIG
+        with patch.object(gui.client, 'disconnect') as disconnect:
+            for proceed in (False, True):
+                def answer(box):
+                    self.assertEqual(box.defaultButton().text(), 'Abbrechen')
+                    next(b for b in box.buttons() if (b == box.defaultButton()) != proceed).click()
+                with patch.object(QMessageBox, 'exec', answer):
+                    view.disconnect_button.click()
+                    settle(view)
+                    settle(view)
+                self.assertEqual(disconnect.call_count, int(proceed))
+        self.assertFalse(view.browser.isEnabled())
+        self.assertFalse(view.programs.isEnabled())
+        self.assertFalse(view.computer.isEnabled())
+        self.assertTrue(all(not label.text() for label in view.sections.values()))
+
+    def test_offline_local_opt_out_and_missing_dialog(self):
+        with tempfile.TemporaryDirectory() as path, patch.object(gui, 'desktop_files', Path(path)):
+            Path(path, 'computer_dialog.py').touch()
+            self.request.side_effect = OSError('offline')
+            with patch.object(gui.client, 'set_system_access') as system:
+                window = gui.ConnectionDialog()
+                view = window.panel
+                settle(view)
+                self.assertIsNone(view.programs)
+                self.assertTrue(view.computer.isEnabled())
+                self.assertIn('nicht erreichbar', view.status.text())
+                view.system_access_button.click()
+                settle(view)
+                settle(view)
+                system.assert_called_once_with(False)
+                self.read.side_effect = FileNotFoundError()
+                view.refresh()
+                self.assertFalse(view.computer.isEnabled())
+                self.assertFalse(view.browser.isEnabled())
+                self.assertIn('Noch nicht verbunden', view.identity.text())
+                window.close()
+
+    def test_compact_connection_and_search(self):
+        d = self.dialog
+        d.resize(390, 760)
+        d.open_page(d.server_page)
+        settle(d.connection)
+        self.assertEqual(d.width(), 390)
+        self.assertTrue(d.navigation.groups.isVisible())
+        self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+        d.nav_search.setText('Server')
+        d.navigation.results.setFocus()
+        QTest.keyClick(d.navigation.results, Qt.Key_Down)
+        self.assertEqual(d.navigation.results.currentRow(), 1)
+        QTest.keyClick(d.navigation.results, Qt.Key_Escape)
+        self.assertEqual(d.nav_search.text(), '')
+        self.assertTrue(d.connection.isVisible())
+        settle(d.connection)
+
+    def test_escape_after_opening_result_keeps_dialog_close_shortcut(self):
+        d = self.dialog
+        d.nav_search.setText('Serververbindung')
+        QTest.keyClick(d.nav_search, Qt.Key_Return)
+        settle(d.connection)
+        self.assertTrue(d.connection.isVisible())
+        QTest.keyClick(d.navigation.back, Qt.Key_Escape)
+        self.assertFalse(d.isVisible())
+
+    def test_browser_shortcuts_are_not_activated_by_typing_or_back(self):
+        d = self.dialog
+        with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+            for term, path in [('Dienstzugänge', '/?app=settings&section=connections'),
+                               ('Gerätesicherungen', '/?app=backups')]:
+                d.nav_search.setText(term)
+                browser.assert_not_called()
+                QTest.keyClick(d.nav_search, Qt.Key_Return)
+                browser.assert_called_once()
+                self.assertEqual(browser.call_args.args[0].toString(), SERVER + path)
+                browser.reset_mock()
+
+
+class LocalChoosers(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_replacement_requires_confirmation_and_web_reconnection(self):
+        import program_dialog as programs
+        item = dict(id='one', name='Example', command='example', args=[], env={})
+        for proceed in (False, True):
+            dialog = programs.Programs(dict(programs=[item]))
+            dialog.entry.setPlainText('sample')
+            def answer(box):
+                self.assertIn('im Web verbindest du ihn neu', box.informativeText())
+                self.assertEqual(box.defaultButton().text(), 'Abbrechen')
+                next(b for b in box.buttons() if (b == box.defaultButton()) != proceed).click()
+            with patch.object(QMessageBox, 'exec', answer), patch.object(programs, 'exchange', side_effect=[
+                    dict(program=item, replaces=True), dict(programs=[item])]) as exchange:
+                dialog.add()
+                self.assertEqual([c.args[0] for c in exchange.call_args_list],
+                                 ['preview', 'confirm'] if proceed else ['preview'])
+                self.assertEqual(dialog.entry.toPlainText(), '' if proceed else 'sample')
+            self.assertTrue(any('Verbindungen und Geräte → Dienstzugänge' in l.text()
+                                for l in dialog.findChildren(QLabel)))
+            dialog.close()
+
+    def test_stop_only_selected_command_and_keep_switch(self):
+        import computer_dialog as computer
+        dialog = computer.Computer(dict(enabled=True, commands=[
+            dict(id=i, command='example', started=1000) for i in ('one', 'two')]))
+        dialog.timer.stop()
+        dialog.list.setCurrentRow(1)
+        with patch.object(computer, 'exchange', return_value=dict(enabled=True, commands=[])) as exchange:
+            dialog.stop_button.click()
+            exchange.assert_called_once_with('stop', id='two')
+        self.assertTrue(dialog.switch.isChecked())
+        self.assertFalse(dialog.stop_button.isEnabled())
+        self.assertEqual(dialog.windowTitle(), 'Befehle auf diesem Rechner')
+        dialog.close()

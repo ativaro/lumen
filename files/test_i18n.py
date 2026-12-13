@@ -113,6 +113,50 @@ print(tr('Bilder'))
         with patch.object(i18n, 'language', return_value='de'):
             self.assertEqual(i18n.tr('Öffne {0}', 'Datei'), 'Öffne Datei')
 
+    def test_single_actions_use_erlauben_and_allow(self):
+        # Keep actual yes/no answers and lasting grants (folders, devices, sharing).
+        old = {
+            'files/desktop_backend.py': ('mit deinem Ja', 'Dein Ja gilt', 'Freigabe nicht bestätigt'),
+            'files/computer_dialog.py': ('ohne einzelnes Ja', 'without a yes each time'),
+            'files/lumen_connect_gui.py': (
+                'bevor du zustimmst', 'before you approve', 'Bestätige den Start', 'Confirm launching',
+                'Nur diese Datei wird freigegeben', 'Only this file is shared', 'Vorschau-Freigabe',
+                'preview consent', 'Erst mit deiner Bestätigung', 'after your confirmation',
+                'Serveränderungen am Desktop freigeben', 'Approve server changes on desktop'),
+            'files/lumen_connect.py': ('Die Freigabe ist nicht mehr aktuell.',),
+            'files/screen_companion.py': ('Dieses Bild freigeben',),
+            'files/screen_capture.py': ('KDE hat die Aufnahme nicht freigegeben',),
+            'files/transfer_followup.py': ('Die Freigabe zum Fortsetzen',),
+            'files/plan_dialog.py': ('Diese Schritte und Ordner freigeben', 'Freigabe gilt für genau'),
+            'files/task_controller.py': ('Wiederholung freigegeben', 'Schritte und Ordner im Lumen-Dialog freigegeben'),
+            'files/assistant.py': ('Werkzeugfreigaben in diesem Fenster automatisch erlauben',),
+            'files/qml/search/Search.qml': ('Werkzeugfreigaben automatisch erlauben',),
+            'files/studio_chat.py': ('Mit Freigaben', 'Automatische Freigabe'),
+            'files/system_app.py': ('ohne meine Freigabe',),
+            'files/note_reviews.py': ('Wartet auf deine Freigabe',),
+            'files/lumen_mcp_tools.py': ('or approving anything', 'or approve it', 'Native user approval required'),
+            'bin/lumen_mcp.py': ('Keine Ausführungsfreigabe', 'Keine Ausführung ohne Freigabe'),
+            'files/topbar_activity.py': ('Freigaben gerade nicht lesbar', 'Diese Freigabe ist nicht mehr offen'),
+            'native/topbar/Topbar.qml': ('Freigabe nötig', 'Freigaben prüfen'),
+            'native/topbar/ActivityMenu.qml': ('Keine offenen Freigaben', 'Freigaben bleiben erreichbar'),
+            'native/topbar/QuickMenu.qml': ('weitere Freigaben',),
+            'LUMEN-GUIDE.md': ('ohne einzelnes Ja', 'das Ja gilt', 'genehmigte Systemaktionen'),
+            'native/service/README.md': ('her yes counts', 'nor at a yes'),
+            'SECURITY.md': ('cannot give her yes',),
+            'packaging/desktop-release.json': ('what your yes covers', 'without a yes each time'),
+        }
+        for name, phrases in old.items():
+            text = ' '.join((ROOT / name).read_text().split())
+            for phrase in phrases:
+                with self.subTest(file=name, phrase=phrase):
+                    self.assertFalse(phrase in text, phrase)
+        catalog = i18n.catalog()
+        for phrase in ('mit deinem Ja', 'Dein Ja gilt', 'Freigabe nicht bestätigt', 'Freigabe nötig',
+                       'Wiederholung freigegeben', 'Dieses Bild freigeben', 'Mit Freigaben'):
+            self.assertFalse(any(phrase in key for key in catalog), phrase)
+        for phrase in ('your yes', 'Approval needed', 'This approval is no longer pending'):
+            self.assertFalse(any(phrase.lower() in value.lower() for value in catalog.values()), phrase)
+
     def test_catalogs_have_valid_templates_and_no_conflicts(self):
         templates = set()
         for folder in ('files', 'agent-app'):

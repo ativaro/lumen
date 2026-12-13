@@ -70,7 +70,7 @@ ColumnLayout {
             Kirigami.Icon {source:"qrc:/lumen/icons/lumen-mark.svg";isMask:true;color:menu.colors.ring||menu.colors.accent;implicitWidth:18;implicitHeight:18}
             ColumnLayout {Layout.fillWidth:true;spacing:2
                 Label {Layout.fillWidth:true;text:menu.decisions[0]?.title||"";color:menu.colors.text;font.weight:Font.Medium;textFormat:Text.PlainText;wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight}
-                Label {Layout.fillWidth:true;visible:menu.decisions.length>1;text:menu.t("und")+" "+(menu.decisions.length-1)+" "+menu.t(menu.decisions.length===2?"weitere":"weitere Freigaben");color:menu.colors.muted;textFormat:Text.PlainText}
+                Label {Layout.fillWidth:true;visible:menu.decisions.length>1;text:menu.t("und")+" "+(menu.decisions.length-1)+" "+menu.t(menu.decisions.length===2?"weitere":"weitere Anfragen");color:menu.colors.muted;textFormat:Text.PlainText}
             }
             BarButton {objectName:"quickReview";primary:true;colors:menu.colors;text:menu.t("Prüfen");onClicked:menu.review()}
         }

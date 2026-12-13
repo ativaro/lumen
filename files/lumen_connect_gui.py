@@ -150,8 +150,8 @@ class PairingDialog(QDialog):
         root.addWidget(self.title)
         self.description = label(
             t(
-                "Prüfe die Adresse und das Konto, bevor du zustimmst.",
-                "Check the address and account before you approve.",
+                "Prüfe Adresse und Konto, bevor du die Verbindung erlaubst.",
+                "Check the address and account before you allow the connection.",
             )
         )
         root.addWidget(self.description)
@@ -194,7 +194,7 @@ class PairingDialog(QDialog):
         self.decline = QPushButton(t("Ablehnen", "Decline"))
         self.decline.setObjectName("quiet")
         self.decline.setAutoDefault(False)
-        self.approve = QPushButton(t("Verbinden", "Connect"))
+        self.approve = QPushButton(t("Verbindung erlauben", "Allow connection"))
         self.approve.setStyleSheet(
             "QPushButton { background: palette(highlight); color: palette(highlighted-text); border: none; padding: 10px 20px; } QPushButton:disabled { background: palette(button); color: palette(text); }"
         )
@@ -267,7 +267,7 @@ class PairingDialog(QDialog):
             "code": t("Lumen Code verwenden", "Use Lumen Code"),
             "media": t("Lumen Audio Studio verwenden", "Use Lumen Audio Studio"),
             "translate": t("Lumen Compose verwenden", "Use Lumen Compose"),
-            "approvals": t("Serveränderungen am Desktop freigeben", "Approve server changes on desktop"),
+            "approvals": t("Serveränderungen am Desktop erlauben", "Allow server changes on desktop"),
             "device_control": t("Andere Servergeräte von diesem Desktop verwalten", "Manage other server devices from this desktop"),
             "manage": t("Lumen-Dienste und Updates verwalten", "Manage Lumen services and updates"),
             "wake": t("Geräte im lokalen Netzwerk aufwecken", "Wake devices on the local network"),
@@ -298,8 +298,8 @@ class PairingDialog(QDialog):
             ],
         )
         self.permissions.setText(t(
-            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Server & Verbindung ein. Notes, Projekte, Code, Audio Studio, Vault und Inbox verwendest du direkt auf dem Server. Die Kopplung lädt keine lokalen Erinnerungen hoch. KI-Freigaben bleiben getrennt.",
-            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Server & Connection. Notes, Projects, Code, Audio Studio, Vault and Inbox run directly on the server. Pairing does not upload local memories. AI permissions remain separate."))
+            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich ein. Notes, Projekte, Code, Audio Studio, Vault und Inbox verwendest du direkt auf dem Server. Die Kopplung lädt keine lokalen Erinnerungen hoch. KI-Freigaben bleiben getrennt.",
+            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Connections and devices → Local data sync. Notes, Projects, Code, Audio Studio, Vault and Inbox run directly on the server. Pairing does not upload local memories. AI permissions remain separate."))
         for key in selected:
             if key not in rights:
                 continue
@@ -323,7 +323,7 @@ class PairingDialog(QDialog):
     def connected(self, data):
         self.title.setText(t("Dein Desktop ist verbunden.", "Your desktop is connected."))
         self.status.setText(
-            t("Die Server-Apps sind verbunden. Einen zusätzlichen Abgleich lokaler Daten richtest du unter Einstellungen → Server & Verbindung ein.", "Your server apps are connected. Configure any additional local data sync under Settings → Server & Connection.")
+            t("Die Server-Apps sind verbunden. Einen zusätzlichen Abgleich lokaler Daten richtest du unter Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich ein.", "Your server apps are connected. Configure any additional local data sync under Settings → Connections and devices → Local data sync.")
             if data["watching"]
             else t(
                 "Verbunden. Der Hintergrunddienst konnte nicht gestartet werden.",
@@ -331,7 +331,7 @@ class PairingDialog(QDialog):
             )
         )
         if data.get("sync_errors"):
-            self.status.setText(t("Verbunden. Prüfung unter Einstellungen → Server & Verbindung erforderlich: ", "Connected. Review Settings → Server & Connection: ") + ", ".join(data["sync_errors"]))
+            self.status.setText(t("Verbunden. Prüfung unter Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich erforderlich: ", "Connected. Review Settings → Connections and devices → Local data sync: ") + ", ".join(data["sync_errors"]))
         self.rights_scroll.hide()
         self.approve.clicked.disconnect()
         self.approve.setText(t("Abgleich einrichten", "Set up synchronization"))
@@ -342,8 +342,7 @@ class PairingDialog(QDialog):
         self.decline.clicked.connect(self.accept)
 
     def open_sync_settings(self):
-        dialog = ConnectionDialog()
-        dialog.exec()
+        open_sync_settings(self.status)
 
     def reject_request(self):
         if self.approve.isEnabled():
@@ -395,7 +394,7 @@ class ArtifactDialog(QDialog):
         layout.addWidget(self.status)
         controls = QHBoxLayout()
         self.decline = QPushButton(t("Ablehnen", "Decline"))
-        self.open = QPushButton(t("Öffnen", "Open"))
+        self.open = QPushButton(t("Erlauben", "Allow"))
         self.open.setEnabled(False)
         controls.addWidget(self.decline)
         controls.addStretch()
@@ -425,7 +424,7 @@ class ArtifactDialog(QDialog):
         self.details.setText(
             action["name"] + " · " + str(action["size"]) + " Bytes\n" + self.config["server"]
         )
-        self.status.setText(t("Nur diese Datei wird freigegeben.", "Only this file is shared."))
+        self.status.setText(t("Du erlaubst nur das Öffnen dieser Datei.", "You only allow this file to open."))
         self.open.setEnabled(action["state"] == "pending")
 
     def accepted_request(self):
@@ -582,7 +581,7 @@ class LaunchDialog(ArtifactDialog):
         super().__init__(identity)
         self.setWindowTitle(t("Lumen · App auf diesem Desktop", "Lumen · App on this desktop"))
         self.heading.setText(t("App hier öffnen?", "Open app here?"))
-        self.notice.setText(t("Bestätige den Start auf diesem Gerät.", "Confirm launching on this device."))
+        self.notice.setText(t("Du erlaubst den Start auf diesem Gerät.", "You allow the app to start on this device."))
 
     def preview(self, action):
         self.action = action
@@ -593,8 +592,8 @@ class LaunchDialog(ArtifactDialog):
         self.details.setText(names[action["app"]] + "\n" + self.config["server"])
         self.status.setText(
             t(
-                "Nur die App wird geöffnet. Ein Fenster wählst du anschließend selbst; erst nach deiner Vorschau-Freigabe darf Companion ein Bild verarbeiten.",
-                "Only the app opens. You select a window yourself; Companion processes an image only after your preview consent.",
+                "Nur die App wird geöffnet. Das Fenster wählst du selbst. Companion verarbeitet ein Bild erst, wenn du es in der Vorschau erlaubst.",
+                "Only the app opens. You choose the window. Companion processes an image only after you allow it in the preview.",
             )
         )
         self.open.setEnabled(action["state"] == "pending")
@@ -661,11 +660,10 @@ class SnapshotDialog(LaunchDialog):
         self.heading.setText(t("Diesen Systemstatus teilen?", "Share this system snapshot?"))
         self.notice.setText(
             t(
-                "Nur CPU, Speicher, Laufwerk und Netzwerkraten werden einmalig mit deinem Server geteilt. Keine Prozessnamen, Fenster, Dateien oder laufende Überwachung.",
-                "Share CPU, memory, disk and network rates once with your server. No process names, windows, files or ongoing monitoring.",
+                "Nur diese Werte gehen an deinen Server. Keine Prozessnamen, Fenster, Dateien oder laufende Überwachung.",
+                "Only these readings go to your server. No process names, windows, files or ongoing monitoring.",
             )
         )
-        self.open.setText(t("Status teilen", "Share snapshot"))
         self.snapshot = None
 
     def preview(self, action):
@@ -700,11 +698,19 @@ class SnapshotDialog(LaunchDialog):
         )
         self.status.setText(
             t(
-                "Einmalige Momentaufnahme. Erst mit deiner Bestätigung senden.",
-                "One-time snapshot. Send only after your confirmation.",
+                "Du erlaubst das einmalige Senden dieser Werte.",
+                "You allow Lumen to send these readings once.",
             )
         )
+        # The measurements arrive after the dialog has been laid out.
+        self.layout().invalidate()
+        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
         self.open.setEnabled(True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.snapshot and event.size().width() != event.oldSize().width():
+            self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
 
     def launch(self, claimed):
         if claimed.get("replayed") or not self.snapshot:
@@ -866,7 +872,7 @@ class HandoffDialog(QDialog):
         self.pending_result = None
         self.status.setText(
             t(
-                "Angehalten: Verbindung oder Freigabe ist nicht mehr gültig. Prüfe den Auftrag im Server.",
+                "Angehalten: Verbindung oder Erlaubnis ist nicht mehr gültig. Prüfe den Auftrag im Server.",
                 "Stopped: connection or permission is no longer valid. Check this task on the server.",
             )
         )
@@ -919,32 +925,136 @@ class HandoffDialog(QDialog):
         self.stop_or_close()
 
 
+def open_sync_settings(status):
+    from PySide6.QtCore import QProcess
+    from lumen_launch import executable
+
+    try:
+        if QProcess.startDetached(executable("lumen-settings"), ["--sync"])[0]:
+            return
+    except OSError:
+        pass
+    status.setText(t("Lokaler Datenabgleich konnte nicht geöffnet werden.",
+                     "Could not open local data sync."))
+
+
+def open_server_page(page, status, expected=None):
+    """Only link to the current pairing. Never put credentials in a browser URL."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+
+    try:
+        config = client.read_config()
+        if expected is not None and any(config.get(k) != expected.get(k) for k in ("server", "device_id", "token")):
+            raise ValueError
+        path = {"home": "", "connections": "/?app=settings&section=connections",
+                "provider": "/?app=settings&section=provider",
+                "usage": "/?app=settings&section=provider#tokenverbrauch",
+                "notifications": "/?app=settings&section=notifications",
+                "backups": "/?app=backups", "devices": "/?app=devices"}[page]
+        if page == "devices":
+            path += "&device=" + str(UUID(config["device_id"]))
+        if QDesktopServices.openUrl(QUrl(config["server"] + path)):
+            return
+    except (OSError, KeyError, ValueError):
+        pass
+    status.setText(t("Browserziel nicht geöffnet. Prüfe die Serververbindung.",
+                     "Could not open the browser page. Check the server connection."))
+
+
 class ConnectionDialog(QDialog):
-    """Native, read-only view of this device's granted server connection."""
+    """Direct entry from Drive, the app dialogs and --status."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        from PySide6.QtWidgets import QTabWidget, QWidget, QScrollArea
-
-        self.worker = None
-        self.setWindowTitle(t("Lumen · Serververbindung", "Lumen · Server connection"))
-        from window_geometry import fit
-        fit(self,(960,780))
         from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
+        from window_geometry import fit
 
+        self.setWindowTitle(t("Lumen · Serververbindung", "Lumen · Server connection"))
+        fit(self, (960, 780))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         layout.setSpacing(PAGE_SPACING)
-        layout.addWidget(AppHeader("Lumen Server"))
-        self.identity = label("")
-        layout.addWidget(self.identity)
+        layout.addWidget(AppHeader(t("Serververbindung", "Server connection")))
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        self.panel = ConnectionPanel(self)
+        area.setWidget(self.panel)
+        layout.addWidget(area)
+        close = QPushButton(t("Schließen", "Close"))
+        close.clicked.connect(self.reject)
+        layout.addWidget(close, 0, Qt.AlignRight)
+        self.panel.refresh()
+
+    def reject(self):
+        if not self.panel.busy():
+            super().reject()
+
+    def closeEvent(self, event):
+        if self.panel.busy():
+            event.ignore()
+        else:
+            super().closeEvent(event)
+
+
+class ConnectionPanel(QWidget):
+    """The same connection controls in settings and in the direct status window."""
+
+    def __init__(self, parent, show_sync=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QComboBox, QMenu, QTabWidget
+        from desktop_design import PAGE_MARGIN, PAGE_SPACING
+
+        self.worker = None
+        self.config = None
+        self.choosers = set()
+        self.embedded = show_sync is not None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         self.status = label("")
+        self.status.setObjectName("settingsSectionTitle")
         layout.addWidget(self.status)
-        tabs = QTabWidget()
+        self.identity = label("")
+        self.identity.setObjectName("settingsDescription")
+        layout.addWidget(self.identity)
+        self.status.setAccessibleName(t("Verbindungsstatus", "Connection status"))
+        heading = label(t("Auf diesem Rechner", "On this computer"))
+        heading.setObjectName("settingsSectionTitle")
+        layout.addWidget(heading)
+        self.programs = self.local_action(layout, "program_dialog.py", t("Programme für Lumen", "Programs for Lumen"),
+            t("Eintragen oder entfernen. Danach im Web verbinden.", "Add or remove. Then connect on the web."), self.open_programs)
+        self.computer = self.local_action(layout, "computer_dialog.py", t("Befehle auf diesem Rechner", "Commands on this computer"),
+            t("Befehle und Dateiübertragungen erlauben oder stoppen", "Allow or stop commands and file transfers"), self.open_computer)
+        self.system_access_button = QCheckBox(t("Automatische Systemabfragen", "Automatic system queries"))
+        self.system_access_button.clicked.connect(self.change_system_access)
+        layout.addWidget(self.system_access_button)
+        hint = label(t("Standardmäßig aktiv. Teilt Systemstatus und Geräteinformationen mit deinem Server. Jederzeit abschaltbar.",
+                       "Enabled by default. Shares system status and device information with your server. Turn off at any time."))
+        hint.setObjectName("settingsDescription")
+        layout.addWidget(hint)
+        from settings_navigation import SectionButton
+        if self.embedded or (desktop_files / "sync_overview.py").is_file():
+            self.sync_button = SectionButton(t("Lokaler Datenabgleich", "Local data sync"),
+                t("Gedächtnis, persönliche Einstellungen und Drive-Ordner", "Memory, personal settings and Drive folders"), compact=True)
+            self.sync_button.clicked.connect(show_sync or (lambda: open_sync_settings(self.status)))
+            layout.addWidget(self.sync_button)
+        layout.addSpacing(8)
+        heading = label(t("Auf dem Server", "On the server"))
+        heading.setObjectName("settingsSectionTitle")
+        layout.addWidget(heading)
+        self.sections_select = QComboBox()
+        self.sections_select.setAccessibleName(heading.text())
+        layout.addWidget(self.sections_select)
+        self.tabs = tabs = QTabWidget()
+        tabs.setMinimumHeight(108)
+        self.sections_select.currentIndexChanged.connect(tabs.setCurrentIndex)
+        tabs.currentChanged.connect(self.sections_select.setCurrentIndex)
         self.sections = {}
         for key, title in (
             ("tasks", t("Aufträge", "Tasks")),
-            ("backup", t("Sicherungen", "Backups")),
+            ("backup", t("Gerätesicherungen", "Device backups")),
             ("memory", t("Geteiltes Gedächtnis", "Shared memory")),
         ):
             area = QScrollArea()
@@ -959,60 +1069,77 @@ class ConnectionDialog(QDialog):
             area.setWidget(page)
             tabs.addTab(area, title)
             self.sections[key] = content
-        try:
-            from sync_overview import widget
-
-            sync_area = QScrollArea()
-            sync_area.setWidgetResizable(True)
-            sync_page = widget(self)
-            sync_page.layout().setContentsMargins(PAGE_MARGIN, PAGE_SPACING, PAGE_MARGIN, PAGE_SPACING)
-            sync_area.setWidget(sync_page)
-            tabs.addTab(sync_area, t("Lokaler Datenabgleich", "Local data sync"))
-        except ImportError:
-            pass  # Standalone connector without the native apps.
+            self.sections_select.addItem(title)
         layout.addWidget(tabs, 1)
-        self.computer = None
-        if (desktop_files / "computer_dialog.py").is_file():
-            self.computer = QPushButton(t("Lumen an diesem Rechner…", "Lumen on this computer…"))
-            self.computer.clicked.connect(self.open_computer)
-            layout.addWidget(self.computer)
-        self.programs = None
-        if (desktop_files / "program_dialog.py").is_file():
-            self.programs = QPushButton(t("Programme für Lumen…", "Programs for Lumen…"))
-            self.programs.clicked.connect(self.open_programs)
-            layout.addWidget(self.programs)
-        self.system_access_button = QCheckBox(t("Automatische Systemabfragen", "Automatic system queries"))
-        self.system_access_button.clicked.connect(self.change_system_access)
-        layout.addWidget(self.system_access_button)
-        layout.addWidget(
-            label(
-                t(
-                    "Standardmäßig aktiv. Teilt Systemstatus und Geräteinformationen mit deinem Server. Jederzeit abschaltbar.",
-                    "Enabled by default. Shares system status and device information with your server. Turn off at any time.",
-                )
-            )
-        )
-        controls = QHBoxLayout()
+        self.controls = controls = QHBoxLayout()
+        controls.setDirection(QHBoxLayout.TopToBottom)
         self.refresh_button = QPushButton(t("Aktualisieren", "Refresh"))
         self.refresh_button.clicked.connect(self.refresh)
         controls.addWidget(self.refresh_button)
         self.browser = QPushButton(t("Im Browser verwalten", "Manage in browser"))
-        self.browser.clicked.connect(self.open_browser)
+        menu = QMenu(self.browser)
+        for key, title in (("devices", t("Geräte", "Devices")), ("connections", t("Dienstzugänge", "Service access")),
+                           ("backups", t("Gerätesicherungen", "Device backups")), ("home", t("Startseite", "Home page"))):
+            menu.addAction(title).triggered.connect(lambda _, page=key: self.open_browser(page))
+        self.browser.setMenu(menu)
         controls.addWidget(self.browser)
         self.disconnect_button = QPushButton(t("Verbindung trennen", "Disconnect"))
         self.disconnect_button.clicked.connect(self.prepare_disconnect)
         controls.addWidget(self.disconnect_button)
-        controls.addStretch()
-        close = QPushButton(t("Schließen", "Close"))
-        close.clicked.connect(self.reject)
-        controls.addWidget(close)
         layout.addLayout(controls)
-        self.refresh()
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+
+    @staticmethod
+    def local_action(layout, filename, title, hint, callback):
+        if not (desktop_files / filename).is_file():
+            return None
+        from settings_navigation import SectionButton
+        button = SectionButton(title, hint, compact=True)
+        button.clicked.connect(callback)
+        layout.addWidget(button)
+        return button
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.width() < max(self.tabs.tabBar().sizeHint().width(), sum(
+            b.sizeHint().width() for b in (self.refresh_button, self.browser, self.disconnect_button)) + 24)
+        self.controls.setDirection(QHBoxLayout.TopToBottom if compact else QHBoxLayout.LeftToRight)
+        self.tabs.tabBar().setVisible(not compact)
+        self.sections_select.setVisible(compact)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.embedded:
+            self.refresh()
+
+    def busy(self):
+        return self.worker is not None and self.worker.isRunning()
+
+    def set_connected(self, connected):
+        self.browser.setEnabled(connected)
+        self.disconnect_button.setEnabled(connected)
+        self.system_access_button.setEnabled(connected)
+        for button in (self.computer, self.programs):
+            if button is not None:
+                button.setEnabled(connected and button not in self.choosers)
+        if not connected:
+            self.config = None
+            self.system_access_button.setChecked(False)
+            for content in self.sections.values():
+                content.clear()
+
+    def activate_local(self, button):
+        if button is None:
+            self.status.setText(t("Dieses Fenster ist nicht installiert.", "This window is not installed."))
+        elif button.isEnabled():
+            button.setFocus()
+            button.click()
 
     def open_computer(self):
         self.open_chooser(self.computer, "computer", t(
-            "Die Einstellung „Lumen an diesem Rechner“ ließ sich nicht öffnen. Prüfe die Serververbindung.",
-            "Could not open “Lumen on this computer”. Check the server connection."))
+            "Die Einstellung „Befehle auf diesem Rechner“ ließ sich nicht öffnen. Prüfe die Serververbindung.",
+            "Could not open “Commands on this computer”. Check the server connection."))
 
     def open_programs(self):
         self.open_chooser(self.programs, "server-programs", t(
@@ -1025,25 +1152,33 @@ class ConnectionDialog(QDialog):
         import lumen_service
 
         process = QProcess(self)
+        self.choosers.add(button)
         button.setEnabled(False)
 
         def finished(code):
-            button.setEnabled(True)
+            self.choosers.discard(button)
+            button.setEnabled(self.config is not None)
             if code:
                 self.status.setText(failure)
             else:
                 self.refresh()
+            if button.isEnabled() and self.isVisible():
+                button.setFocus()
             process.deleteLater()
 
         process.finished.connect(lambda code, _status: finished(code))
         process.errorOccurred.connect(lambda error: finished(1) if error == QProcess.FailedToStart else None)
-        process.start(str(lumen_service.program()), [command])
+        try:
+            process.start(str(lumen_service.program()), [command])
+        except (OSError, RuntimeError):
+            finished(1)
 
     def prepare_disconnect(self):
         if self.worker and self.worker.isRunning():
             return
         self.refresh_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
+        self.system_access_button.setEnabled(False)
         pending = getattr(self, "disconnect_pending", None)
         if pending:
             self.worker = Worker(lambda: client.disconnect(pending), self)
@@ -1055,6 +1190,7 @@ class ConnectionDialog(QDialog):
         self.worker.start()
 
     def confirm_disconnect(self):
+        self.system_access_button.setEnabled(True)
         self.refresh_button.setEnabled(True)
         self.disconnect_button.setEnabled(True)
         if self.worker.error:
@@ -1085,6 +1221,7 @@ class ConnectionDialog(QDialog):
         dialog.exec()
         if dialog.clickedButton() != proceed:
             return
+        self.system_access_button.setEnabled(False)
         self.disconnect_pending = dict(self.config)
         self.refresh_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
@@ -1096,6 +1233,7 @@ class ConnectionDialog(QDialog):
     def disconnected(self):
         self.refresh_button.setEnabled(True)
         if self.worker.error:
+            self.system_access_button.setEnabled(True)
             self.disconnect_button.setEnabled(True)
             self.status.setText(t(
                 "Keine sichere Bestätigung. Prüfe den Gerätestatus im Server; erneut trennen ist sicher. Lokale Daten wurden nicht gelöscht.",
@@ -1103,10 +1241,8 @@ class ConnectionDialog(QDialog):
             return
         self.identity.setText(t("Verbindung getrennt", "Disconnected"))
         self.disconnect_pending = None
-        self.status.setText(t("Daten behalten. Im Server unter Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Devices on the server."))
-        self.system_access_button.setEnabled(False)
-        for content in self.sections.values():
-            content.clear()
+        self.status.setText(t("Daten behalten. Im Server unter Einstellungen → Verbindungen und Geräte → Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Settings → Connections and devices → Devices on the server."))
+        self.set_connected(False)
 
     def change_system_access(self):
         enabled = self.system_access_button.isChecked()
@@ -1127,48 +1263,37 @@ class ConnectionDialog(QDialog):
         else:
             self.refresh()
 
-    def open_browser(self):
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-
-        if hasattr(self, "config"):
-            QDesktopServices.openUrl(QUrl(self.config["server"]))
+    def open_browser(self, page):
+        if self.config is not None:
+            open_server_page(page, self.status, self.config)
 
     def refresh(self):
-        if self.worker and self.worker.isRunning():
+        if self.busy():
             return
+        self.refresh_button.setEnabled(True)
+        self.set_connected(False)
         try:
             self.config = client.read_config()
         except (OSError, ValueError):
             self.identity.setText(t("Noch nicht verbunden", "Not connected yet"))
-            self.status.setText(
-                t(
-                    "Öffne deinen Lumen Server im Browser und wähle Geräte → Desktop verbinden.",
-                    "Open your Lumen Server in a browser and choose Devices → Connect desktop.",
-                )
-            )
-            self.browser.setEnabled(False)
-            self.disconnect_button.setEnabled(False)
-            self.system_access_button.setText(
-                t("Systemabfragen: zuerst verbinden", "System queries: connect first")
-            )
-            for button in (self.computer, self.programs):
-                if button:
-                    button.setEnabled(False)
-            self.system_access_button.setEnabled(False)
+            self.status.setText(t(
+                "Öffne deinen Lumen Server im Browser und wähle Einstellungen → Verbindungen und Geräte → Geräte → Gerät hinzufügen → Lumen Desktop.",
+                "Open your Lumen Server in a browser and choose Settings → Connections and devices → Devices → Add device → Lumen Desktop."))
             return
-        for button in (self.computer, self.programs):
-            if button:
-                button.setEnabled(True)
-        self.system_access_button.setEnabled(True)
+        if getattr(self, "disconnect_pending", None) != self.config:
+            self.disconnect_pending = None
+        self.set_connected(True)
         self.disconnect_button.setEnabled(False)
+        self.system_access_button.setEnabled(False)
         self.system_access_button.setChecked(client.system_access_allowed(self.config))
-        self.identity.setText(self.config["server"])
+        self.identity.setText(" · ".join(filter(None, (self.config["server"], self.config.get("device_id")))))
         self.status.setText(t("Verbindung wird geprüft …", "Checking connection …"))
         self.refresh_button.setEnabled(False)
 
         def connection_status():
-            client.initialize_system_access(self.config)
+            # Opening a page via settings search must never initialize or change a grant.
+            if not self.embedded:
+                client.initialize_system_access(self.config)
             return client.request(self.config, "/bridge/connection")
 
         self.worker = Worker(connection_status, self)
@@ -1177,6 +1302,7 @@ class ConnectionDialog(QDialog):
 
     def loaded(self):
         self.refresh_button.setEnabled(True)
+        self.system_access_button.setEnabled(True)
         self.disconnect_button.setEnabled(True)
         if self.worker.error:
             self.status.setText(
@@ -1185,8 +1311,6 @@ class ConnectionDialog(QDialog):
                     "The server is unavailable or the connection has ended. Previously loaded details are hidden.",
                 )
             )
-            for content in self.sections.values():
-                content.clear()
             return
         data = self.worker.result
         self.system_access_button.setChecked(
@@ -1277,16 +1401,6 @@ class ConnectionDialog(QDialog):
             if memory
             else denied
         )
-
-    def reject(self):
-        if not self.worker or not self.worker.isRunning():
-            super().reject()
-
-    def closeEvent(self, event):
-        if self.worker and self.worker.isRunning():
-            event.ignore()
-        else:
-            super().closeEvent(event)
 
 
 def main():

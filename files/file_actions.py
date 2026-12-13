@@ -63,7 +63,7 @@ def save_action(parent, store, task, paths=()):
     from PySide6.QtWidgets import QLabel
     dialog = PlanDialog(parent, template(task, paths), file_action=True)
     dialog.setWindowTitle(tr('Eigene Dateiaktion speichern'))
-    hint = QLabel(tr('Platzhalter: {{datei}}, {{ordner}}, {{name}}, {{stamm}}, {{endung}}, {{auswahl}}.\nDie neue Auswahl wird vor jedem Start angezeigt. KI-Aufträge behalten ihre Werkzeugfreigaben.')); hint.setWordWrap(True)
+    hint = QLabel(tr('Platzhalter: {{datei}}, {{ordner}}, {{name}}, {{stamm}}, {{endung}}, {{auswahl}}.\nDie neue Auswahl wird vor jedem Start angezeigt. Für KI-Aufträge gelten weiterhin die Einstellungen für Werkzeugaufrufe.')); hint.setWordWrap(True)
     dialog.layout().insertWidget(0, hint)
     if dialog.exec():
         identity = store.save_file_action(**dialog.value)

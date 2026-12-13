@@ -645,8 +645,9 @@ async fn relay(computer: Computer) {
         let mut body = json!({"programs": programs.iter()
             .map(|p| json!({"id": p.id, "name": p.name}))
             .collect::<Vec<_>>()});
-        if on {
-            body["computer"] = json!({"running": computer::active().unwrap_or_default()});
+        if on && let Ok(active) = computer::active() {
+            // Without a successful listing the state is unknown, not "every command ended".
+            body["computer"] = json!({"running": active});
         }
         let asked = Instant::now();
         // The Server holds the question for up to 25 seconds.

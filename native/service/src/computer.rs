@@ -1,4 +1,4 @@
-//! "Lumen may use this computer": the switch, and the commands Lumen runs here once it is on.
+//! "Lumen may use this computer": the switch, commands and file transfers once it is on.
 //!
 //! * The switch is `computer.json` (0600) beside the pairing, bound to that server and device, off
 //!   without it. Only the local window (`files/computer_dialog.py`, through `lumen-service computer`)
@@ -16,6 +16,8 @@
 //!   command, finished folders unchanged for thirty days are removed.
 //! * As long as a command's unit runs, KDE's power management holds off going to sleep by itself;
 //!   if the screen locked meanwhile, activity is reported once afterwards (see `Awake`).
+//! * File transfers (`take`, `put`) use the same switch and `lumen-computer-files`. Their receipt
+//!   identifies the pieces only: no command folder or unit is created.
 //!
 //! The requests arrive with the programs' poll (`programs.rs`).
 
@@ -27,6 +29,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use lumen_computer_files as computer_files;
 use serde_json::{Value, json};
 
 use crate::seat;
@@ -344,6 +348,17 @@ impl Computer {
             return Err(INVALID.into());
         }
         match op {
+            "take" | "put" => {
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .ok_or(INVALID)?;
+                let request = request.clone();
+                return tokio::task::spawn_blocking(move || file_piece(&home, &request))
+                    .await
+                    .map_err(|_| INVALID)?
+                    .map_err(String::from);
+            }
             "run" => {
                 let command = text("command")?;
                 self.start(link, job, conversation, command)?;
@@ -388,6 +403,61 @@ impl Computer {
             .collect();
         Ok(json!({"enabled": self.enabled(link), "commands": commands}))
     }
+}
+
+/// Resolves the person's path like their shell (including directory links), keeping the final
+/// file name separate so the shared transfer code opens it without following a link.
+fn file_piece(home: &Path, request: &Value) -> Result<Value, &'static str> {
+    let text = |key: &str| request[key].as_str().unwrap_or_default();
+    let given = text("path");
+    let mut path = home.join(if given == "~" {
+        ""
+    } else {
+        given.strip_prefix("~/").unwrap_or(given)
+    });
+    let put = text("op") == "put";
+    if put && (given.is_empty() || given.ends_with('/') || path.is_dir()) {
+        let name = text("name");
+        if matches!(name, "" | "." | "..") || name.contains('/') {
+            return Err(INVALID);
+        }
+        path.push(name);
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(INVALID)?;
+    let parent = path.parent().ok_or(INVALID)?;
+    if put {
+        std::fs::create_dir_all(parent)
+            .map_err(|_| "Dort lässt sich der Zielordner nicht anlegen.")?;
+    }
+    let parent = parent.canonicalize().map_err(|_| computer_files::MISSING)?;
+    let folder = rustix::fs::open(
+        &parent,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| computer_files::MISSING)?;
+    let offset = request["offset"].as_u64().unwrap_or(0);
+    if !put {
+        return computer_files::take(&folder, name, offset);
+    }
+    let data = STANDARD.decode(text("data")).map_err(|_| INVALID)?;
+    let size = request["size"].as_u64().ok_or(INVALID)?;
+    let mut answer = computer_files::put(
+        &folder,
+        name,
+        text("job"),
+        offset,
+        &data,
+        size,
+        text("sha256"),
+    )?;
+    if answer["done"] == true {
+        answer["path"] = json!(parent.join(name));
+    }
+    Ok(answer)
 }
 
 /// Ends the jobs, each named with its folder, and every process they started. A command whose shell still runs gets
@@ -840,6 +910,221 @@ mod tests {
     fn private(path: &Path, content: &str) {
         std::fs::write(path, content).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    fn transfer_computer(label: &str) -> (Computer, seat::Link, PathBuf) {
+        let root = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(format!("transfer-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        let computer = Computer {
+            own: seat::Own {
+                config: Some(root.join("config")),
+                proof: None,
+            },
+            jobs: root.join("jobs"),
+            spare: Some(root.join("spare")),
+        };
+        let link = seat::Link {
+            server: "https://synthetic.invalid".into(),
+            device: "d".into(),
+            token: "synthetic".into(),
+            ca_file: String::new(),
+        };
+        (computer, link, root)
+    }
+
+    fn transfer_request(op: &str, path: &str, bytes: &[u8]) -> Value {
+        use sha2::{Digest, Sha256};
+        let sha256: String = Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        json!({"op":op,"conversation":"synthetic","job":"a".repeat(32),"path":path,
+            "name":"original.bin","offset":0,"data":STANDARD.encode(bytes),"size":bytes.len(),
+            "sha256":sha256})
+    }
+
+    #[tokio::test]
+    async fn file_transfers_obey_the_switch_without_starting_command_jobs() {
+        let (computer, link, root) = transfer_computer("switch");
+        let source = root.join("source.bin");
+        std::fs::write(&source, b"private").unwrap();
+        let take = transfer_request("take", source.to_str().unwrap(), b"");
+        let target = root.join("new/folder/target.bin");
+        let put = transfer_request("put", target.to_str().unwrap(), b"new");
+        for request in [&take, &put] {
+            assert_eq!(computer.answer(&link, request).await, json!({"error":OFF}));
+        }
+        assert!(!root.join("new").exists());
+        assert!(!computer.jobs.exists());
+        computer.switch_on(&link).unwrap();
+        assert_eq!(
+            computer.answer(&link, &take).await["data"],
+            STANDARD.encode(b"private")
+        );
+        assert_eq!(computer.answer(&link, &put).await["done"], true);
+        // Remove only this fixture's switch; do not ask the real user's service manager to stop jobs.
+        std::fs::remove_file(computer.switch_file().unwrap()).unwrap();
+        assert_eq!(computer.answer(&link, &take).await, json!({"error":OFF}));
+        assert_eq!(computer.answer(&link, &put).await, json!({"error":OFF}));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&computer.jobs).unwrap().count(), 0);
+        assert!(!computer.spare.as_ref().unwrap().exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_paths_use_home_absolute_paths_and_directory_links() {
+        let (computer, link, root) = transfer_computer("paths");
+        computer.switch_on(&link).unwrap();
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let relative = root.strip_prefix(&home).unwrap().to_str().unwrap();
+        let outside = folder("transfer-outside");
+        std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+        let cases = [
+            (String::new(), home.clone()),
+            ("~".into(), home.clone()),
+            (relative.to_owned(), root.clone()),
+            (format!("~/{relative}/new folder/"), root.join("new folder")),
+            (
+                format!("{relative}/nested/renamed.bin"),
+                root.join("nested/renamed.bin"),
+            ),
+            (
+                outside.join("absolute.bin").to_str().unwrap().into(),
+                outside.join("absolute.bin"),
+            ),
+            (format!("{}/new/", outside.display()), outside.join("new")),
+            (format!("{relative}/linked"), outside.clone()),
+        ];
+        for (index, (path, expected)) in cases.into_iter().enumerate() {
+            let name = format!("transfer-{}-{index}.bin", std::process::id());
+            let mut put = transfer_request("put", &path, b"file contents");
+            put["name"] = json!(name);
+            let answer = computer.answer(&link, &put).await;
+            let expected = if expected.extension().is_some() {
+                expected
+            } else {
+                expected.join(&name)
+            };
+            assert_eq!(answer, json!({"done":true,"path":expected}), "{path}");
+            assert_eq!(std::fs::read(&expected).unwrap(), b"file contents");
+            // Reads accept the same forms, including a directory link and an absolute path outside HOME.
+            let source = if path.ends_with(".bin") {
+                path
+            } else if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{name}", path.trim_end_matches('/'))
+            };
+            let take = computer
+                .answer(&link, &transfer_request("take", &source, b""))
+                .await;
+            assert_eq!(
+                take["data"],
+                STANDARD.encode(b"file contents"),
+                "{source}: {take}"
+            );
+            assert_eq!(take["size"], 13);
+            std::fs::remove_file(expected).unwrap();
+        }
+        // Omitting path has the same meaning as an empty path. Empty files also complete.
+        let mut empty = transfer_request("put", "", b"");
+        empty.as_object_mut().unwrap().remove("path");
+        empty["name"] = json!(format!("empty-{}.bin", std::process::id()));
+        let answer = computer.answer(&link, &empty).await;
+        assert_eq!(answer["done"], true);
+        assert_eq!(
+            std::fs::read(answer["path"].as_str().unwrap()).unwrap(),
+            b""
+        );
+        std::fs::remove_file(answer["path"].as_str().unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[tokio::test]
+    async fn files_over_one_mib_round_trip_and_existing_files_stay() {
+        use sha2::{Digest, Sha256};
+        let (computer, link, root) = transfer_computer("pieces");
+        computer.switch_on(&link).unwrap();
+        let bytes: Vec<u8> = (0..2 * computer_files::PIECE + 31)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let target = root.join("large.bin");
+        let mut put = transfer_request("put", target.to_str().unwrap(), &bytes);
+        for (index, piece) in bytes.chunks(computer_files::PIECE).enumerate() {
+            put["offset"] = json!(index * computer_files::PIECE);
+            put["data"] = json!(STANDARD.encode(piece));
+            assert!(serde_json::to_vec(&json!({"computer":put})).unwrap().len() < 1024 * 1024);
+            let answer = computer.answer(&link, &put).await;
+            if index < 2 {
+                assert_eq!(
+                    answer,
+                    json!({"written": (index + 1) * computer_files::PIECE})
+                );
+                assert!(!target.exists());
+            } else {
+                assert_eq!(answer, json!({"done":true,"path":target}));
+            }
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        // Retrying the completed transfer returns the same full path.
+        assert_eq!(
+            computer.answer(&link, &put).await,
+            json!({"done":true,"path":target})
+        );
+        let mut received = Vec::new();
+        let mut take = transfer_request("take", target.to_str().unwrap(), b"");
+        while received.len() < bytes.len() {
+            take["offset"] = json!(received.len());
+            let answer = computer.answer(&link, &take).await;
+            assert_eq!(answer["size"], bytes.len());
+            assert_eq!(answer["name"], "large.bin");
+            assert!(
+                serde_json::to_vec(&json!({"id":"a".repeat(32),"message":answer}))
+                    .unwrap()
+                    .len()
+                    < 1024 * 1024
+            );
+            let piece = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+            assert!(!piece.is_empty() && piece.len() <= computer_files::PIECE);
+            received.extend(piece);
+        }
+        assert_eq!(Sha256::digest(&received), Sha256::digest(&bytes));
+        assert_eq!(received, bytes);
+        let other = transfer_request("put", target.to_str().unwrap(), b"replacement");
+        assert!(
+            computer.answer(&link, &other).await["error"]
+                .as_str()
+                .unwrap()
+                .contains("ersetzt")
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        std::os::unix::fs::symlink(&target, root.join("link.bin")).unwrap();
+        for path in [root.join("link.bin"), root.clone()] {
+            assert!(
+                computer
+                    .answer(
+                        &link,
+                        &transfer_request("take", path.to_str().unwrap(), b"")
+                    )
+                    .await["error"]
+                    .is_string()
+            );
+        }
+        let mut broken =
+            transfer_request("put", root.join("broken.bin").to_str().unwrap(), b"bytes");
+        broken["sha256"] = json!("0".repeat(64));
+        assert!(computer.answer(&link, &broken).await["error"].is_string());
+        assert!(!root.join("broken.bin").exists());
+        assert!(
+            !root
+                .join(format!(".lumen-{}.part", "a".repeat(32)))
+                .exists()
+        );
+        assert_eq!(std::fs::read_dir(&computer.jobs).unwrap().count(), 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

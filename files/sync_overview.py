@@ -63,7 +63,7 @@ class SyncOverview(QWidget):
         layout.setContentsMargins(0, 8, 0, 8)
         layout.setSpacing(12)
         if heading:
-            layout.addWidget(label(tr('Server & Verbindung'), 'heading'))
+            layout.addWidget(label(tr('Lokaler Datenabgleich'), 'heading'))
         self.server = label(tr('Abgleichstatus wird geladen …'), 'muted')
         layout.addWidget(self.server)
         layout.addWidget(label(tr('Server-Apps bearbeiten denselben Serverbestand, ohne zusätzlichen App-Abgleich. Die folgenden Schalter betreffen ausschließlich lokale Daten. KI-Zugriff wird separat freigegeben.')))
@@ -78,7 +78,7 @@ class SyncOverview(QWidget):
             card.setStyleSheet('QFrame#syncCard { border: 1px solid palette(mid); border-radius: 10px; }')
             body = QVBoxLayout(card)
             body.setContentsMargins(14, 10, 14, 10)
-            top = QHBoxLayout()
+            top = QVBoxLayout()
             check = QCheckBox(tr(title).replace('&', '&&'))
             check.setAccessibleName(tr(title))
             check.clicked.connect(lambda enabled, key=domain: self.configure(key, enabled))

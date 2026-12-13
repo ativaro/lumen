@@ -60,7 +60,7 @@ def undo(action,token,job,root=None,store=None):
                     data=json.loads(child['data']); source=data.get('legacy_source')
                     if not source or source not in imported:continue
                     pristine=child['title']==data.get('legacy_text') and not any(data.get(k) for k in ('notes','resources','goal','depends')) and data.get('status')==('done' if data.get('legacy_done') else 'open')
-                    if not pristine or db.execute('SELECT 1 FROM project_runs WHERE task=?',(child['id'],)).fetchone():
+                    if not pristine:
                         raise ValueError(tr('Die übernommene Aufgabe wurde inzwischen bearbeitet. Sie bleibt erhalten.'))
                     data['legacy_origin']=data.pop('legacy_source')
                     db.execute('UPDATE project_items SET archived=1,data=? WHERE id=?',(json.dumps(data),child['id']))

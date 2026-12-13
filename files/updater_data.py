@@ -50,12 +50,29 @@ def report(**data):
     print(json.dumps(data, ensure_ascii=False), flush=True)
 
 
+def missing_build_packages(output):
+    # The package builder reports pacman -T's structured list on its own line.
+    # Keep paths and arbitrary compiler output out of the copyable command.
+    output.seek(max(0, output.seek(0, os.SEEK_END) - 32768))
+    for line in output.read().splitlines():
+        if line.startswith(b'Missing dependencies: '):
+            packages = line.removeprefix(b'Missing dependencies: ').split()
+            if all(re.fullmatch(rb'[a-z0-9@_+][a-z0-9@._+-]*(?:[<>=]+[A-Za-z0-9:._+~-]+)?', p) for p in packages):
+                return list(dict.fromkeys(p.decode('ascii') for p in packages))
+    return []
+
+
 def failure_hint(output):
     # Only return authored messages. Compiler and package output can contain
     # account names, URLs with credentials or a user's filesystem paths.
     output.seek(max(0, output.seek(0, os.SEEK_END) - 32768))
     tail = output.read().lower()
     for patterns, hint in (
+        ((b'could not resolve host', b'failed to connect to', b'network is unreachable'),
+         'Die Update-Quelle ist nicht erreichbar. Prüfe die Netzwerkverbindung.'),
+        ((b'repository not found', b'does not appear to be a git repository', b'authentication failed',
+          b'terminal prompts disabled', b'could not read from remote repository'),
+         'Die Update-Quelle wurde nicht gefunden oder der Git-Zugriff fehlt. Prüfe die gespeicherte Quelle.'),
         ((b'an installation is already running', 'eine installation läuft bereits'.encode()),
          'Eine andere Installation läuft. Warte, bis sie fertig ist.'),
         ((b'no space left on device', b'kein speicherplatz mehr'), 'Der Speicherplatz reicht nicht aus.'),
@@ -89,6 +106,12 @@ def run(args, *, cwd=None, timeout=None, env=None, step=None):
         except subprocess.TimeoutExpired as error:
             raise RuntimeError(tr('Zeitüberschreitung beim Schritt „{0}“.', title)) from error
         if result.returncode:
+            packages = missing_build_packages(errors) if result.returncode == 8 else []
+            if packages:
+                names = dict.fromkeys(re.split(r'[<>=]', package, maxsplit=1)[0] for package in packages)
+                raise RuntimeError(tr('Für den Schritt „{0}“ fehlen Pakete (Code {1}): {2}. Installiere sie und prüfe erneut.\n{3}',
+                                      title, result.returncode, ', '.join(packages),
+                                      'sudo pacman -S --needed -- ' + ' '.join(names)))
             message = tr('Schritt „{0}“ fehlgeschlagen (Code {1}).', title, result.returncode)
             hint = failure_hint(errors) or failure_hint(output)
             raise RuntimeError(' '.join(filter(None, (message, hint))))
@@ -125,29 +148,66 @@ def source_url():
     return next(iter(sources), REMOTE)
 
 
+def clone_source(source, remote):
+    with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
+        staged = Path(tmp)/'source'
+        run(['git', 'clone', '--depth=50', '--single-branch', '--branch', 'main', remote, str(staged)],
+            timeout=180, env={'LC_ALL': 'C'}, step=tr('Update-Quelle laden'))
+        revision = run(['git', 'rev-parse', 'HEAD'], cwd=staged)
+        if not re.fullmatch(r'[a-f0-9]{40}', revision):
+            raise ValueError(tr('Ungültige Update-Version.'))
+        run(['git', 'checkout', '--detach', revision], cwd=staged)
+        if os.path.lexists(source):
+            # A damaged index no longer tells us which files someone edited.
+            # Keep the old copy alongside the cache, even after a successful retry.
+            backup = Path(tempfile.mkdtemp(prefix=source.name + '-', dir=source.parent))/'source'
+            source.rename(backup)
+            try:
+                staged.rename(source)
+            except OSError:
+                backup.rename(source)
+                raise
+            report(message=tr('Die Update-Kopie wurde neu geladen. Die vorherige Kopie liegt in {0}.', backup))
+        else:
+            staged.rename(source)
+        return revision
+
+
+def refresh_source(source, remote):
+    if run(['git', 'rev-parse', '--show-toplevel'], cwd=source) != str(source.resolve()):
+        raise RuntimeError(tr('Der lokale Update-Ordner konnte nicht vorbereitet werden.'))
+    if run(['git','remote','get-url','origin'], cwd=source) != remote:
+        raise ValueError(tr('Der Update-Ordner {0} gehört zu einer anderen Quelle. Bitte den vorhandenen Update-Ordner sichern und entfernen.', source))
+    run(['git', 'rev-parse', '--verify', 'HEAD^{commit}'], cwd=source)
+    if run(['git','status','--porcelain','--untracked-files=no'], cwd=source):
+        raise ValueError(tr('Der Update-Ordner {0} enthält eigene Änderungen. Verschiebe den Ordner an einen sicheren Ort und prüfe erneut.', source))
+    try:
+        run(['git','fetch','--no-tags','origin','main'], cwd=source, timeout=180, env={'LC_ALL': 'C'}, step=tr('Update-Quelle laden'))
+    except RuntimeError as error:
+        # A network failure alone does not warrant replacing a healthy cache.
+        run(['git', 'fsck', '--connectivity-only', '--no-dangling'], cwd=source)
+        raise ValueError(tr('Update-Quelle prüfen. {0}', str(error))) from error
+    revision = run(['git','rev-parse','FETCH_HEAD'], cwd=source)
+    if not re.fullmatch(r'[a-f0-9]{40}', revision): raise ValueError(tr('Ungültige Update-Version.'))
+    clean = ['git','clean','-ffd']
+    run(clean, cwd=source)
+    run(['git','checkout','--detach', revision], cwd=source)
+    run(clean, cwd=source)
+    return revision
+
+
 def prepare_source():
     remote = source_url()
-    source = source_root(); source.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    source = source_root()
     try:
-        if not source.exists():
-            with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
-                staged = Path(tmp)/'source'
-                run(['git', 'clone', '--depth=50', '--single-branch', '--branch', 'main', remote, str(staged)], timeout=180)
-                staged.rename(source)
-        if run(['git','remote','get-url','origin'], cwd=source) != remote:
-            raise ValueError(tr('Der Update-Ordner {0} gehört zu einer anderen Quelle. Bitte den vorhandenen Update-Ordner sichern und entfernen.', source))
-        if run(['git','status','--porcelain','--untracked-files=no'], cwd=source):
-            raise ValueError(tr('Der Update-Ordner {0} enthält eigene Änderungen. Diese zuerst sichern.', source))
-        # The folder is only the updater's cache. Build leftovers of components a revision dropped are untracked
-        # once their .gitignore is gone; they must never block it. Ignored build folders of this revision stay.
-        clean = ['git','clean','-ffd']
-        run(clean, cwd=source)
-        run(['git','fetch','--no-tags','origin','main'], cwd=source, timeout=180)
-        revision = run(['git','rev-parse','FETCH_HEAD'], cwd=source)
-        if not re.fullmatch(r'[a-f0-9]{40}', revision): raise ValueError(tr('Ungültige Update-Version.'))
-        run(['git','checkout','--detach', revision], cwd=source)
-        run(clean, cwd=source)
-        return revision
+        source.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        gitdir = source/'.git'
+        if not source.is_symlink() and not gitdir.is_symlink() and (gitdir/'index').is_file():
+            try:
+                return refresh_source(source, remote)
+            except RuntimeError:
+                pass  # Unreadable Git metadata. Stage a fresh clone before moving the old one.
+        return clone_source(source, remote)
     except RuntimeError as error:
         raise RuntimeError(tr('Update-Quelle prüfen. {0}', str(error))) from error
     except OSError as error:
@@ -269,7 +329,7 @@ def apply(revision, selected):
                 saved[key] = rows[key]['fingerprint']; save_json(state_root()/'components.json',saved)
             report(component=key, state='done', message=tr('{0} ist aktualisiert.',rows[key]['title']))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            message = tr('{0} konnte nicht aktualisiert werden.', rows[key]['title']) + ' ' + str(error)
+            message = tr('Update für „{0}“ fehlgeschlagen.', rows[key]['title']) + ' ' + str(error)
             failures.append(message)
             report(component=key, state='failed', message=message)
             if key == 'lumen': break  # Dependency revisions must not outrun the apps.
@@ -278,7 +338,7 @@ def apply(revision, selected):
                    failures[0])
     from lumen_notifications import announce
     announce('Lumen Updater',revision,tr('Aktualisierung abgeschlossen') if not failures else tr('Aktualisierung braucht deine Aufmerksamkeit'),
-             target='app:updater',attention=bool(failures),revision=time.time_ns())
+             body=failures[0] if failures else '', target='app:updater',attention=bool(failures),revision=time.time_ns())
     return not failures
 
 

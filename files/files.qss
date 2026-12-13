@@ -122,6 +122,9 @@ QListWidget#settingsNavigation::item:selected { background: palette(midlight); c
 QPushButton#iconButton { padding: 0; min-width: 0; min-height: 0; }
 
 /* Settings: stable six-category navigation with quiet section rows. */
+QPushButton#connectionRow { padding: 0; background: palette(base); border: 1px solid transparent; border-bottom-color: palette(mid); border-radius: 0; }
+QPushButton#connectionRow:hover { background: palette(midlight); }
+QPushButton#connectionRow:focus { border-color: palette(highlight); }
 QPushButton#settingsSection { text-align: left; padding: 0; min-height: 72px; border: 1px solid palette(mid); border-radius: 10px; background: palette(base); }
 QPushButton#settingsSection:hover { background: palette(midlight); border-color: palette(highlight); }
 QPushButton#settingsSection:focus { border: 2px solid palette(highlight); }

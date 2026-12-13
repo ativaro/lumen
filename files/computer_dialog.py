@@ -36,7 +36,7 @@ def entry(command):
 class Computer(QDialog):
     def __init__(self, state):
         super().__init__()
-        self.setWindowTitle(t("Lumen an diesem Rechner", "Lumen on this computer"))
+        self.setWindowTitle(t("Befehle auf diesem Rechner", "Commands on this computer"))
         fit(self, (640, 560))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
@@ -44,27 +44,26 @@ class Computer(QDialog):
         layout.addWidget(AppHeader(self.windowTitle()))
         self.switch = QCheckBox(t("Lumen darf diesen Rechner benutzen", "Lumen may use this computer"))
         self.switch.clicked.connect(self.change)
-        layout.addWidget(self.switch)
         self.problem = QLabel()
         self.problem.setWordWrap(True)
         self.problem.hide()
         layout.addWidget(self.problem)
         notice = QLabel(t(
-            "Eingeschaltet führt Lumen hier Befehle aus: mit deinen Rechten, ohne einzelnes Ja, auch zum Ändern und "
+            "Eingeschaltet führt Lumen hier Befehle und Dateiübertragungen aus: mit deinen Rechten, ohne jedes Mal nachzufragen, auch zum Ändern und "
             "Löschen. Das tut es in deinem eigenen Gespräch, dem du zuschaust (auch vom Telefon mit dem Recht "
             "„Geräte steuern“), und in deinen eigenen Routinen und Wecken, auch wenn niemand zuschaut. Schaut niemand "
             "zu und hat der Lauf oder sein Gespräch Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen "
             "Geteiltes oder etwas, das nicht sicher deines ist), fragt Lumen dich vor dem ersten Befehl. Der Lauf "
-            "wartet bis zu sieben Tage; „Für diesen Auftrag erlauben“ gilt für alle weiteren Befehle dieses einen "
+            "wartet bis zu sieben Tage; „Für diesen Auftrag erlauben“ gilt für alle weiteren Befehle und Dateiübertragungen dieses einen "
             "Laufs, auch auf anderen deiner Rechner. Was Lumen hier liest, geht an deinen Modellanbieter. Für Verwaltung erscheint hier das "
             "Passwortfenster; Lumen gibt nie ein Passwort ein. Solange ein Befehl läuft, schläft der Rechner nicht von "
             "selbst ein. Ausschalten wirkt sofort und beendet laufende Befehle.",
-            "When on, Lumen runs commands here: with your rights, without a yes each time, changing and deleting "
+            "When on, Lumen runs commands and transfers files here: with your rights, without asking each time, changing and deleting "
             "included. It does so in your own conversation while you watch (also from the phone with the right "
             "“Control devices”) and in your own routines and wake-ups, even when nobody is watching. If nobody is "
             "watching and the run or its conversation has read foreign content (mail, web, a service’s answer, content "
             "others shared or anything not certainly yours), Lumen asks you before the first command. The run waits up "
-            "to seven days; “Allow for this task” covers every further command of that one run, on your other "
+            "to seven days; “Allow for this task” covers every further command and file transfer of that one run, on your other "
             "computers too. What Lumen reads here "
             "goes to your model provider. For administration the password window appears here; Lumen never enters a "
             "password. While a command runs, the computer does not go to sleep by itself. Turning it off takes effect at "
@@ -72,6 +71,7 @@ class Computer(QDialog):
         notice.setWordWrap(True)
         notice.setStyleSheet("color:palette(placeholder-text)")  # explanations are quiet, as in the Panorama settings
         layout.addWidget(notice)
+        layout.addWidget(self.switch)
         self.heading = QLabel()
         self.heading.setStyleSheet("font-size:16px;font-weight:500")
         layout.addWidget(self.heading)

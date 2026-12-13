@@ -190,7 +190,7 @@ class NativeMCPTest(unittest.TestCase):
         from tools_data import Library
         library=Library('workbench');key=library.create('Original project',notes='Original text')
         before=library.db.read_bytes()
-        for name in ('lumen_projects_list','lumen_project_read','lumen_project_runs'):
+        for name in ('lumen_projects_list','lumen_project_read','lumen_project_search'):
             self.assertNotIn(name,DEFINITIONS)
             with self.assertRaisesRegex(ValueError,'paired Server tools'):
                 invoke(name,dict(id=key,task=key,include_archived=True))
@@ -203,7 +203,8 @@ class NativeMCPTest(unittest.TestCase):
         replies={r['id']:r for r in map(json.loads,result.stdout.splitlines())}
         names={t['name'] for t in replies[1]['result']['tools']}
         self.assertIn('lumen_files_search',names)
-        self.assertTrue({'lumen_projects_list','lumen_project_read','lumen_project_runs','lumen_inbox_search','lumen_inbox_read','lumen_calendar_list'}.isdisjoint(names))
+        self.assertFalse(any(name.startswith(('lumen_project_', 'lumen_projects_')) for name in names))
+        self.assertTrue({'lumen_inbox_search','lumen_inbox_read','lumen_calendar_list'}.isdisjoint(names))
         self.assertTrue('error' in replies[2] or replies[2].get('result',{}).get('isError'))
         self.assertTrue('error' in replies[3] or replies[3].get('result',{}).get('isError'))
 

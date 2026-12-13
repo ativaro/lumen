@@ -51,7 +51,9 @@ class DriveBrowseTest(unittest.TestCase):
     def test_binding_of_another_format_says_in_the_window_to_connect_the_folder_again(self):
         old=dict(id='a',path='/fixture/Folder',folder='remote',enabled=True,status=tr('Synchronisiert'),entries={})
         roots=[old]
-        with patch('drive_ui.sync.read',side_effect=lambda:{'roots':roots}):
+        config = dict(server='https://fixture.invalid', token='same')
+        with patch('drive_ui.lumen_connect.read_config', return_value=config), \
+             patch('drive_ui.sync.read',side_effect=lambda:{'roots':roots, 'scope':sync.scope(config)}):
             window=Drive();window.work=lambda fn,done=None: None
             try:
                 window.show();window.refresh_roots()
@@ -61,6 +63,10 @@ class DriveBrowseTest(unittest.TestCase):
                 roots=[dict(old,version=2)];window.refresh_roots()
                 self.assertEqual(window.roots.currentText(),'Folder · '+tr('Synchronisiert'))
                 self.assertFalse(window.notice.isVisible())
+                with patch('drive_ui.lumen_connect.read_config', return_value=dict(config, token='other')):
+                    window.refresh_roots()
+                    self.assertEqual(window.roots.currentText(), 'Folder · '+tr('Prüfung erforderlich'))
+                    self.assertTrue(window.notice.isVisible())
             finally:
                 self.app.processEvents();window.close();window.deleteLater();self.app.processEvents()
 

@@ -203,9 +203,9 @@ answered on the engines' thread, so a slow server never holds up a search or a t
 **The seat key** (`src/seat.rs`) is the person's own key of the desktop conversation. The Lumen Server issues it
 when the person connects this desktop in her browser (`seat_token` in the confirmation; `lumen_connect.save_seat`
 keeps it in `seat.json`, 0600, beside `connection.json`) and takes it only where a task is created, where a decision
-of hers (yes or no to a proposal, a service call or a search held back) is sent and where the ticket of an app session is issued
+of hers (allow or deny a proposal, a service call or a pending search) is sent and where the ticket of an app session is issued
 (`AppSession.connect` asks for it): with it a task counts as typed by her, and so does every task of a session
-issued with it, and her yes counts; with the device token alone (which every program on the computer may hold, an MCP
+issued with it, and her permission counts; with the device token alone (which every program on the computer may hold, an MCP
 client or the local engine among them, and which can issue app sessions too) none of it does. The renewal of a
 session (`session-renew`) and every other request send the device token. A connection made with `pair --file` or an
 exported key has no `seat.json`: nobody confirms it in a browser, so it works, the conversation and every app
@@ -224,7 +224,7 @@ program of the same user.
 and the proof, and with the proof can ask the service to send as her; a program inside the Qt process can do the
 same. The local engine has no file system sandbox, so its tools can. The separation keeps out a program that was
 handed the device token alone (the engine's MCP entry and `mcp-config` carry only that): it cannot pass for her,
-neither at a task, nor at a yes, nor through an app session it issues itself. It still writes what the capabilities of
+when creating a task, granting permission or issuing its own app session. It still writes what the capabilities of
 the device allow: its direct MCP tool calls follow the grant of the device, not the key. No answer to the Qt side and no log
 carries the key (the service writes none of its requests; `Answer.seat` says only what it did), and the engine's
 configuration (`src/engine.rs`) and `mcp-config` are made from `connection.json`, which never holds it. When the
@@ -314,8 +314,13 @@ computer" and the running commands (`files/computer_dialog.py`); `computer off` 
 switch is `lumen-server/computer.json` (0600), off unless the person turns it on, and counts only for
 the pairing it was turned on for. Off, no request is run, and turning it off ends the running commands.
 
-While it is on, the poll of the programs above also carries `"computer":{"running":["<job>"]}`, asks
-even without programs, and takes `"stop":["<job>"]` from the answer (the person cancelled their task).
+While it is on, the poll of the programs above asks even without programs and takes `"stop":["<job>"]`
+from the answer (the person cancelled their task). After a successful service-manager query it also
+carries `"computer":{"running":["<job>"]}`. If that query fails or cannot start, the poll omits
+`computer`: the command state is unknown, so the Server must not treat it as a command ending. Programs
+remain offered; the next poll tries the query again. Only a successful query can send `"running":[]`.
+Until a query succeeds, the Server temporarily considers the computer unavailable without changing
+the person's local switch.
 After a `422` (a Server without it) it asks without `computer` for five minutes. A request
 `{"id","computer":{"op","conversation",…}}` is answered once through `programs/reply`:
 

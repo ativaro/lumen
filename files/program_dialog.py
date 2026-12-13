@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSettings
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from appearance import DEFAULT_DESIGN, apply_design
-from desktop_design import PAGE_MARGIN, PAGE_SPACING
+from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
 from lumen_connect_gui import t
 from window_geometry import fit
 
@@ -46,6 +46,7 @@ class Programs(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         layout.setSpacing(PAGE_SPACING)
+        layout.addWidget(AppHeader(self.windowTitle()))
         self.description = QLabel()
         self.description.setWordWrap(True)
         layout.addWidget(self.description)
@@ -64,12 +65,13 @@ class Programs(QDialog):
         self.entry.setTabChangesFocus(True)
         self.entry.setMaximumHeight(120)
         layout.addWidget(self.entry)
-        after = QLabel(t("Danach verbindest du das Programm im Web unter Einstellungen → Dienstzugänge.",
-                         "Afterwards connect the program on the web under Settings → Service access."))
+        after = QLabel(t("Danach verbindest du das Programm im Web unter Einstellungen → Verbindungen und Geräte → Dienstzugänge.",
+                         "Afterwards connect the program on the web under Settings → Connections and devices → Service access."))
         after.setWordWrap(True)
         layout.addWidget(after)
         buttons = QHBoxLayout()
         self.add_button = QPushButton(t("Eintragen…", "Add…"))
+        self.add_button.setObjectName("primary")
         self.add_button.clicked.connect(self.add)
         buttons.addWidget(self.add_button)
         self.remove_button = QPushButton(t("Entfernen", "Remove"))
@@ -91,7 +93,7 @@ class Programs(QDialog):
         self.list.addItems([program["name"] + "\n" + command_text(program) for program in self.programs])
         self.remove_button.setEnabled(False)
         self.description.setText(
-            t("Diese Programme darf Lumen auf diesem Rechner benutzen.", "Lumen may use these programs on this computer.")
+            t("Auf diesem Rechner eingetragene Programme", "Programs registered on this computer")
             if self.programs else
             t("Du hast noch kein Programm eingetragen.", "You have not added a program yet."))
 

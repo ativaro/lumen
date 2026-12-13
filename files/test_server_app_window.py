@@ -890,13 +890,13 @@ class WindowTest(PrivateHostFixture):
         kind=QWebEnginePermission.PermissionType.MediaAudioCapture
         for origin,requested in ((self.origin+'/',QWebEnginePermission.PermissionType.MediaVideoCapture),('https://foreign.invalid/',kind)):
             value=Permission(origin,requested)
-            with patch.object(QMessageBox,'question',side_effect=AssertionError('No foreign or video prompt')):permission(window,value)
+            with patch.object(QMessageBox,'exec',side_effect=AssertionError('No foreign or video prompt')):permission(window,value)
             self.assertEqual((value.granted,value.denied),(0,1))
         value=Permission(self.origin+'/',kind)
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.No):permission(window,value)
+        with patch.object(QMessageBox,'exec',return_value=QMessageBox.No):permission(window,value)
         self.assertEqual((value.granted,value.denied),(0,1))
         value=Permission(self.origin+'/',kind)
-        with patch.object(QMessageBox,'question',return_value=QMessageBox.Yes):permission(window,value)
+        with patch.object(QMessageBox,'exec',return_value=QMessageBox.Yes):permission(window,value)
         self.assertEqual((value.granted,value.denied),(1,0))
         path=self.import_root/'explicit.wav';path.write_bytes(b'RIFFown-fixture')
         with patch('server_audio_permissions.choose_local_path',return_value=str(path)):

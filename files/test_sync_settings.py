@@ -24,7 +24,7 @@ class SettingsTest(unittest.TestCase):
             with patch.object(sync,'Store',return_value=store),patch.object(connector,'ROOT',root/'config'),patch.object(connector,'CONFIG',root/'config/connection.json'),patch.object(connector,'read_config',return_value=cfg),patch.object(connector,'request',return_value=user),patch('wissen_data.Notebook.__init__',side_effect=AssertionError('retired notebook')):
                 prepared=sync.prepare_connection()
                 aliases=prepared['sync_binding']['aliases']
-                self.assertEqual(len(aliases),2)
+                self.assertEqual(aliases, {sync_identity.key(["memory"]): memory_sync.connection_scope(cfg)})
                 self.assertTrue(store.setting('knowledge/background-sync')['enabled'])
                 self.assertFalse((root/'missing-old-notebook').exists())
 

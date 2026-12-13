@@ -6,6 +6,140 @@ import test_search_qml as search_tests
 class ConversationTest(unittest.TestCase):
     run_qt6=search_tests.Qt6SearchTest.run_qt6
 
+    def test_subtasks_come_from_detail_even_without_tools_or_an_answer(self):
+        self.run_qt6('''
+import io, tempfile
+from uuid import uuid4
+from unittest.mock import patch
+from PySide6.QtGui import QGuiApplication
+from search_controller import SearchController
+from topbar_conversation import ConversationPipe
+from desktop_backend import PREFIX
+app = QGuiApplication([])
+with tempfile.TemporaryDirectory() as tmp:
+    c = SearchController(tmp, applications=[])
+    pipe = ConversationPipe(c, io.StringIO())
+    b = c.backend
+    task = str(uuid4())
+    b.execution = 'server'
+    b.session = PREFIX + b.binding + '/' + task
+    note = dict(kind='note', title='A', revision=2)
+    file = dict(kind='file', title='B', revision=3)
+    def part(**fields):
+        return dict(id=str(uuid4()), title='Check', state='running', **fields)
+    parts = [
+        part(quellen=dict(auswahl=[note], verwendet=[], stand='offen', start=False)),
+        part(quellen=dict(auswahl=[file], verwendet=[dict(file, nachweis='auszug')], stand='offen', start=True)),
+        part(quellen=dict(auswahl=[], verwendet=[], stand='belegt', start=True)),
+        part(quellen=dict(auswahl='geerbt', verwendet=[dict(kind='web', nachweis='aktion')], stand='unvollständig', start=False)),
+        part(),
+    ]
+    def poll(state, result=''):
+        row = dict(id=task, state=state, waits_for_part=state=='waiting_approval', parts=parts)
+        history = [dict(id=task, prompt='Compare', result=result)]
+        b._apply_response((b.generation, 'poll', (row, history), False))
+        return pipe.snapshot()
+    try:
+        with patch.object(b, '_run'):
+            state = poll('waiting_approval')
+            steps = state['steps']
+            assert len(steps) == 5, steps
+            assert [s['title'] for s in steps] == ['Check'] * 5
+            assert steps[0]['details'] == ['Selected · Note “A” · Version 2', 'Delivery unconfirmed']
+            assert steps[1]['details'] == ['Selected · File “B” · Version 3',
+                                           'Confirmed so far · File “B” · Version 3 as an excerpt in the initial context']
+            assert steps[2]['details'] == ['Selected · Task text only']
+            assert steps[3]['details'] == ['Selected · Same as the main task', 'Used in this run · Web search performed', 'Delivery unconfirmed']
+            assert steps[4]['details'] == []
+            assert not state['permissions'] and len(state['messages']) == 1
+            parts[0]['quellen'].update(verwendet=[dict(note, nachweis='start')], start=True, stand='belegt')
+            parts[1]['quellen'].update(auswahl=None, verwendet=[dict(kind='file', changed=True, revision=3, nachweis='werkzeug')])
+            state = poll('completed', 'Only answer')
+            assert state['steps'][0]['details'][-1] == 'Used in this run · Note “A” · Version 2 in the initial context'
+            assert state['steps'][1]['details'] == ['Selected · Source details unavailable',
+                    'Confirmed so far · File · Version 3 · changed since then via a tool']
+            assert [m['text'] for m in state['messages']] == ['Compare', 'Only answer']
+            assert 'Selected' not in str(c.recovery_state())
+            b._apply_response((b.generation, 'poll', None, True))
+            assert not pipe.snapshot()['steps']
+    finally:
+        c.shutdown()
+''')
+
+    def test_refresh_only_the_open_turn_and_discard_late_details(self):
+        self.run_qt6('''
+import io, tempfile, threading, time
+from uuid import uuid4
+from unittest.mock import patch
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from desktop_backend import PREFIX, connection, _workers
+from topbar_conversation import ConversationPipe
+from search_controller import SearchController
+app = QGuiApplication([])
+def wait(done):
+    end = time.monotonic() + 4
+    while not done() and time.monotonic() < end:
+        QTest.qWait(20)
+    QTest.qWait(40)
+    assert done()
+old, current = str(uuid4()), str(uuid4())
+history = [dict(id=key, prompt='Question', result='Answer') for key in (old, current)]
+cfg = dict(server='https://synthetic.invalid', token='first')
+calls = []
+hold = threading.Event()
+release = threading.Event()
+def request(config, path, body=None):
+    assert body is None
+    calls.append(path)
+    if path.endswith('/history'): return history
+    if path.endswith('/approvals'): return []
+    if path == '/bridge/conversations': return dict(items=[])
+    if path.endswith(old):
+        if hold.is_set(): release.wait(3)
+        title = 'Earlier'
+    else: title = 'Current'
+    return dict(id=path.split('/')[-1], state='completed', parts=[
+        dict(id=str(uuid4()), title=title, state='completed')])
+with tempfile.TemporaryDirectory() as tmp, patch('lumen_connect.read_config', return_value=cfg), patch('lumen_connect.request', side_effect=request):
+    c = SearchController(tmp, applications=[])
+    pipe = ConversationPipe(c, io.StringIO())
+    b = c.backend
+    b.execution = 'server'
+    b.binding = connection()[1]
+    try:
+        b.select_session(PREFIX + b.binding + '/' + current)
+        wait(lambda: not b.busy and not _workers)
+        assert [s['title'] for s in pipe.snapshot()['steps']] == ['Current']
+        assert not any(old in path for path in calls)
+        pipe.dispatch(dict(method='steps', args=[old]))
+        wait(lambda: not _workers)
+        assert pipe.snapshot()['previousSteps'][0]['title'] == 'Earlier'
+        assert len(pipe.snapshot()['messages']) == 4
+        pipe.dispatch(dict(method='steps', args=['']))
+        assert not pipe.snapshot()['previousSteps']
+        saved = c.recovery_state()
+        pipe.dispatch(dict(method='hidden', args=[]))
+        assert not pipe.snapshot()['steps']
+        c.restore_recovery(saved)
+        pipe.dispatch(dict(method='width', args=[600]))
+        wait(lambda: not b.polling and not _workers)
+        assert [s['title'] for s in pipe.snapshot()['steps']] == ['Current']
+        assert len(pipe.snapshot()['messages']) == 4
+        hold.set()
+        pipe.dispatch(dict(method='steps', args=[old]))
+        wait(lambda: calls.count('/bridge/tasks/' + old) == 2)
+        cfg['token'] = 'second'
+        release.set()
+        wait(lambda: not _workers)
+        assert not pipe.snapshot()['previousSteps'] and not pipe.snapshot()['steps']
+        assert b.new_conversation()
+        assert not pipe.snapshot()['steps']
+    finally:
+        release.set()
+        c.shutdown()
+''')
+
     def test_one_engine_stream_rich_results_and_validation(self):
         self.run_qt6('''
 import io,json,tempfile

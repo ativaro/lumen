@@ -11,17 +11,14 @@ from lumen_store import Store
 
 
 def prepare_connection():
-    import memory_sync, drive_sync
-    store = Store()
+    import memory_sync
     connector.ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (connector.ROOT/'pairing.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         config = connector.read_config()
         if config.get('sync_binding'):
             return sync_identity.prepare(config, [])
-        aliases = [(['memory'], memory_sync.connection_scope(config)),
-                   (['drive'], drive_sync.scope(config))]
-        prepared = sync_identity.prepare(config, aliases)
+        prepared = sync_identity.prepare(config, [(['memory'], memory_sync.connection_scope(config))])
         if connector.read_config() != config: raise ValueError("Connection changed during setup")
         connector.save_private(connector.CONFIG, json.dumps(prepared))
         return prepared
@@ -32,6 +29,7 @@ def snapshot():
     store = Store()
     memory = store.setting('memory/sync-choice', {})
     memory_state = store.setting('memory/server-sync/'+memory.get('scope', ''), {})
+    config = None
     connection_error = False
     notice = ''
     try:
@@ -54,11 +52,7 @@ def snapshot():
         if report.get('time', 0) > row.get('last_sync', 0) and report.get('ok') is False:
             row['error'] = report.get('error', tr('Abgleich nicht abgeschlossen'))
         row['status'] = state_label(row)
-    rows['drive'] = [dict(id=r['id'], name=Path(r['path']).name, enabled=r['enabled'],
-                          status=r.get('status', ''), conflicts=len(r.get('conflicts', {})),
-                          skipped=len(r.get('errors', [])), last_sync=r.get('last_sync', 0),
-                          **({'notice': str(drive_sync.reconnect_required())} if drive_sync.outdated(r) else {}))
-                     for r in drive_sync.read()['roots']]
+    rows['drive'] = list(drive_sync.folder_statuses(drive_sync.read(), config))
     rows['server'] = server
     if notice:
         rows['notice'] = notice
@@ -92,7 +86,7 @@ def configure(domain, enabled):
         config = prepare_connection() if enabled else None
         with drive_sync.locked():
             state = drive_sync.read()
-            if enabled and state['scope'] != drive_sync.scope(config):
+            if enabled and state['roots'] and not drive_sync.matches_connection(state['scope'], config):
                 raise ValueError('Drive account changed; select folders again.')
             for root in state['roots']: root['enabled'] = bool(enabled)
             drive_sync.save(state)
@@ -151,7 +145,7 @@ def sync_now(progress=lambda text: None, manual=False):
             bad=not report['ok'] or bool(outcome.get('conflicts')) or outcome.get('reason') in ('conflict','incoming','uncertain','connection_changed')
             notify('Lumen Synchronisation',name,bad,
                    tr('Abgleich braucht Aufmerksamkeit') if bad else tr('Abgleich wieder in Ordnung'),
-                   tr('Öffne Server & Verbindung und prüfe den betroffenen Bereich.') if bad else '',
+                   tr('Öffne Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich und prüfe den betroffenen Bereich.') if bad else '',
                    target='app:settings')
 
     return results

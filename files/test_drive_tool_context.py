@@ -62,7 +62,7 @@ class DriveToolContextTest(unittest.TestCase):
 
     def backend(self,request):
         value=SimpleNamespace(session='',execution='server',busy=False,preflight=lambda *_:True,remote_key='',remote_active=False,
-            remember=Mock(),server_model='',prepared_context=[],failed=Mock(),statusChanged=Mock(),messagesChanged=Mock(),messages=[],set_busy=Mock(),
+            clear_steps=Mock(),remember=Mock(),server_model='',prepared_context=[],failed=Mock(),statusChanged=Mock(),messagesChanged=Mock(),messages=[],set_busy=Mock(),
             binding='bound',server_origin=self.config['server'])
         def call(path,body=None):return request(path,body)
         # Her own task and decisions are the calls that may carry her key; the fake answers them like the routes.
@@ -116,6 +116,7 @@ class DriveToolContextTest(unittest.TestCase):
         context=dict(drive_references=[self.ref],objects=[Registry().register(self.ref)],intent='summarize')
         with patch('desktop_backend.connection',return_value=(self.config,'bound')),patch.object(drive.lumen_connect,'read_config',return_value=self.config),patch.object(drive.lumen_connect,'request',side_effect=self.capability),patch.object(drive.sync,'inventory',return_value=self.cache),patch('drive_transport.download',side_effect=AssertionError('Server attaches originals')):
             self.assertTrue(DesktopBackend.send(backend,'Summarize selected original',context_data=context))
+        backend.clear_steps.assert_called_once_with()
         body=next(body for path,body in calls if path=='/bridge/tasks')
         self.assertEqual(body['attachments'][0],dict(id=self.row['id'],kind='file',revision=3,mode='reference'))
         self.assertEqual(len(body['attachments']),2)

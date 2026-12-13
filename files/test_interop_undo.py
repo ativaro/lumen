@@ -45,6 +45,33 @@ class UndoTest(unittest.TestCase):
         self.assertEqual(book.read(note['path'])['hash'],note['hash'])
         with library.connect() as db:self.assertEqual(db.execute('SELECT undone FROM interop_undo').fetchone()[0],0)
 
+    def test_project_undo_checks_the_imported_item_itself(self):
+        import hashlib
+        import json
+        from interop_undo import remember, snapshot
+        library = Library('workbench', self.root)
+        key = library.create('Projekt', questions=[])
+        source = hashlib.sha256(b'0\0Frage').hexdigest()
+        with library.connect() as db:
+            before = snapshot(db, 'record', key)
+            db.execute('UPDATE records SET data=? WHERE id=?', (json.dumps(dict(questions=[dict(text='Frage')])), key))
+            db.execute('CREATE TABLE project_items(id, project, title, data, archived)')
+            db.execute('CREATE TABLE project_migration(project, source)')
+            data = dict(legacy_source=source, legacy_text='Frage', status='open')
+            db.execute('INSERT INTO project_items VALUES (1, ?, ?, ?, 0)', (key, 'Bearbeitet', json.dumps(data)))
+            db.execute('INSERT INTO project_migration VALUES (?, ?)', (key, source))
+            remember(db, 'one', dict(kind='record', id=key), before, snapshot(db, 'record', key))
+        with self.assertRaisesRegex(ValueError, 'bearbeitet'):
+            undo('workbench.add', 'one', self.job, self.root)
+        with library.connect() as db:
+            self.assertEqual(db.execute('SELECT archived FROM project_items').fetchone()[0], 0)
+            db.execute("UPDATE project_items SET title='Frage'")
+        undo('workbench.add', 'one', self.job, self.root)
+        self.assertEqual(library.get(key)['questions'], [])
+        with library.connect() as db:
+            self.assertEqual(db.execute('SELECT archived FROM project_items').fetchone()[0], 1)
+            self.assertIsNone(db.execute('SELECT 1 FROM project_migration').fetchone())
+
     def test_local_task_removed_without_affecting_other_tasks(self):
         result=self.transfer('inbox.task')
         undo('inbox.task','one',self.job,self.root,self.store)

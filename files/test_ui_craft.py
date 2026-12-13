@@ -33,7 +33,7 @@ class NativeCraftTest(unittest.TestCase):
     def test_compact_actions_stay_inside_the_scrolling_content(self):
         d = self.flow()
         viewport = d.findChild(QScrollArea).viewport()
-        for text in ['Aktion ergänzen', 'KI-Auftrag bearbeiten', 'Ordner && Freigabe']:
+        for text in ['Aktion ergänzen', 'KI-Auftrag bearbeiten', 'Ordner && Erlaubnis']:
             button = next(b for b in d.findChildren(QPushButton) if b.text() == text)
             left = button.mapTo(viewport, QPoint()).x()
             self.assertGreaterEqual(left, 0, text)

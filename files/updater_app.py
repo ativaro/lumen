@@ -28,6 +28,7 @@ class UpdaterPage(QWidget):
         self.check_button=QPushButton(tr('Nach Updates suchen')); self.check_button.clicked.connect(self.check); header.actions.addWidget(self.check_button)
         layout.addWidget(header)
         self.status=label(tr('Ein Ort für Lumen, deine Apps und ihre Erweiterungen.'))
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         layout.addWidget(self.status)
         self.version=label(tr('Noch nicht geprüft.'),'muted'); layout.addWidget(self.version)
         self.scroll=QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
@@ -76,7 +77,7 @@ class UpdaterPage(QWidget):
     def update_selection(self):
         count=sum(control.isChecked() and control.isEnabled() for control,_ in self.rows.values())
         self.selection.setText(tr('{0} Komponenten ausgewählt',count))
-        self.install_button.setEnabled(bool(count) and not self.running)
+        self.install_button.setEnabled(bool(count) and bool(self.plan) and not self.running)
 
     def start(self,action,extra=()):
         if self.running:return
@@ -103,7 +104,8 @@ class UpdaterPage(QWidget):
             except ValueError:continue
             if 'plan' in data:self.set_plan(data['plan']);self.received_result=True
             if 'message' in data:self.status.setText(data['message'])
-            if 'error' in data:self.status.setText(data['error']);self.received_result=True
+            if 'error' in data:
+                self.plan=None;self.status.setText(data['error']);self.received_result=True
             if 'progress' in data:self.progress.setRange(0,100);self.progress.setValue(data['progress'])
             if data.get('component') in self.rows:
                 control,status=self.rows[data['component']]
@@ -116,15 +118,22 @@ class UpdaterPage(QWidget):
                 if state=='done':control.setChecked(False);control.setEnabled(False)
             if data.get('finished'):self.received_result=True
 
-    def finished(self,code,*_):
+    def finished(self,code,exit_status=QProcess.NormalExit):
         self.receive();self.running=False;self.check_button.setEnabled(True);self.scroll.setEnabled(True)
         self.progress.hide();self.update_selection()
         if not self.received_result:
             self.plan=None;self.install_button.setEnabled(False)
-            self.status.setText(tr('Die Aktualisierung wurde unterbrochen. Bitte erneut prüfen.'))
+            if exit_status == QProcess.CrashExit:
+                self.status.setText(tr('Das Update-Programm ist abgestürzt. Bitte erneut prüfen.'))
+            elif code:
+                self.status.setText(tr('Der Update-Vorgang wurde mit Code {0} beendet.', code))
+            else:
+                self.status.setText(tr('Das Update-Programm hat kein Ergebnis gemeldet. Bitte erneut prüfen.'))
 
     def process_error(self,error):
-        if error==QProcess.FailedToStart:self.finished(1)
+        if error==QProcess.FailedToStart:
+            self.finished(1)
+            self.status.setText(tr('Das Update-Programm konnte nicht gestartet werden.'))
 
     def closeEvent(self,event):
         if self.running:

@@ -234,7 +234,7 @@ class SetupDialog(QDialog):
         page.addWidget(self.personal)
         details = Details(tr('Einrichtung prüfen')); page.addWidget(details)
         self.summary = text(''); details.content.addWidget(self.summary)
-        page.addWidget(text(tr('Du findest diesen Assistenten jederzeit unter Einstellungen → Einrichtung. '
+        page.addWidget(text(tr('Du findest diesen Assistenten jederzeit unter Einstellungen → Dieser Desktop → Wartung → Einrichtung. '
             'Übersprungene Erweiterungen kannst du dort später ergänzen.')))
         page.addStretch()
 

@@ -62,7 +62,7 @@ class Store:
 
             ''')
             columns = {r[1] for r in db.execute('PRAGMA table_info(workflows)')}
-            for name, declaration in [('approved', 'INTEGER NOT NULL DEFAULT 0'), ('prompt', "TEXT NOT NULL DEFAULT ''"),('code_plan',"TEXT NOT NULL DEFAULT ''")]:
+            for name, declaration in [('approved', 'INTEGER NOT NULL DEFAULT 0'), ('prompt', "TEXT NOT NULL DEFAULT ''")]:
                 if name not in columns: db.execute(f'ALTER TABLE workflows ADD COLUMN {name} {declaration}')
         os.chmod(self.path, 0o600)
 
@@ -204,8 +204,8 @@ class Store:
         identity = identifier(); now = time.time()
         with self.connect() as db:
             # The table keeps its historical name and columns; file actions are its manual rows.
-            db.execute('INSERT INTO workflows (id,name,steps,roots,trigger,interval,watch,enabled,next_run,fingerprint,updated,approved,prompt,code_plan) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (identity, name, json.dumps(steps), json.dumps(roots), 'manual', 3600, '', 0, now, '', now, int(approved), prompt, ''))
+            db.execute('INSERT INTO workflows (id,name,steps,roots,trigger,interval,watch,enabled,next_run,fingerprint,updated,approved,prompt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (identity, name, json.dumps(steps), json.dumps(roots), 'manual', 3600, '', 0, now, '', now, int(approved), prompt))
         return identity
 
     def file_actions(self):

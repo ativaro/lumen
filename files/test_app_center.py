@@ -51,7 +51,7 @@ class AppCenterTest(unittest.TestCase):
             self.assertEqual(set(dialog.app_pages), {item[0] for item in catalogue(include_utilities=True)})
             self.assertEqual(dialog.page_info[dialog.app_pages['search']]['title'], tr('Lumen-Suche'))
             self.assertEqual(dialog.stack.currentIndex(), dialog.app_pages['inbox'])
-            self.assertEqual(dialog.nav.currentRow(), 3)
+            self.assertEqual(dialog.nav.currentItem().text(), tr('Dieser Desktop'))
             self.assertTrue(startup_preference('inbox', 'restoreSelection', prefs))
             dialog.save(prefs, {'apps/inbox/restoreSelection': False})
             self.assertFalse(startup_preference('inbox', 'restoreSelection', prefs))

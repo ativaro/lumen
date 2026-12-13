@@ -41,7 +41,7 @@ Sie werden aber auch nicht durch die bloße Installation automatisch importiert.
 Alte handschriftliche Angaben zu Rooms, lokalen Projekt-Timern und
 Notes-Ordnersynchronisation beschreiben keinen weiteren Produktmodus.
 
-Reguläre Desktop-Gespräche, tiefe Analysen ausgewählter Dateien und genehmigte
+Reguläre Desktop-Gespräche, tiefe Analysen ausgewählter Dateien und erlaubte
 Systemaktionen bleiben ohne Lumen Server verfügbar. Der eingerichtete Anbieter
 und seine Rechte bestimmen die KI-Ausführung. Ein verbundener Server erweitert
 diesen Umfang, ohne pauschal die lokale Festplatte lesen zu dürfen.

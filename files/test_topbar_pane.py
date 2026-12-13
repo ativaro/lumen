@@ -114,6 +114,32 @@ assert not visible('conversationExecution')
 # The pane was really drawn.
 show(paired=True, execution='server', notice='')
 image = window.grabWindow(); assert not image.isNull() and image.width() >= 700
+# Wide, detached and narrow panes use the same plain, wrapped evidence. No answer is needed.
+def labels(root):
+    if root.isVisible():
+        if root.property('text') == detail:
+            yield root
+        for child in root.childItems():
+            yield from labels(child)
+detail = 'Ausgewählt · Notiz „<b>' + 'Lang' * 24 + '</b>“'
+snapshot = dict(paired=True, execution='server', steps=[dict(title='Frist', status='Erledigt', details=[detail])])
+window.resize(1200, 800)
+show(**snapshot)
+assert visible('conversationStepsPanel') and len(list(labels(window.contentItem()))) == 1
+item('pane').setProperty('detached', True); settle()
+assert not visible('conversationStepsPanel') and visible('conversationSteps')
+item('conversationSteps').forceActiveFocus()
+QTest.keyClick(window, Qt.Key_Space); settle()
+assert len(list(labels(window.contentItem()))) == 1
+assert not visible('conversationLatest')  # All steps fit. There is no newer message to jump to.
+item('pane').setProperty('detached', False)
+window.resize(390, 780); settle()
+label, = labels(window.contentItem())
+assert label.property('paintedWidth') <= label.width() + 1
+send = item('conversationSend')
+assert send.mapToScene(QPointF(send.width(), 0)).x() <= window.width() - 24
+show(paired=True, execution='server', steps=[])
+assert not list(labels(window.contentItem()))
 ''' % HOST, timeout=60)
 
 

@@ -7,6 +7,7 @@ from lumen_file_picker import choose_local_files, choose_local_path
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission
 from interop_dialogs import run_job
+from desktop_design import ask_permission
 from lumen_i18n import tr
 from lumen_qt import is_deleted
 
@@ -78,10 +79,9 @@ def permission(window, request):
     if (window._binding.app!='audio' or not request.isValid() or request.permissionType()!=QWebEnginePermission.PermissionType.MediaAudioCapture
             or request.origin().toString().rstrip('/')!=window._binding.origin or not current(window,proof)):
         request.deny();return
-    accepted=QMessageBox.question(window,tr('Lumen Audio Studio'),
-        tr('Mikrofon für diese Aufnahme verwenden? Die Aufnahme wird erst durch „Speichern“ hochgeladen.'),
-        QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)
-    if accepted==QMessageBox.StandardButton.Yes and request.isValid() and fresh(window,proof):
+    accepted=ask_permission(window,tr('Lumen Audio Studio'),
+        tr('Mikrofon für diese Aufnahme verwenden? Die Aufnahme wird erst durch „Speichern“ hochgeladen.'))
+    if accepted and request.isValid() and fresh(window,proof):
         from topbar_context import install_audio
         install_audio(window)
         request.grant()

@@ -78,7 +78,7 @@ class Troubleshooter(QWidget):
 
     def show_report(self, report):
         states = {'ok': tr('In Ordnung'), 'info': tr('Hinweis'), 'warning': tr('Bitte prüfen')}
-        lines = ['Lumen Troubleshooter', report['checked_at']]; warnings = 0
+        lines = [tr('Hilfe und Diagnose'), report['checked_at']]; warnings = 0
         for check in sorted(report['checks'], key=lambda row: {'warning': 0, 'info': 1, 'ok': 2}[row['state']]):
             state = states[check['state']]; warnings += check['state'] == 'warning'
             card = QFrame(); card.setObjectName('card'); content = QVBoxLayout(card)

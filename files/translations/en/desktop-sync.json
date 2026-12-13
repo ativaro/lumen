@@ -1,4 +1,5 @@
 {
+  "Für diese Verbindung müssen die Ordner neu verbunden werden. Entferne unter „Mehr“ die bisherigen Verbindungen und verbinde die Ordner erneut. Lokale Dateien bleiben erhalten.": "These folders need to be connected again. Under “More”, remove their previous connections and connect the folders again. Your local files are kept.",
   " · Maximal 64 MB pro Datei.": " · Maximum 64 MB per file.",
   " · Nicht synchronisiert (Dateigrenze oder Tresordatei)": " · Not synchronized (size limit or vault file)",
   "Abgleich angehalten: ": "Sync paused: ",
@@ -105,7 +106,6 @@
   "Verbindung entfernen": "Remove connection",
   "Welche Fassung soll weiterverwendet werden?": "Which version should be used?",
   "Welche Fassung weiterverwenden? Die bisherige lokale Datei bleibt bei Ersetzen in .lumen-drive/history erhalten.": "Which version should be used? Replaced local files are preserved in .lumen-drive/history.",
-  "Zuerst die laufenden lokalen Projektaufträge beenden.": "Finish running local project tasks first.",
   "Zu wenig lokaler Speicher. Drive-Abgleich pausiert.": "Not enough local storage. Drive sync paused.",
   "Mit Lumen Drive synchronisieren …": "Synchronize with Lumen Drive …",
   "Drive-Übertragung läuft noch. Bitte kurz warten.": "Drive transfer is still running. Please wait.",
@@ -118,7 +118,6 @@
   "Material auf Lumen Server": "Materials on Lumen Server",
   "Lumen Server · Änderungen werden synchronisiert": "Lumen Server · Changes are synchronized",
   "Lumen Server · Nur lesen": "Lumen Server · Read-only",
-  "Dieses Projekt wird auf Lumen Server ausgeführt. Dort den Auftrag starten.": "This project runs on Lumen Server. Start the task there.",
   "Ordner bearbeiten": "Edit folder",
   "Leeren Ordner in Papierkorb legen": "Move empty folder to trash",
   "Übergeordneter Ordner": "Parent folder",

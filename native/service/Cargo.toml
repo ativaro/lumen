@@ -22,6 +22,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
+lumen-computer-files = { path = "../computer-files" }
 lumen-engine = { path = "../engine" }
 lumen-memory = { path = "../memory" }
 lumen-persona = { path = "../persona" }

@@ -437,7 +437,7 @@ class ArtifactCancellationTest(unittest.TestCase):
 
     def test_stale_revision_does_not_publish(self):
         self.mode = 'stale'
-        with self.assertRaisesRegex(ValueError,'Freigabe'):
+        with self.assertRaisesRegex(ValueError,'Erlaubnis'):
             self.receive()
         self.assertFalse(self.target.exists())
         self.assertEqual(self.requests,['claimed','artifact','latest','failed'])

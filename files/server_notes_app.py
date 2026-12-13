@@ -76,7 +76,7 @@ def recover(kind='notes', error=None):
     title=APP_NAMES[kind][0]
     permission = isinstance(error, SessionError) and error.kind == 'permission'
     message = (tr('Für dieses Gerät fehlt die Freigabe für {app}. Öffne auf deinem Lumen Server '
-                  'Geräte → dieses Gerät → Serverdaten und aktiviere {app}. '
+                  'Einstellungen → Verbindungen und Geräte → Geräte → dieses Gerät → Serverdaten und aktiviere {app}. '
                   'Danach „Erneut prüfen“ wählen.').format(app=tr(title)) if permission else
                tr('Diese Lumen-App benötigt eine gültige Serververbindung und ihre Gerätefreigabe. '
                   'Server, Konto und Gerätefreigabe prüfen und anschließend erneut öffnen.'))
@@ -101,7 +101,7 @@ def recover(kind='notes', error=None):
                 if not open_device_permissions():raise SessionError('connection')
             except (OSError, ValueError, RuntimeError):
                 QMessageBox.warning(dialog, title, tr('Die Gerätefreigabe konnte nicht geöffnet werden. '
-                    'Öffne deinen Lumen Server im Browser und wähle Geräte → dieses Gerät → Serverdaten.'))
+                    'Öffne deinen Lumen Server im Browser und wähle Einstellungen → Verbindungen und Geräte → Geräte → dieses Gerät → Serverdaten.'))
             continue
         from lumen_connect_gui import ConnectionDialog
         settings = ConnectionDialog()

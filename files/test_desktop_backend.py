@@ -28,6 +28,33 @@ class ServerConversationTest(unittest.TestCase):
             self.app.processEvents(); time.sleep(.01)
         self.assertTrue(predicate())
 
+    def test_wait_for_parts_replaces_a_stale_request_but_not_a_real_one(self):
+        from test_held_search_card import held
+        for lang, expected in [('de', 'Wartet auf Teilaufträge'), ('en', 'Waiting for subtasks')]:
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as tmp, \
+                    patch('lumen_i18n.language', return_value=lang):
+                backend = DesktopBackend(tmp)
+                backend.execution = 'server'
+                status = []
+                backend.statusChanged.connect(status.append)
+                task = dict(id=str(uuid4()), state='waiting_approval', waits_for_part=True)
+                try:
+                    with patch.object(backend, '_run') as run:
+                        def show(operation, data):
+                            backend._apply_response((backend.generation, operation, data, False))
+                        show('approvals', [held()])
+                        show('poll', (task, []))
+                        self.assertEqual(status[-1], 'Server · ' + expected)
+                        run.assert_not_called()
+                        show('approvals', [held()])
+                        self.assertFalse(backend.permissions)
+                        show('poll', (dict(task, waits_for_part=False), []))
+                        self.assertEqual(run.call_args.args[0], 'approvals')
+                        show('approvals', [held()])
+                        self.assertEqual(len(backend.permissions), 1)
+                finally:
+                    backend.shutdown()
+
     def test_notes_keep_the_original_reference_and_reject_changed_access(self):
         account=str(uuid4());note_id=str(uuid4())
         note=dict(reference=dict(version=2,app='note',id=note_id,title='Workshop',

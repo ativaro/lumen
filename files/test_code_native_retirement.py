@@ -34,8 +34,8 @@ class CodeNativeRetirementTest(unittest.TestCase):
 
     def test_enabled_automatic_rows_of_older_versions_never_start(self):
         with self.store.connect() as db:
-            db.execute('INSERT INTO workflows (id,name,steps,roots,trigger,interval,watch,enabled,next_run,fingerprint,updated,approved,prompt,code_plan) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                ('old','Alt','[{"action":"diagnose"}]','[]','interval',60,'',1,0,'',0,1,'',''))
+            db.execute('INSERT INTO workflows (id,name,steps,roots,trigger,interval,watch,enabled,next_run,fingerprint,updated,approved,prompt) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                ('old','Alt','[{"action":"diagnose"}]','[]','interval',60,'',1,0,'',0,1,''))
         with patch('transfer_followup.tick'),patch('lumen_tasks.defer_background',return_value=''):tick(self.store)
         self.assertEqual(self.store.tasks(),[]);self.assertEqual(self.store.file_actions(),[])
         for name in ('enqueue_due','save_workflow','set_workflow_enabled','workflows'):self.assertFalse(hasattr(self.store,name),name)

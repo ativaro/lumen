@@ -159,7 +159,7 @@ Popup {
                         Repeater {model:menu.activity.decisions||[]
                             BarButton {required property var modelData;required property int index;objectName:"reviewDecision_"+index;colors:menu.colors;monochrome:true;Layout.fillWidth:true;text:modelData.title;glyph:"help-about";enabled:!menu.controller.controlBusy;onClicked:menu.controller.systemAction("activity","decision",modelData.id)}
                         }
-                        Label {text:menu.activity.decisionError||menu.translate((menu.activity.decisions||[]).length?"In Lumen prüfen und dort entscheiden.":"Keine offenen Freigaben.");color:menu.colors.muted;wrapMode:Text.Wrap;Layout.fillWidth:true}
+                        Label {text:menu.activity.decisionError||menu.translate((menu.activity.decisions||[]).length?"In Lumen prüfen und dort entscheiden.":"Keine offenen Anfragen.");color:menu.colors.muted;wrapMode:Text.Wrap;Layout.fillWidth:true}
                     }
                     ColumnLayout {visible:menu.section==="focus";Layout.fillWidth:true;spacing:12
                         Label {text:menu.translate("In Ruhe weiterarbeiten");color:menu.colors.text;font.pixelSize:20;wrapMode:Text.Wrap;Layout.fillWidth:true}
@@ -172,7 +172,7 @@ Popup {
                     }
                     ColumnLayout {visible:menu.section==="dnd";Layout.fillWidth:true;spacing:12
                         Label {text:menu.translate("Nicht stören");color:menu.colors.text;font.pixelSize:20;Layout.fillWidth:true}
-                        Label {text:menu.translate("Popups pausieren für eine Stunde. Mitteilungen bleiben im Verlauf; Freigaben bleiben erreichbar.");color:menu.colors.muted;wrapMode:Text.Wrap;Layout.fillWidth:true}
+                        Label {text:menu.translate("Popups pausieren für eine Stunde. Mitteilungen bleiben im Verlauf; Anfragen bleiben erreichbar.");color:menu.colors.muted;wrapMode:Text.Wrap;Layout.fillWidth:true}
                         BarButton {objectName:"dndToggleButton";colors:menu.colors;monochrome:true;checkable:true;checked:menu.quiet;text:menu.translate(menu.quiet?"Nicht stören beenden":"Nicht stören aktivieren");glyph:"notifications-disabled";onClicked:{menu.notifications.notificationsInhibitedUntil=menu.quiet?new Date(0):new Date(Date.now()+3600000);menu.notifications.save()}}
                     }
                     ColumnLayout {visible:menu.section==="media";Layout.fillWidth:true;spacing:12
@@ -200,7 +200,7 @@ Popup {
                     }
                 }
                 ColumnLayout {Layout.fillWidth:menu.narrow;Layout.preferredWidth:menu.narrow?-1:210;Layout.alignment:Qt.AlignTop;spacing:4
-                    Repeater {model:[{id:"decision",label:"Freigabe",icon:"help-about"},{id:"focus",label:"Fokuszeit",icon:"chronometer"},{id:"dnd",label:"Nicht stören",icon:"notifications-disabled"},{id:"media",label:"Wiedergabe",icon:"media-playback-start"},{id:"update",label:"Updates",icon:"system-software-update"}]
+                    Repeater {model:[{id:"decision",label:"Erlaubnis",icon:"help-about"},{id:"focus",label:"Fokuszeit",icon:"chronometer"},{id:"dnd",label:"Nicht stören",icon:"notifications-disabled"},{id:"media",label:"Wiedergabe",icon:"media-playback-start"},{id:"update",label:"Updates",icon:"system-software-update"}]
                         BarButton {required property var modelData;objectName:"activitySection_"+modelData.id;colors:menu.colors;monochrome:true;Layout.fillWidth:true;text:menu.translate(modelData.label);glyph:modelData.icon;highlighted:menu.section===modelData.id;onClicked:menu.section=modelData.id}
                     }
                     BarButton {objectName:"activitySection_operations";colors:menu.colors;Layout.fillWidth:true;text:menu.translate("Übertragungen");glyph:"folder-download";highlighted:menu.section==="operations";onClicked:menu.section="operations"}

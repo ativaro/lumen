@@ -25,7 +25,7 @@ If you already have the checkout, run `bash bootstrap.sh` from its root. The ins
 3. **Add speech** if you want dictation or read-aloud. The wizard can prepare local speech recognition and a voice. Dictation language is a separate setting.
 4. **Choose your layout.** Activate the Lumen desktop to apply its panels, theme, wallpaper and decorations. Continue without activating it to keep your current layout. Activation saves the previous configuration and reports the backup location.
 
-Start **Lumen** from the application menu. You can return to the wizard through **Settings → Setup**, or run `lumen-setup-wizard`. A user install also provides `~/.local/share/lumen/bin/lumen-setup-wizard`.
+Start **Lumen** from the application menu. You can return to the wizard through **Settings → This desktop → Maintenance → Setup**, or run `lumen-setup-wizard`. A user install also provides `~/.local/share/lumen/bin/lumen-setup-wizard`.
 
 ## Install the package
 
@@ -41,7 +41,7 @@ The package declares its desktop dependencies, including `plasma-workspace`. Its
 
 ## Interface language
 
-Select the language in **Settings → Lumen → Interface language**. Reopen applications after the change. Panels pick it up when restarted or at next login. KDE dialogs follow the desktop language. To try one launch in English, use `LUMEN_LANGUAGE=en lumen`.
+Select the language in **Settings → Me → Language and appearance**. Reopen applications after the change. Panels pick it up when restarted or at next login. KDE dialogs follow the desktop language. To try one launch in English, use `LUMEN_LANGUAGE=en lumen`.
 
 ## AI engine and personal settings
 

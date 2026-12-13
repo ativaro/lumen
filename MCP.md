@@ -4,7 +4,7 @@ Lumen connects its assistant to local tools through the Model Context Protocol (
 
 ## See what is available
 
-Open **Settings → Capabilities & extensions** and choose **Load capabilities**. The MCP tab shows configured tool connections and their status. The plugins tab lists configured OpenCode plugins, and the skills tab lets you inspect the instructions available to the assistant. This view reads the configuration for the selected working directory. Each conversation still has its own permissions.
+Open **Settings → Lumen → Capabilities and extensions** and choose **Load capabilities**. The MCP tab shows configured tool connections and their status. The plugins tab lists configured OpenCode plugins, and the skills tab lets you inspect the instructions available to the assistant. This view reads the configuration for the selected working directory. Each conversation still has its own permissions.
 
 The current tool list depends on the installation and its permissions. Common read operations include inspecting processes, disks, sensors, package or service status, searching selected file locations and checking a task's progress. File results can carry excerpts. A filename match alone does not establish what the file says.
 

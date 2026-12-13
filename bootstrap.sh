@@ -16,7 +16,7 @@ bootstrap() {
         return 1
     fi
     # A downloaded/streamed script has no checkout. A local script must use its
-    # own sources, including authenticated private clones, rather than download again.
+    # own sources, rather than download again.
     if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
         source="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
         if [ -f "$source/install.sh" ]; then use_local=1; fi

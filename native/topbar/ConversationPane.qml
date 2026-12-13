@@ -35,6 +35,37 @@ Item {
     readonly property int bubbleRadius:18
     readonly property int bubbleTail:6
     function stepStatus(value){const names={completed:"Erledigt",running:"Läuft",pending:"Wartet",error:"Fehlgeschlagen",failed:"Fehlgeschlagen"};return names[value]?translate(names[value]):(value||"")}
+    component StepList: ColumnLayout {
+        id:list
+        required property var rows
+        spacing:12
+        Repeater {
+            model:list.rows.length
+            ColumnLayout {
+                id:entry
+                required property int index
+                readonly property var step:list.rows[index]||({})
+                readonly property int size:pane.controller.theme.fontSize
+                Layout.fillWidth:true;spacing:4
+                Label {
+                    Layout.fillWidth:true;text:entry.step.title||"";textFormat:Text.PlainText
+                    wrapMode:Text.Wrap;color:pane.colors.text;font.pixelSize:entry.size;font.weight:Font.Medium
+                }
+                Label {
+                    Layout.fillWidth:true;visible:!!text;text:pane.stepStatus(entry.step.status)
+                    textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.muted;font.pixelSize:entry.size-2
+                }
+                Repeater {
+                    model:entry.step.details||[]
+                    Label {
+                        required property string modelData
+                        Layout.fillWidth:true;text:modelData;textFormat:Text.PlainText
+                        wrapMode:Text.Wrap;color:pane.colors.muted;font.pixelSize:entry.size-2
+                    }
+                }
+            }
+        }
+    }
     // Wide docked conversations show the steps beside the answer; otherwise they stay a collapsible line below it.
     readonly property bool sideSteps:!detached && steps.length>0 && !stepsClosed && width>=1100
     readonly property real sideWidth:sideSteps?324:0
@@ -51,14 +82,7 @@ Item {
             BarButton {objectName:"closeConversationSteps";compact:true;colors:pane.colors;glyph:"window-close";text:pane.translate("Arbeitsschritte schließen");iconOnly:true;onClicked:pane.stepsClosed=true}
         }
         ScrollView {Layout.fillWidth:true;Layout.fillHeight:true;clip:true;contentWidth:availableWidth;ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-            ColumnLayout {width:stepsPanel.width;spacing:12
-                Repeater {model:pane.steps.length
-                    ColumnLayout {required property int index;readonly property var step:pane.steps[index]||({});Layout.fillWidth:true;spacing:2
-                        Label {Layout.fillWidth:true;text:parent.step.title||"";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.text}
-                        Label {Layout.fillWidth:true;visible:!!text;text:pane.stepStatus(parent.step.status);textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.muted;font.pixelSize:12}
-                    }
-                }
-            }
+            StepList {width:stepsPanel.width-12;rows:pane.sideSteps?pane.steps:[]}
         }
     }
     ColumnLayout {
@@ -91,6 +115,7 @@ Item {
             Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:100
             ScrollView {
                 id:conversation;objectName:"topbarConversationScroll";anchors.fill:parent;clip:true
+                anchors.bottomMargin:latestButton.visible?latestButton.height+4:0
                 contentWidth:availableWidth;ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
                 onContentHeightChanged:if(pane.following)Qt.callLater(pane.followLatest)
                 ScrollBar.vertical:ScrollBar {
@@ -116,6 +141,23 @@ Item {
                                 Label {text:message.user?pane.translate("Deine Nachricht"):"Lumen";color:pane.colors.muted;font.pixelSize:12}
                             }
                             TextArea {visible:message.user;Layout.alignment:Qt.AlignRight;Layout.maximumWidth:Math.min(620,mainColumn.width-32);text:message.row.body||"";textFormat:TextEdit.RichText;readOnly:true;selectByMouse:true;wrapMode:TextEdit.Wrap;font.pixelSize:pane.controller.theme.fontSize;color:pane.colors.text;background:Rectangle {radius:pane.bubbleRadius;bottomRightRadius:pane.bubbleTail;color:pane.colors.alternate} leftPadding:16;rightPadding:16;topPadding:10;bottomPadding:10;onLinkActivated:link=>pane.controller.open_link(link)}
+                            BarButton {
+                                visible:!!message.row.earlier;colors:pane.colors;text:pane.translate("Arbeitsschritte")
+                                readonly property bool opened:pane.controller.data.previousTask===message.row.key
+                                glyph:opened?"arrow-up":"arrow-down"
+                                onClicked:{pane.following=false;pane.controller.model.call("steps",[opened?"":message.row.key])}
+                            }
+                            Loader {
+                                Layout.fillWidth:true;visible:active
+                                active:!!message.row.earlier && pane.controller.data.previousTask===message.row.key
+                                sourceComponent:StepList {
+                                    rows:pane.controller.data.previousSteps||[]
+                                    Label {
+                                        visible:!parent.rows.length;Layout.fillWidth:true;text:pane.controller.data.previousStatus||""
+                                        wrapMode:Text.Wrap;color:pane.colors.muted
+                                    }
+                                }
+                            }
                             Rectangle {
                                 visible:!message.user && (message.row.blocks||[]).length>0
                                 Layout.fillWidth:true;Layout.rightMargin:32;implicitHeight:answerBlocks.implicitHeight+24
@@ -145,30 +187,38 @@ Item {
                     Repeater {model:pane.controller.questions;Search.QuestionCard {required property var modelData;controller:pane.controller;request:modelData;Layout.fillWidth:true}}
                     Label {visible:!!text;Layout.fillWidth:true;text:pane.request.error||pane.controller.error;textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.text}
                     BarButton {visible:!!pane.controller.data.voiceSetupRequired;colors:pane.colors;text:pane.translate("Sprache einrichten");onClicked:pane.controller.model.call("voice_setup")}
-                    ColumnLayout {Layout.fillWidth:true;spacing:8;visible:pane.steps.length>0 && !pane.sideSteps
+                    ColumnLayout {
+                        id:inlineSteps;Layout.fillWidth:true;spacing:8;visible:pane.steps.length>0 && !pane.sideSteps
                         property bool expanded:false
-                        BarButton {objectName:"conversationSteps";colors:pane.colors;text:(pane.controller.data.steps||[]).length+" "+pane.translate((pane.controller.data.steps||[]).length===1?"Arbeitsschritt":"Arbeitsschritte");glyph:parent.expanded?"arrow-up":"arrow-down";onClicked:{parent.expanded=!parent.expanded;if(parent.expanded)Qt.callLater(pane.latest)}}
-                        Label {visible:parent.expanded;Layout.fillWidth:true;text:(pane.controller.data.steps||[]).map(s=>s.title+" · "+s.status).join("\n");textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.muted}
+                        BarButton {
+                            objectName:"conversationSteps";colors:pane.colors
+                            text:pane.steps.length+" "+pane.translate(pane.steps.length===1?"Arbeitsschritt":"Arbeitsschritte")
+                            glyph:inlineSteps.expanded?"arrow-up":"arrow-down"
+                            onClicked:{pane.following=false;inlineSteps.expanded=!inlineSteps.expanded}
+                        }
+                        StepList {Layout.fillWidth:true;visible:inlineSteps.expanded;rows:visible?pane.steps:[]}
                     }
                     Label {visible:pane.controller.busy||pane.request.pending;Layout.fillWidth:true;text:pane.request.pending?pane.translate("Frage wird gesendet …"):pane.controller.status;color:pane.colors.muted;wrapMode:Text.Wrap}
                 }
             }
-            BarButton {objectName:"conversationLatest";visible:!pane.following;anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom;colors:pane.colors;text:pane.translate("Zur neuesten Nachricht");glyph:"arrow-down";onClicked:pane.latest()}
+            BarButton {id:latestButton;objectName:"conversationLatest";visible:!pane.following && conversation.contentHeight>parent.height;anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom;colors:pane.colors;text:pane.translate("Zur neuesten Nachricht");glyph:"arrow-down";onClicked:pane.latest()}
         }
         Rectangle {
             Layout.fillWidth:true;implicitHeight:composerBox.implicitHeight+24;radius:pane.colors.innerRadius||7;color:pane.colors.base;border.color:composer.activeFocus?pane.colors.accent:pane.colors.border
             ColumnLayout {id:composerBox;anchors.fill:parent;anchors.margins:12;spacing:8
-                TextArea {id:composer;objectName:"conversationComposer";Layout.fillWidth:true;Layout.maximumHeight:140;wrapMode:TextEdit.Wrap;placeholderText:pane.translate("Weiter mit Lumen besprechen …");Accessible.name:placeholderText;color:pane.colors.text;selectByMouse:true;font.pixelSize:pane.controller.theme.fontSize;background:null;padding:0
+                TextArea {id:composer;objectName:"conversationComposer";Layout.fillWidth:true;Layout.minimumWidth:0;Layout.maximumHeight:140;wrapMode:TextEdit.Wrap;placeholderTextColor:pane.colors.muted;placeholderText:pane.translate("Weiter mit Lumen besprechen …");Accessible.name:placeholderText;color:pane.colors.text;selectByMouse:true;font.pixelSize:pane.controller.theme.fontSize;background:null;padding:0
                     Binding {target:composer;property:"text";value:pane.request.draft}
                     onTextChanged:if(pane.request.draft!==text)pane.request.draft=text
                     Keys.onReturnPressed:event=>{if(!(event.modifiers&Qt.ShiftModifier)){pane.submit();event.accepted=true}else event.accepted=false}
                 }
                 // The one calm line of the conversation: this device answers because the Lumen Server was out of reach, or the server conversation has no key of the person's own.
                 Label {objectName:"conversationNotice";visible:!!text;Layout.fillWidth:true;text:pane.controller.data.notice||"";textFormat:Text.PlainText;wrapMode:Text.Wrap;color:pane.colors.muted;font.pixelSize:12}
-                RowLayout {Layout.fillWidth:true
+                GridLayout {
+                    id:composerActions;Layout.fillWidth:true;columns:3
+                    readonly property bool stacked:executionChoice.visible && mainColumn.width-24<executionChoice.implicitWidth+dictate.implicitWidth+sendButton.implicitWidth+2*columnSpacing
                     // Where this conversation runs, for a desktop that is paired with a Lumen Server. Choosing begins a new conversation.
                     RowLayout {
-                        id:executionChoice;objectName:"conversationExecution";Layout.fillWidth:true;spacing:4
+                        id:executionChoice;Layout.columnSpan:composerActions.stacked?3:1;objectName:"conversationExecution";Layout.fillWidth:true;spacing:4
                         visible:!!pane.controller.data.paired&&!pane.controller.data.voiceActive
                         Accessible.role:Accessible.Grouping;Accessible.name:pane.translate("Ausführung")
                         readonly property bool locked:pane.controller.busy||pane.request.pending
@@ -176,9 +226,10 @@ Item {
                         BarButton {objectName:"conversationExecutionServer";compact:true;outlined:true;colors:pane.colors;text:pane.translate("Lumen Server · Textgespräch");current:pane.controller.data.execution==="server";enabled:!executionChoice.locked;onClicked:pane.controller.model.call("execution",["server"])}
                         Item {Layout.fillWidth:true}
                     }
+                    Item {visible:composerActions.stacked;Layout.fillWidth:true}
                     Label {visible:!executionChoice.visible;text:pane.controller.data.voiceActive?pane.controller.data.voiceStatus:pane.translate("Dieses Gespräch");color:pane.colors.muted;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12}
-                    BarButton {objectName:"conversationDictate";colors:pane.colors;glyph:"microphone-sensitivity-high";text:pane.translate("Diktieren");iconOnly:true;onClicked:pane.controller.model.call("voice")}
-                    BarButton {objectName:"conversationSend";colors:pane.colors;glyph:pane.controller.busy?"media-playback-stop":"go-up";text:pane.translate(pane.controller.busy?"Abbrechen":"Senden");primary:true;iconOnly:true;enabled:pane.controller.busy||(!pane.request.pending&&!!pane.request.draft.trim());onClicked:pane.controller.busy?pane.controller.model.call("stop"):pane.submit()}
+                    BarButton {id:dictate;objectName:"conversationDictate";colors:pane.colors;glyph:"microphone-sensitivity-high";text:pane.translate("Diktieren");iconOnly:true;onClicked:pane.controller.model.call("voice")}
+                    BarButton {id:sendButton;objectName:"conversationSend";colors:pane.colors;glyph:pane.controller.busy?"media-playback-stop":"go-up";text:pane.translate(pane.controller.busy?"Abbrechen":"Senden");primary:true;iconOnly:true;enabled:pane.controller.busy||(!pane.request.pending&&!!pane.request.draft.trim());onClicked:pane.controller.busy?pane.controller.model.call("stop"):pane.submit()}
                 }
             }
         }

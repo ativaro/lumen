@@ -262,7 +262,7 @@ class TheConversationTellsWhenItHasNoKeyTest(unittest.TestCase):
         without, _ = self.backend(False)
         notice = without.seat_notice()
         self.assertIn('Vorschlag', notice)
-        self.assertIn('Einstellungen → Server & Verbindung', notice)
+        self.assertIn('Einstellungen → Verbindungen und Geräte → Serververbindung', notice)
         self.assertIn('Verbindung wiederherstellen', notice)
         self.assertIn('Gespräch', notice)
         without.execution = 'local'
@@ -280,7 +280,7 @@ class TheConversationTellsWhenItHasNoKeyTest(unittest.TestCase):
         self.assertNotIn('nicht mehr', missing)
         for text in (missing, rejected, window, seat_notice.text('rejected', window=True)):
             self.assertIn('Verbindung wiederherstellen', text)
-            self.assertIn('Einstellungen → Server & Verbindung', text)
+            self.assertIn('Einstellungen → Verbindungen und Geräte → Serververbindung', text)
         # The apps' windows speak of the window, the conversation of the conversation.
         self.assertIn('in diesem Fenster', window)
         self.assertNotIn('in diesem Gespräch', window)

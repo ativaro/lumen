@@ -62,6 +62,17 @@ class HandoffTests(unittest.TestCase):
                 dialog.close();app.processEvents()
 
 class LaunchTests(unittest.TestCase):
+    def test_file_app_and_snapshot_ask_for_permission_in_both_languages(self):
+        for lang, caption in [('de', 'Erlauben'), ('en', 'Allow')]:
+            for kind in (gui.ArtifactDialog, gui.LaunchDialog, gui.SnapshotDialog):
+                with self.subTest(lang=lang, kind=kind), patch('lumen_i18n.language', return_value=lang), \
+                        patch.object(gui.client, 'read_config', return_value=dict(server='https://example.test')), \
+                        patch.object(gui.ArtifactDialog, 'work'):
+                    dialog = kind(str(uuid4()))
+                    self.assertEqual(dialog.open.text(), caption)
+                    self.assertFalse(dialog.open.isEnabled())
+                    dialog.close()
+
     def test_only_fixed_app_after_consent_and_live_claim(self):
         identity=str(uuid4());calls=[]
         state={'id':identity,'app':'companion','state':'pending','revision':1}
@@ -87,7 +98,7 @@ class ConnectionTests(unittest.TestCase):
               'backup':{'last_backup':'2026-10-06','last_check':None,'last_restore':None,'backup_state':'failed','backup_error':'quota'},
               'memory':{'memory_synced_count':2,'memory_synced_at':'2026-10-06'}}
         with patch.object(gui.client,'read_config',return_value={'server':'https://synthetic.invalid'}),patch.object(gui.client,'request',return_value=data),patch.object(gui.client,'initialize_system_access'):
-            dialog=gui.ConnectionDialog();wait(lambda:dialog.refresh_button.isEnabled())
+            window=gui.ConnectionDialog();dialog=window.panel;wait(lambda:dialog.refresh_button.isEnabled())
             self.assertIn('Synthetic report',dialog.sections['tasks'].text())
             self.assertIn('2026-10-06',dialog.sections['backup'].text())
             self.assertIn('Speichergrenze erreicht',dialog.sections['backup'].text())
@@ -100,13 +111,15 @@ class ConnectionTests(unittest.TestCase):
                 dialog.refresh();wait(lambda:dialog.refresh_button.isEnabled())
                 self.assertTrue(all(not section.text() for section in dialog.sections.values()))
             # Delete now: a later garbage collection of the dialog crashes Qt in the next test.
-            dialog.worker.wait();dialog.close();dialog.deleteLater();app.processEvents()
+            dialog.worker.wait();window.close();window.deleteLater();app.processEvents()
 
 
 if __name__=='__main__':unittest.main()
 
 class SnapshotTests(unittest.TestCase):
     def test_measurement_is_only_sent_after_native_consent(self):
+        from appearance import apply_design
+        apply_design(app, "graphite")
         for accept in (True, False):
             identity=str(uuid4());calls=[]
             state=dict(id=identity,app='system_snapshot',state='pending',revision=1)
@@ -116,7 +129,16 @@ class SnapshotTests(unittest.TestCase):
                 if body:state.update(body,revision=body['revision']+1)
                 return dict(state)
             with patch.object(gui.client,'read_config',return_value={'server':'https://synthetic.invalid'}),patch.object(gui.client,'request',side_effect=request),patch.object(gui,'system_snapshot',return_value=sample):
-                dialog=gui.SnapshotDialog(identity);wait(lambda:dialog.open.isEnabled())
+                dialog=gui.SnapshotDialog(identity)
+                dialog.resize(370, 390)
+                dialog.show()
+                wait(lambda:dialog.open.isEnabled())
+                for width in (370, 520, 370):
+                    dialog.resize(width, 390)
+                    app.processEvents()
+                    for label in (dialog.details, dialog.notice, dialog.status):
+                        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+                    self.assertLessEqual(dialog.details.geometry().bottom(), dialog.notice.y())
                 self.assertIn('17.5',dialog.details.text())
                 self.assertFalse(any(body for body in calls))
                 (dialog.open if accept else dialog.decline).click()

@@ -198,7 +198,7 @@ class ChatPanel(QWidget):
         self.mode.setToolTip(tr('Lesen & prüfen analysiert, ohne Dateien zu bearbeiten.'))
         layout.addWidget(self.mode)
         self.dont_ask = QCheckBox(tr('Nicht mehr nachfragen'))
-        self.dont_ask.setToolTip(tr('Werkzeugfreigaben in diesem Fenster automatisch erlauben, auch Befehle und Dateiänderungen. Inhaltliche Rückfragen bleiben erhalten. Die Auswahl wird für neue Lumen-Fenster und Files-Panels gespeichert.'))
+        self.dont_ask.setToolTip(tr('Werkzeugaufrufe in diesem Fenster automatisch erlauben, auch Befehle und Dateiänderungen. Inhaltliche Rückfragen bleiben erhalten. Die Auswahl wird für neue Lumen-Fenster und Files-Panels gespeichert.'))
         self.dont_ask.setChecked(self.settings.value('autoApproveTools', False, type=bool))
         self.dont_ask.toggled.connect(self.set_auto_approve)
         layout.addWidget(self.dont_ask)
@@ -797,7 +797,13 @@ class ChatPanel(QWidget):
             row.addWidget(dismiss)
             row.addWidget(reply)
             layout.addLayout(row)
-        self.requests.full = any(request.get('heading') for request in permissions)
+        full = any(request.get('heading') for request in permissions)
+        if full != self.requests.full:
+            # Make space for both answers, then restore the host panel's own spacing.
+            if full:
+                self._normal_spacing = self.layout().spacing()
+            self.layout().setSpacing(8 if full else self._normal_spacing)
+        self.requests.full = full
         if self.requests.full:
             # Close enough for the answers to stay whole below the query's field in a narrow Files window.
             layout.setContentsMargins(8, 4, 8, 4)

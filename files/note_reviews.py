@@ -48,7 +48,7 @@ def show_reviews(panel):
     def load():
         listing.clear()
         for item in rows(store):
-            listing.addItem(item['title']+' · '+tr({'pending':'Wartet auf deine Freigabe','applied':'Übernommen','revoked':'Abgelehnt','undone':'Rückgängig gemacht'}[item['state']]))
+            listing.addItem(item['title']+' · '+tr({'pending':'Wartet auf deine Erlaubnis','applied':'Übernommen','revoked':'Abgelehnt','undone':'Rückgängig gemacht'}[item['state']]))
             listing.item(listing.count()-1).setData(Qt.UserRole,item)
         if listing.count():listing.setCurrentRow(0)
         else:error.setText(tr('Keine früheren lokalen Notizvorschläge vorhanden.'))

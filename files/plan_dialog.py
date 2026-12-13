@@ -106,8 +106,8 @@ class PlanDialog(QDialog):
         buttons(scope_box, [(tr('Ordner hinzufügen'), self.add_root), (tr('Ordner entfernen'), self.remove_root)])
         scope_box.addStretch(); tabs.addTab(scope_page, tr('Ordner'))
         if task.get('prompt'): tabs.setCurrentWidget(prompt_page)
-        self.approve = QCheckBox(tr('Diese Schritte und Ordner freigeben')); box.addWidget(self.approve)
-        self.approve.setToolTip(tr('Freigabe gilt für genau diese gespeicherten Schritte. KI-Werkzeuge behalten ihre eigenen Rückfragen.'))
+        self.approve = QCheckBox(tr('Diese Schritte in den gewählten Ordnern erlauben')); box.addWidget(self.approve)
+        self.approve.setToolTip(tr('Deine Erlaubnis gilt genau für diese gespeicherten Schritte. KI-Werkzeuge behalten ihre eigenen Rückfragen.'))
         self.error = QLabel(); self.error.setWordWrap(True); box.addWidget(self.error)
         row = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         row.accepted.connect(self.save); row.rejected.connect(self.reject); box.addWidget(row)
@@ -158,7 +158,7 @@ class PlanDialog(QDialog):
         steps = [self.steps.item(i).data(Qt.UserRole) for i in range(self.steps.count())]
         prompt = self.prompt.toPlainText().strip()
         if not self.name.text().strip() or not roots or not (steps or prompt) or not self.approve.isChecked():
-            self.error.setText(tr('Name, mindestens ein Ordner, Schritte oder KI-Auftrag und deine Freigabe sind erforderlich.')); return
+            self.error.setText(tr('Name, mindestens ein Ordner, Schritte oder KI-Auftrag und deine Erlaubnis sind erforderlich.')); return
         if steps and prompt:
             self.error.setText(tr('Bitte native Schritte oder einen KI-Auftrag verwenden; beide können getrennte Aufträge sein.')); return
         self.value = dict(name=self.name.text().strip(), roots=roots, steps=steps, prompt=prompt, approved=True)

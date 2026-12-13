@@ -369,16 +369,20 @@ class Drive(QDialog):
         previous = self.roots.currentData()
         self.roots.blockSignals(True)
         self.roots.clear()
-        roots = sync.read()["roots"]
-        self.notice.setVisible(any(map(sync.outdated, roots)))
-        self.notice.setText(str(sync.reconnect_required()))
-        for root in roots:
-            title = (
-                Path(root["path"]).name
-                + " · "
-                + (tr("Prüfung erforderlich") if sync.outdated(root) else root.get("status", "") if root["enabled"] else tr("Pausiert"))
-            )
-            self.roots.addItem(title, root["id"])
+        state = sync.read()
+        roots = state["roots"]
+        config = None
+        if any(not sync.outdated(r) for r in roots):
+            try:
+                config = lumen_connect.read_config()
+            except (OSError, ValueError):
+                pass
+        rows = list(sync.folder_statuses(state, config))
+        notice = next((row["notice"] for row in rows if row.get("notice")), "")
+        self.notice.setText(notice)
+        self.notice.setVisible(bool(notice))
+        for row in rows:
+            self.roots.addItem(row["name"] + " · " + row["status"], row["id"])
         if previous:
             self.roots.setCurrentIndex(max(0, self.roots.findData(previous)))
         self.roots.blockSignals(False)

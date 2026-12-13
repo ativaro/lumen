@@ -92,7 +92,8 @@ class RenameTest(unittest.TestCase):
                 try:
                     observed['type'] = isinstance(dialog, SettingsDialog)
                     observed['title'] = dialog.windowTitle()
-                    observed['pages'] = [page['title'] for page in dialog.page_info]
+                    observed['page'] = dialog.page_info[dialog.stack.currentIndex()]['title']
+                    observed['group'] = dialog.nav.currentItem().text()
                     observed['navigation'] = hasattr(dialog, 'navigation')
                     observed['buttons'] = [button.text() for button in dialog.findChildren(QPushButton)]
                     dialog.hidden.setChecked(True)
@@ -111,7 +112,8 @@ class RenameTest(unittest.TestCase):
                 self.assertNotIn('error', observed)
                 self.assertTrue(observed['type'])
                 self.assertEqual(observed['title'], 'Einstellungen — Lumen')
-                self.assertIn('Lumen Files', observed['pages'])
+                self.assertEqual(observed['group'], 'Daten und Sicherung')
+                self.assertEqual(observed['page'], 'Dateien und Vorschau')
                 self.assertTrue(observed['navigation'])
                 self.assertTrue(window.settings.value('hidden', False, type=bool))
                 self.assertTrue(window.hidden)

@@ -26,6 +26,6 @@
   "Eigene Dateiaktion": "Personal file action",
   "Ein Auftrag benötigt 1 bis 100 Schritte.": "A task needs 1 to 100 steps.",
   "Eine Aktion, die du lesen kannst.": "An action you can read.",
-  "Jeder hervorgehobene Satzteil ist bearbeitbar. Freigabedetails legst du bei Bedarf fest.": "You can edit each highlighted part. Set permissions when needed.",
+  "Jeder hervorgehobene Satzteil ist bearbeitbar. Du bestimmst, was Lumen in den Ordnern tun darf.": "You can edit each highlighted part and decide what Lumen may do in the folders.",
   "Name der Dateiaktion": "File action name"
 }

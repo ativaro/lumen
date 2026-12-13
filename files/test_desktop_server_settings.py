@@ -14,7 +14,7 @@ class DesktopServerSettingsTest(SettingsFixture):
             page=d.stack.widget(d.app_pages[key])
             captions=[b.text() for b in page.findChildren(QPushButton)]
             self.assertIn('Gerätefreigaben auf dem Server öffnen',captions)
-            self.assertNotIn('Sprache, Modell und Arbeitsweise',captions)
+            self.assertNotIn('Vorgaben für Gespräche',captions)
             self.assertNotIn('Spracheingabe und Einrichtung',captions)
         self.assertIn('restoreSelection',d.app_controls['reader'])
         self.assertNotIn('radio',d.app_controls)

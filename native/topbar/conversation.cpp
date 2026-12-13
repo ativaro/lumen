@@ -40,6 +40,9 @@ Conversation::~Conversation(){
 }
 void Conversation::fail(){
     m_startTimer.stop();
+    m_state.remove("steps");
+    m_state.remove("previousSteps");
+    m_state.remove("previousTask");
     m_state["error"]=tr("Das Gespräch ist gerade nicht erreichbar. Bitte erneut versuchen.");m_state["busy"]=false;
     emit changed();const auto requests=m_requests;m_requests.clear();m_pending.clear();
     for(const auto &identity:requests)emit finished(identity,m_state.value("error").toString());

@@ -30,7 +30,7 @@ def _run_steps(store, task_id):
     reject_code_task(store,task_id)
     task = store.task(task_id)
     if not task['steps']: raise ValueError(tr('Dieser Auftrag benötigt Lumen im Vordergrund.'))
-    if not task['approved']: raise PermissionError(tr('Auftrag zuerst freigeben.'))
+    if not task['approved']: raise PermissionError(tr('Auftrag zuerst erlauben.'))
     if task['status'] not in ('queued', 'draft', 'paused', 'interrupted', 'failed', 'needs_input'):
         raise ValueError(tr('Auftrag kann in diesem Zustand nicht gestartet werden.'))
     with store.connect() as db:
@@ -63,7 +63,7 @@ def tick(store):
         from transfer_followup import tick as followup_tick
         followup_tick(store)
     except (ImportError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-        print(tr('Lumen Dranbleiben konnte nicht prüfen. Die freigegebenen Aufträge werden weiter bearbeitet.'))
+        print(tr('Lumen Dranbleiben konnte nicht prüfen. Die erlaubten Aufträge werden weiter bearbeitet.'))
     lock = os.open(store.directory / 'worker.lock', os.O_CREAT | os.O_RDWR, 0o600)
     try:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -77,7 +77,7 @@ def tick(store):
             if reason:
                 store.update_task(task['id'], error=reason); continue
             if not task['steps'] or any(s['action'] in ('snapshot', 'install_packages', 'restart_service', 'launch', 'layout', 'open') for s in task['steps']):
-                store.update_task(task['id'], status='needs_input', error=tr('Lumen öffnen, um diesen Auftrag mit Werkzeugfreigaben fortzusetzen.'))
+                store.update_task(task['id'], status='needs_input', error=tr('Lumen öffnen, um Werkzeugaufrufe für diesen Auftrag zu erlauben.'))
                 continue
             try: run_steps(store, task['id'])
             except Exception: pass  # The task stores the error; other approved tasks remain independent.

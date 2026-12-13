@@ -690,7 +690,12 @@ private slots:
         QVERIFY(window->grabWindow().save("/profile/captures/native-general-controls.png"));
         QVERIFY(send("key 1\n"));QTRY_VERIFY(!generalControls->property("opened").toBool());
         openStartHome();
+        const auto beforeSettings = actions().count("--settings");
         item("startSettingsButton")->forceActiveFocus();QTest::qWait(120);QVERIFY(click(item("startSettingsButton")));
+        QTRY_COMPARE(actions().count("--settings"), beforeSettings + 1);
+        QVERIFY(!generalControls->property("opened").toBool());
+        openStartHome();
+        QVERIFY(click(item("startSystemButton")));
         QTRY_VERIFY(generalControls->property("opened").toBool());QVERIFY(!quick->property("visible").toBool());QVERIFY(!apps->property("visible").toBool());
         QVERIFY(click(item("systemPreferences")));QTRY_VERIFY(actions().contains("--settings"));
         QQmlComponent secondComponent(&engine,QUrl("qrc:/lumen/Topbar.qml"));

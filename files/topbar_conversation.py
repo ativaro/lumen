@@ -7,6 +7,57 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QSocketNotifier, QTimer
 
+from lumen_i18n import tr
+
+
+_SOURCE = dict(note='Notiz', memory='Erinnerung', project='Projekt', file='Datei', conversation='Gespräch',
+               web='Websuche ausgeführt', system='System abgefragt', mail='Mail abgefragt', suche='Suche ausgeführt')
+_PROOF = dict(start='im Startkontext', auszug='als Auszug im Startkontext',
+              werkzeug='über ein Werkzeug', projekt='im Projekt abgerufen')
+_STATE = dict(paused='Angehalten', pause_requested='Wird angehalten', device_running='Desktop arbeitet',
+              queued='Wartet', running='Lumen arbeitet', completed='Erledigt', failed='Fehlgeschlagen',
+              cancelled='Abgebrochen', interrupted='Unterbrochen', waiting_device='Wartet auf Desktop',
+              waiting_approval='Wartet auf Erlaubnis')
+
+
+def source_label(item):
+    words = [tr(_SOURCE.get(item.get('kind'), 'Quelle'))]
+    if item.get('title'):
+        words.append(tr('„{0}“', item['title']))
+    if item.get('revision') is not None:
+        words.extend(('·', tr('Fassung'), str(item['revision'])))
+    if item.get('changed'):
+        words.extend(('·', tr('inzwischen geändert')))
+    proof = _PROOF.get(item.get('nachweis'))
+    if proof:
+        words.append(tr(proof))
+    return ' '.join(words)
+
+
+def source_lines(record):
+    # Only the server's visible selection and receipts. An absent field is silent on older servers.
+    if not isinstance(record, dict) or 'auswahl' not in record or not isinstance(record.get('verwendet'), list):
+        return []
+    selected = record['auswahl']
+    if selected == 'geerbt':
+        label = tr('Wie im Hauptauftrag')
+    elif isinstance(selected, list):
+        label = ' · '.join(map(source_label, selected)) if selected else tr('Nur Auftragstext')
+    else:
+        label = tr('Quellenangaben nicht verfügbar')
+    lines = [tr('Ausgewählt') + ' · ' + label]
+    if record['verwendet']:
+        used = tr('Bisher belegt') if record.get('stand') == 'offen' else tr('Im Lauf verwendet')
+        lines.append(used + ' · ' + ' · '.join(map(source_label, record['verwendet'])))
+    if not record.get('start', record.get('stand') == 'belegt'):
+        lines.append(tr('Übergabe nicht belegt'))
+    return lines
+
+
+def part_steps(parts):
+    return [dict(title=part['title'], status=tr(_STATE.get(part['state'], '')),
+                 details=source_lines(part.get('quellen'))) for part in parts]
+
 
 class ConversationPipe(QObject):
     def __init__(self, controller, output, parent=None):
@@ -15,11 +66,27 @@ class ConversationPipe(QObject):
         self.language=None
         self.refresh=QTimer(self); self.refresh.setSingleShot(True); self.refresh.setInterval(60)
         self.refresh.timeout.connect(self.publish)
-        for signal in (controller.stateChanged,controller.messagesChanged,controller.requestsChanged,
+        self.details = QTimer(self)
+        self.details.setInterval(4000)
+        self.details.timeout.connect(self.refresh_steps)
+        self.details.start()
+        for signal in (controller.backend.partsChanged,controller.stateChanged,controller.messagesChanged,controller.requestsChanged,
                        controller.sessionsChanged,controller.themeChanged,controller.voiceChanged,
                        controller.answerChecksChanged,controller.queryChanged,controller.rich.changed,
                        controller.rich.valuesChanged,controller.rich.tablesChanged,controller.rich.stateChanged):
             signal.connect(lambda: self.refresh.start() if not self.refresh.isActive() else None)
+
+    def refresh_steps(self):
+        b = self.controller.backend
+        if b.task_parts.get(b.message_id):
+            b.refresh_steps(b.message_id)
+        if b.previous_task:
+            b.refresh_steps(b.previous_task)
+
+    def hidden(self):
+        self.details.stop()
+        self.controller.backend.clear_steps()
+        self.controller.hidden()
 
     def snapshot(self):
         c=self.controller
@@ -37,6 +104,18 @@ class ConversationPipe(QObject):
         value['steps']=[dict(title=p.get('state',{}).get('title') or p.get('tool',''),
                              status=p.get('state',{}).get('status',''))
                         for m in c.backend.messages for p in m.get('parts',[]) if p.get('type')=='tool']
+        b = c.backend
+        if b.execution == 'server' and self.details.isActive():
+            value['steps'] += part_steps(b.task_parts.get(b.message_id, []))
+            value['previousTask'] = b.previous_task
+            value['previousSteps'] = part_steps(b.task_parts.get(b.previous_task, []))
+            if b.previous_task:
+                value['previousStatus'] = (tr('Wird geladen …') if b.previous_task not in b.task_parts
+                                           else tr('Keine Arbeitsschritte verfügbar.'))
+            earlier = {row['id'] for row in b.history_rows if row['id'] != b.message_id}
+            for message in value['messages']:
+                if message['role'] == 'user' and message['key'] in earlier:
+                    message['earlier'] = True
         return value
 
     def write(self, value):
@@ -56,7 +135,8 @@ class ConversationPipe(QObject):
             method=value.get('method');args=value.get('args')
             if not isinstance(method,str) or not isinstance(args,list) or not isinstance(identity,str):raise ValueError('Invalid conversation request')
             c=self.controller
-            commands={'stop':((),c.stop),'voice':((),c.toggle_voice),'voice_setup':((),c.open_voice_setup),'hidden':((),c.hidden),
+            commands={'stop':((),c.stop),'voice':((),c.toggle_voice),'voice_setup':((),c.open_voice_setup),'hidden':((),self.hidden),
+                'steps':((str,),c.backend.show_previous_steps),
                 'permission':((str,bool),c.permission_reply),'question':((str,list),c.question_reply),
                 'reject_question':((str,),c.skip_question),'open_link':((str,),c.open_link),
                 'save':((bool,),c.capture_knowledge),
@@ -82,6 +162,16 @@ class ConversationPipe(QObject):
             elif method=='width':
                 if len(args)!=1 or type(args[0]) not in (int,float) or not 120<=args[0]<=10000:raise ValueError('Invalid content width')
                 self.width=args[0]
+                reopening = not self.details.isActive()
+                self.details.start()
+                b = c.backend
+                if b.execution == 'server' and b.session and not b.busy:
+                    if not b.message_id and not b.remote_key:
+                        # Recovery keeps only text. Read the turn IDs and the current detail together.
+                        c.check_server()
+                    elif reopening:
+                        b.clear_steps()
+                        b.refresh_steps(b.message_id)
             elif method=='draft':
                 if len(args)!=2 or not isinstance(args[0],str) or not isinstance(args[1],dict) or len(args[0])>4000 or '\0' in args[0]:raise ValueError('Invalid conversation draft')
                 if args[1]:

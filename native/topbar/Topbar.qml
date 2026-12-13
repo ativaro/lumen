@@ -79,8 +79,8 @@ Window {
     readonly property string statusSection:currentActivity.section
     readonly property string statusText:currentActivity.text
     function chooseActivity(){
-        if(activity.decisionError)return {section:"decision",text:t("Freigaben prüfen"),icon:"dialog-warning"}
-        if((activity.decisions||[]).length)return {section:"decision",text:t("Freigabe nötig"),icon:"help-about"}
+        if(activity.decisionError)return {section:"decision",text:t("Anfragen prüfen"),icon:"dialog-warning"}
+        if((activity.decisions||[]).length)return {section:"decision",text:t("Erlaubnis nötig"),icon:"help-about"}
         if(stateData.operations?.audio)return {section:"operations",text:t("Aufnahme in Audio Studio"),icon:"media-record"}
         if(activity.focus?.state && activity.focus.state!=="off"){
             const remaining=Math.floor(focusSeconds/60).toString().padStart(2,"0")+":"+(focusSeconds%60).toString().padStart(2,"0")
@@ -467,7 +467,7 @@ Window {
             onMenuOpenedChanged:if(!menuOpened)focusLoss.restart()
             onLaunched:launcher.close()
             onMoreRecent:{launcher.close();bar.showActivity("recent")}
-            onSettingsRequested:bar.toggleMenu(systemPopup)
+            onSystemRequested:bar.toggleMenu(systemPopup)
         }
     }
     component ContextActions:ColumnLayout {

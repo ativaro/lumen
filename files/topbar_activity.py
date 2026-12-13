@@ -76,7 +76,7 @@ def snapshot():
                 for identity,title,engine in db.execute("SELECT id,substr(title,1,200),EXISTS(SELECT 1 FROM events WHERE task=tasks.id AND kind='input') FROM tasks WHERE status='needs_input' AND "+VISIBLE_TASKS+" ORDER BY updated DESC LIMIT 5"):
                     valid_task(identity)
                     if not engine or running(directory,identity): decisions.append(dict(id=identity,title=title))
-        except (OSError,sqlite3.Error,ValueError): error=tr('Freigaben gerade nicht lesbar.')
+        except (OSError,sqlite3.Error,ValueError): error=tr('Anfragen gerade nicht lesbar.')
     return dict(focus=focus(), decisions=decisions, decisionError=error, update=updates())
 
 
@@ -128,7 +128,7 @@ def act(action, target=''):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif action == 'decision':
         if not any(row['id'] == target for row in snapshot()['decisions']):
-            raise ValueError(tr('Diese Freigabe ist nicht mehr offen.'))
+            raise ValueError(tr('Diese Anfrage ist nicht mehr offen.'))
         from lumen_launch import executable
         subprocess.Popen([executable('lumen-agent-app'), '--task', target], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

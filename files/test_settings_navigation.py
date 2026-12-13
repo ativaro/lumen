@@ -69,20 +69,145 @@ class SettingsNavigationTest(SettingsFixture):
             if topic != 'routines':
                 self.assertIn(tuple(path[1:3]), sections)
 
+    def choose(self, title):
+        self.app.processEvents()
+        entries = [b for b in self.dialog.navigation.overview.findChildren(QPushButton)
+                   if b.isVisible() and b.accessibleName().startswith(title + '.')]
+        self.assertEqual(len(entries), 1, title)
+        QTest.mouseClick(entries[0], Qt.LeftButton)
+
+    def test_short_overviews_match_desktop_routes(self):
+        expected = [
+            ['Sprache und Darstellung', 'Meldungen und Ruhezeit', 'Hilfe und Diagnose'],
+            ['Persönlichkeit', 'Gedächtnis und Lernen', 'KI und Modelle',
+             'Spracheingabe und Stimme', 'Fähigkeiten und Erweiterungen'],
+            ['Dateien und Vorschau', 'Gerätesicherungen'],
+            ['KDE und Plasma', 'Lumen-Suche', 'Apps auf diesem Desktop', 'Wartung']]
+        for index, titles in zip((0, 1, 3, 4), expected):
+            with self.subTest(group=index):
+                self.assertEqual([r['title'] for r in self.dialog.navigation.categories[index]['sections']], titles)
+
+    def test_narrow_settings_keep_actions_in_view(self):
+        d = self.dialog
+        d.resize(390, 780)
+        d.show()
+        for page in (1, 3, 0, d.app_pages['notification'], d.app_pages['translate']):
+            with self.subTest(page=page):
+                d.open_page(page)
+                QTest.qWait(30)
+                self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+
+    def test_english_notification_and_nested_search(self):
+        with patch('lumen_i18n.language', return_value='en'):
+            d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+            self.addCleanup(d.deleteLater)
+            self.addCleanup(d.close)
+            d.resize(390, 780)
+            d.show()
+            d.open_destination(['--notifications'])
+            QTest.qWait(30)
+            self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+            self.assertEqual(d.nav.currentItem().text(), 'Me')
+            self.assertEqual(d.page_info[d.stack.currentIndex()]['title'], 'Notifications and quiet hours')
+            d.nav_search.setText('KDE and Plasma')
+            d.navigation.activate_first()
+            self.assertEqual(d.navigation.view[0], 'branch')
+            d.nav_search.setText('Tastatur')
+            d.navigation.activate_first()
+            self.assertEqual(d.stack.currentIndex(), d.keyboard_page)
+            self.assertIn('Input', d.navigation.back.text())
+
+    def test_kde_subgroups_back_and_direct_entry(self):
+        d = self.dialog
+        d.resize(390, 780)
+        d.show()
+        n = d.navigation
+        n.show_category(4)
+        self.choose('KDE und Plasma')
+        self.choose('Eingabe')
+        self.choose('Tastatur')
+        self.assertEqual(d.stack.currentIndex(), d.keyboard_page)
+        n.go_back()
+        self.choose('Mauszeiger')
+        self.assertEqual(d.stack.currentIndex(), d.cursor_page)
+        n.go_back()
+        n.go_back()
+        self.choose('Programme')
+        self.choose('Standardprogramme')
+        self.assertEqual(d.stack.currentIndex(), d.default_apps_page)
+        d.open_destination(['--icons'])
+        n.go_back()
+        self.choose('Systemfarben')
+        self.assertEqual(d.stack.currentIndex(), d.colors_page)
+        self.assertEqual(self.settings.allKeys(), [])
+
+    def test_settings_search_links_fields_and_memory_once(self):
+        d = self.dialog
+        d.show()
+        n = d.navigation
+        for term, target in [('Werkzeugfreigaben', d.auto), ('Dateisuche', d.delay),
+                             ('Orte und Server', d.places)]:
+            n.search.setText(term)
+            n.activate_first()
+            QTest.qWait(20)
+            self.assertTrue(target.hasFocus(), term)
+        for term, index in [('Persona', d.persona_page), ('Erscheinungsbild', 3),
+                            ('Troubleshooter', d.troubleshooter_page), ('Keyboard', d.keyboard_page)]:
+            n.search.setText(term)
+            n.activate_first()
+            self.assertEqual(d.stack.currentIndex(), index, term)
+        with patch('lumen_apps.launch') as launch:
+            n.search.setText('Lumen-Gedächtnis')
+            launch.assert_not_called()
+            n.activate_first()
+            launch.assert_called_once_with('wissen', area='lumen')
+        n.search.setText('Backup')
+        self.assertTrue(n.results.item(0).text().startswith('Gerätesicherungen'))
+        n.search.setText('Dieser Desktop')
+        self.assertEqual(n.results.count(), 4)
+
+    def test_help_includes_all_intermediate_steps(self):
+        from settings_navigation import help_paths
+        paths = help_paths()
+        self.assertEqual(paths['models'], ['Einstellungen', 'Lumen', 'KI und Modelle', 'Modelle & Ressourcen'])
+        self.assertEqual(paths['model_provider_access'], ['Einstellungen', 'Dieser Desktop', 'Wartung',
+                                                        'Einrichtung', 'Einrichtungsassistent öffnen'])
+        self.assertEqual(paths['local_memory'], ['Einstellungen', 'Lumen', 'Gedächtnis und Lernen'])
+        self.assertEqual(paths['troubleshooting'], ['Einstellungen', 'Ich', 'Hilfe und Diagnose'])
+
+    def test_local_and_browser_routes_are_separate(self):
+        d = self.dialog
+        d.show()
+        n = d.navigation
+        with patch('lumen_connect_gui.client.read_config', return_value={'server': 'https://demo.invalid:9443'}), \
+                patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+            n.show_category(1)
+            self.choose('KI und Modelle')
+            browser.assert_not_called()
+            for name, section in [('Servermodelle', 'provider'), ('Tokenverbrauch', 'provider#tokenverbrauch')]:
+                self.choose(name)
+                self.assertEqual(browser.call_args.args[0].toString(),
+                                 'https://demo.invalid:9443/?app=settings&section=' + section)
+            self.choose('Werkzeugfreigaben')
+            QTest.qWait(10)
+            self.assertTrue(d.auto.hasFocus())
+            self.assertFalse(d.auto.isChecked())
+            self.assertEqual(browser.call_count, 2)
+
     def test_system_category_entry_launches_app_on_first_click(self):
         d = self.dialog; d.show(); QTest.qWait(30)
         with patch('lumen_apps.QProcess.startDetached', return_value=(True, 42)) as launch:
             # Programmatic settings navigation must not launch another app.
             d.open_page(d.hardware_page); launch.assert_not_called()
-            for category in (3, 5):
-                d.navigation.show_category(category); self.app.processEvents()
-                entry = next(b for b in d.navigation.overview.findChildren(QPushButton)
-                             if b.isVisible() and b.accessibleName().startswith('Lumen System.'))
-                QTest.mouseClick(entry, Qt.LeftButton)
-                self.assertTrue(launch.call_args, 'The first click must start Lumen System')
-                self.assertTrue(launch.call_args.args[0].endswith('lumen-system'))
-                self.assertEqual(d.stack.currentIndex(), d.hardware_page)
-                launch.reset_mock()
+            d.navigation.show_category(4); self.app.processEvents()
+            self.choose('Apps auf diesem Desktop')
+            self.app.processEvents()
+            entry = next(b for b in d.navigation.overview.findChildren(QPushButton)
+                         if b.isVisible() and b.accessibleName().startswith('Lumen System.'))
+            QTest.mouseClick(entry, Qt.LeftButton)
+            self.assertTrue(launch.call_args, 'The first click must start Lumen System')
+            self.assertTrue(launch.call_args.args[0].endswith('lumen-system'))
+            self.assertEqual(d.stack.currentIndex(), d.hardware_page)
 
     def test_system_search_launches_but_policy_target_only_opens_settings(self):
         d = self.dialog
@@ -160,10 +285,19 @@ class SettingsNavigationTest(SettingsFixture):
         self.assertEqual(d.recognition_form.itemAt(0, QFormLayout.FieldRole).widget().currentData(), 'en')
         self.assertEqual(d.recognition_form.itemAt(1, QFormLayout.FieldRole).widget().text(), 'New term')
 
-    def test_six_categories_cover_every_old_page_and_new_speech_pages(self):
+    def test_five_categories_cover_every_old_page_and_new_speech_pages(self):
         d = self.dialog
-        self.assertEqual(d.nav.count(),6)
-        represented = {row['page'] for group in d.navigation.categories for row in group['sections']}
+        self.assertEqual([c['title'] for c in d.navigation.categories],
+                         ['Ich', 'Lumen', 'Verbindungen und Geräte', 'Daten und Sicherung', 'Dieser Desktop'])
+        self.assertEqual([s['title'] for s in d.navigation.categories[2]['sections']],
+                         ['Serververbindung', 'Lokaler Datenabgleich', 'Online-Konten', 'Geräte', 'Dienstzugänge'])
+        def pages(rows):
+            for row in rows:
+                if 'sections' in row:
+                    yield from pages(row['sections'])
+                else:
+                    yield row['page']
+        represented = set(pages(d.navigation.categories))
         self.assertEqual(represented,set(range(d.stack.count())))
         self.assertEqual(d.navigation.content.currentIndex(),0)
         self.assertEqual(self.settings.allKeys(),[]); self.assertEqual(self.files.allKeys(),[])
@@ -222,15 +356,15 @@ class SettingsNavigationTest(SettingsFixture):
 
     def test_category_switch_keeps_drafts_and_back_returns_to_overview(self):
         d = self.dialog; d.open_page(1); d.hidden.setChecked(True)
-        d.nav.setCurrentRow(5); self.assertEqual(d.navigation.content.currentIndex(),0)
+        d.nav.setCurrentRow(4); self.assertEqual(d.navigation.content.currentIndex(),0)
         d.open_page(1); self.assertTrue(d.hidden.isChecked())
         d.navigation.back.click(); self.assertEqual(d.navigation.content.currentIndex(),0)
         self.assertEqual(self.files.allKeys(),[])
 
-    def test_troubleshooter_is_in_maintenance_and_routes_repairs_without_changing_settings(self):
-        d = self.dialog; d.show(); d.nav.setCurrentRow(5); self.app.processEvents()
+    def test_troubleshooter_is_in_me_and_routes_repairs_without_changing_settings(self):
+        d = self.dialog; d.show(); d.nav.setCurrentRow(0); self.app.processEvents()
         entry = next(b for b in d.navigation.overview.findChildren(QPushButton)
-                     if b.isVisible() and b.accessibleName().startswith('Lumen Troubleshooter.'))
+                     if b.isVisible() and b.accessibleName().startswith('Hilfe und Diagnose.'))
         QTest.mouseClick(entry, Qt.LeftButton)
         self.assertEqual(d.stack.currentIndex(), d.troubleshooter_page)
         self.assertIsNone(d.troubleshooter.job)

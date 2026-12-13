@@ -9,14 +9,15 @@ from lumen_i18n import tr
 # The target is a SettingsDialog page index attribute or a key in its app_pages.
 # Aliases describe the controls people actually find after following the result.
 PAGES = (
-    ('--appearance', 'appearance_page', 'Erscheinungsbild', 'darstellung design theme themes graphite frosted appearance'),
+    ('--appearance', 'appearance_page', 'Sprache und Darstellung', 'erscheinungsbild darstellung design theme themes graphite frosted appearance'),
     ('--system-settings', 'hardware_page', 'Lumen System', 'hardware ram cpu systemmonitor'),
     ('--models', 'models_page', 'Modelle & Ressourcen', 'modell models gpu zeitlimit timeout'),
     ('--personality', 'persona_page', 'Persönlichkeit', 'persona personality anrede antwortstil'),
     ('--speech', 'speech_input_page', 'Spracheingabe', 'diktat diktieren dictation microphone mikrofon'),
     ('--speech-output', 'speech_output_page', 'Stimme & Vorlesen', 'sprachausgabe vorlesen text to speech voice'),
-    ('--sync', 'server_page', 'Server & Verbindung', 'serververbindung sync synchronisierung'),
-    ('--notifications', 'notification', 'Lumen Notification', 'benachrichtigungen mitteilungen notifications'),
+    ('--server-connection', 'server_page', 'Serververbindung', 'server verbindung connection kopplung pairing'),
+    ('--sync', 'sync_page', 'Lokaler Datenabgleich', 'abgleich sync synchronisierung synchronisation local data'),
+    ('--notifications', 'notification', 'Meldungen und Ruhezeit', 'lumen notification quiet hours benachrichtigungen mitteilungen notifications'),
     ('--notice-rules', 'notice_rules_page', 'Mitteilungen pro App', 'benachrichtigungen popups absender notifications popup sender'),
     ('--event-sounds', 'event_sounds_page', 'Ereignistöne', 'ereigniston benachrichtigungston mitteilungston notification event sounds alerts'),
     ('--sound-theme', 'sound_theme_page', 'Systemklänge', 'klangschema systemtöne stummschalten klangdesign klangpaket installieren sound theme system sounds mute install sound package'),
@@ -48,11 +49,13 @@ PAGES = (
     ('--default-apps', 'default_apps_page', 'Standardprogramme', 'standardbrowser standardmail default apps browser'),
     ('--autostart', 'autostart_page', 'Autostart', 'anmeldeprogramme anmeldeskripte abmeldeskripte skripte sitzung login logout scripts startup applications'),
     ('--online-accounts', 'accounts_page', 'Online-Konten', 'cloud konten accounts webdav dropbox onedrive google drive'),
-    ('--troubleshooter', 'troubleshooter_page', 'Lumen Troubleshooter', 'diagnose fehlerbehebung diagnostics troubleshooting'),
+    ('--troubleshooter', 'troubleshooter_page', 'Hilfe und Diagnose', 'lumen troubleshooter diagnose fehlerbehebung diagnostics troubleshooting'),
 )
 
 # Dialog results have their own title but open over the corresponding settings page.
 DESTINATIONS = PAGES + (
+    ('--server-programs', 'server_page', 'Programme für Lumen', 'programme programs for für lumen mcp'),
+    ('--computer', 'server_page', 'Befehle auf diesem Rechner', 'befehle rechner lumen an diesem computer commands on this file transfers'),
     ('--krunner-modules', 'search', 'KRunner-Module',
      'plasma suchergebnisse suchmodule favoriten reihenfolge priorität searches plugins favorites favourites order priority'),
 )

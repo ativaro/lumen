@@ -24,6 +24,51 @@ class UpdateCommandTest(unittest.TestCase):
                 self.assertIn('Eine andere Installation läuft', message)
                 self.assertNotIn('PRIVATE-MARKER', message)
 
+    def test_missing_makepkg_dependencies_name_packages_and_command(self):
+        script = ("echo 'Missing dependencies: libnm>=1.40 rust' >&2; "
+                  "echo '/private/path' >&2; exit 8")
+        with self.assertRaises(RuntimeError) as failed:
+            updater.run(['sh', '-c', script], step='Systempaket bauen')
+        self.assertIn('libnm>=1.40', str(failed.exception))
+        self.assertIn('sudo pacman -S --needed -- libnm rust', str(failed.exception))
+        self.assertNotIn('/private/path', str(failed.exception))
+
+    def test_package_build_checks_all_declared_dependencies_before_build(self):
+        import shutil
+        repo = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root/'packaging/arch'
+            package.mkdir(parents=True)
+            for name in ('PKGBUILD', 'build-package.sh'):
+                shutil.copy2(repo/'packaging/arch'/name, package/name)
+            shutil.copy2(repo/'packaging/source-identity.py', root/'packaging')
+            for args in (['init', '-q'], ['remote', 'add', 'origin', 'https://example.test/lumen.git'],
+                         ['add', '.'], ['-c','user.name=Test','-c','user.email=test@example.test',
+                                        'commit','-qm','Synthetic package']):
+                subprocess.run(['git', *args], cwd=root, check=True, capture_output=True)
+            with tempfile.TemporaryDirectory() as commands:
+                commands = Path(commands)
+                pacman = commands/'pacman'
+                pacman.write_text(r"""#!/bin/sh
+[ "$1" = '-T' ] || exit 1
+printf '%s\n' "$@" > "$0.args"
+printf 'libnm>=1.40\nrust>=1.92\n'
+exit 127
+""")
+                pacman.chmod(0o755)
+                makepkg = commands/'makepkg'
+                makepkg.write_text('#!/bin/sh\ntouch "$0.called"\nexit 1\n')
+                makepkg.chmod(0o755)
+                with self.assertRaises(RuntimeError) as failed:
+                    updater.run(['bash', str(package/'build-package.sh')], cwd=root,
+                                env={'PATH': str(commands)+':/usr/bin'}, step='Systempaket bauen')
+                self.assertIn('sudo pacman -S --needed -- libnm rust', str(failed.exception))
+                required = (commands/'pacman.args').read_text().splitlines()
+                self.assertIn('libnm>=1.40', required)
+                self.assertIn('rust>=1.92', required)
+                self.assertFalse((commands/'makepkg.called').exists())
+
     def test_unknown_output_is_private_and_success_returns_stdout_only(self):
         with self.assertRaises(RuntimeError) as failed:
             updater.run(['sh', '-c', 'echo PRIVATE-MARKER >&2; exit 42'], step='Flatpak')
@@ -31,6 +76,29 @@ class UpdateCommandTest(unittest.TestCase):
         self.assertIn('42', str(failed.exception))
         self.assertNotIn('PRIVATE-MARKER', str(failed.exception))
         self.assertEqual(updater.run(['sh', '-c', 'echo progress >&2; echo revision']), 'revision')
+
+    def test_background_update_displays_worker_reason_on_this_pc(self):
+        import lumen_connect
+        from lumen_i18n import tr
+        cases = [
+            ({"error": "Testgrund"}, "Testgrund", True),
+            ({"finished": True, "success": False, "message": "Baufehler"}, "Baufehler", False),
+            ({"message": "Zwischenstand"}, tr('Der Update-Vorgang wurde mit Code {0} beendet.', 7), True),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp)/'updater_data.py'
+            with patch.object(lumen_connect, '__file__', str(Path(tmp)/'lumen_connect.py')):
+                for event, reason, posts_notification in cases:
+                    helper.write_text("import sys\nprint('private diagnostic')\nprint(" +
+                                      repr(json.dumps(event)) + ")\nsys.exit(7)\n")
+                    with self.subTest(event=event), patch('lumen_notifications.announce') as announce:
+                        operation = "update-apply" if "finished" in event else "update-check"
+                        with self.assertRaises(ValueError) as failed:
+                            lumen_connect.management_result(dict(operation=operation, revision='b'*40))
+                        self.assertEqual(str(failed.exception), reason)
+                        self.assertEqual(announce.called, posts_notification)
+                        if posts_notification:
+                            self.assertEqual(announce.call_args.args[3], reason)
 
 
 class UpdaterTest(unittest.TestCase):
@@ -111,6 +179,46 @@ class UpdaterTest(unittest.TestCase):
         self.assertIn(str(source),str(halted.exception));self.assertNotIn('\n',str(halted.exception))
         self.assertEqual((source/'files/lumen_setup.py').read_text(),'local change')
         self.assertEqual((source/'stray.txt').read_text(),'stray')
+
+    def test_unreadable_index_is_replaced_and_original_is_preserved(self):
+        updater.check()
+        source = updater.source_root()
+        (source/'.git/index').write_bytes(b'broken')
+        (source/'personal.txt').write_text('keep')
+        self.assertEqual(updater.check()['revision'], self.revision)
+        self.assertFalse((source/'personal.txt').exists())
+        self.assertEqual([p.read_text() for p in source.parent.rglob('personal.txt')], ['keep'])
+        with patch.object(updater, 'install_bundle') as install:
+            self.assertTrue(updater.apply(self.revision, ['lumen']))
+            install.assert_called_once()
+
+    def test_cache_without_git_is_preserved_when_clone_fails_and_on_retry(self):
+        source = updater.source_root()
+        source.mkdir(parents=True)
+        (source/'note').write_text('keep')
+        offline = self.repo.with_name('offline')
+        self.repo.rename(offline)
+        with self.assertRaises(RuntimeError):
+            updater.check()
+        self.assertEqual((source/'note').read_text(), 'keep')
+        offline.rename(self.repo)
+        self.assertEqual(updater.check()['revision'], self.revision)
+        self.assertEqual([p.read_text() for p in source.parent.rglob('note')], ['keep'])
+        self.assertFalse((source/'note').exists())
+
+    def test_offline_remote_keeps_healthy_cache_for_retry(self):
+        updater.check()
+        source = updater.source_root()
+        old_inode = source.stat().st_ino
+        offline = self.repo.with_name('offline')
+        self.repo.rename(offline)
+        with self.assertRaises((ValueError, RuntimeError)) as failed:
+            updater.check()
+        self.assertIn('Prüfe die gespeicherte Quelle', str(failed.exception))
+        offline.rename(self.repo)
+        self.assertEqual(updater.check()['revision'], self.revision)
+        self.assertEqual(source.stat().st_ino, old_inode)
+        self.assertEqual(list(source.parent.iterdir()), [source])
 
     def test_another_source_halts_with_the_folder(self):
         updater.check();source=updater.source_root()
@@ -287,6 +395,26 @@ class UpdaterUiTest(unittest.TestCase):
         from app import create_app
         from PySide6.QtWidgets import QApplication
         cls.app=QApplication.instance() or create_app()
+
+    def test_failed_recheck_shows_reason_and_disables_previous_plan(self):
+        import sys
+        from updater_app import UpdaterPage
+        page = UpdaterPage()
+        try:
+            page.set_plan(dict(revision='a'*40, rows=[
+                dict(id='lumen',title='Lumen',detail='Apps',pending=True,optional=False)]))
+            reason = 'Die Update-Quelle ist nicht erreichbar.'
+            page.proc.start(sys.executable, ['-c', 'import sys; print(' + repr(json.dumps(dict(error=reason))) + '); sys.exit(1)'])
+            self.assertTrue(page.proc.waitForFinished(3000))
+            self.assertEqual(page.status.text(), reason)
+            self.assertFalse(page.install_button.isEnabled())
+            page.proc.start('/nonexistent/lumen-test-worker', [])
+            self.assertFalse(page.proc.waitForStarted(3000))
+            self.assertIn('gestartet', page.status.text())
+            self.assertTrue(page.check_button.isEnabled())
+        finally:
+            page.close()
+            page.deleteLater()
 
     def test_selection_apply_and_close_guard(self):
         from updater_app import UpdaterWindow

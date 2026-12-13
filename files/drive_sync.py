@@ -11,6 +11,7 @@ import os
 import time
 import urllib.error
 import lumen_connect
+import sync_identity
 import drive_local as local
 import drive_transport as transport
 from lumen_i18n import tr
@@ -70,6 +71,65 @@ def scope(config):
     return hashlib.sha256(
         (config["server"] + "\0" + config["token"]).encode()
     ).hexdigest()
+
+
+def folder_scope(config):
+    """The saved Drive alias belongs to the verified server, account and device."""
+    return sync_identity.saved_scope(config, ["drive"], scope(config))
+
+
+def matches_connection(saved, config):
+    if not saved or not config or sync_identity.outdated(config):
+        return False
+    if saved in (scope(config), folder_scope(config)):
+        return True
+    # Release 260 used the token hash. A disconnected pairing proves its owner,
+    # including for someone who already restored the connection before upgrading.
+    bound = config.get("sync_binding")
+    if not bound:
+        return False
+    try:
+        archive = lumen_connect.ROOT / ("disconnected-" + str(UUID(config["device_id"])) + ".json")
+        previous = lumen_connect.read_config(archive)
+        return (previous["server"] == config["server"] and previous["device_id"] == config["device_id"]
+                and isinstance(previous.get("sync_binding"), dict) and not sync_identity.outdated(previous)
+                and previous["sync_binding"].get("identity") == bound["identity"]
+                and saved in (scope(previous), folder_scope(previous)))
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def disconnected_config(config):
+    """Keep the checkpoint proof when the connector replaces its previous disconnect record."""
+    state = read()
+    saved = state.get("scope")
+    if not state["roots"] or saved in (scope(config), folder_scope(config)):
+        return config
+    if not matches_connection(saved, config):
+        return config
+    bound = config["sync_binding"]
+    aliases = {**bound.get("aliases", {}), sync_identity.key(["drive"]): saved}
+    return dict(config, sync_binding=dict(bound, aliases=aliases))
+
+
+def folder_statuses(state, config):
+    """Project the current connection onto saved checkpoints without changing them."""
+    connection = ""
+    if any(not outdated(r) for r in state["roots"]):
+        try:
+            if not config:
+                raise ValueError
+            if not matches_connection(state.get("scope"), config):
+                connection = tr("Für diese Verbindung müssen die Ordner neu verbunden werden. Entferne unter „Mehr“ die bisherigen Verbindungen und verbinde die Ordner erneut. Lokale Dateien bleiben erhalten.")
+        except (OSError, ValueError, KeyError, TypeError):
+            connection = tr("Die Serververbindung konnte nicht geprüft werden.")
+    for root in state["roots"]:
+        notice = str(reconnect_required()) if outdated(root) else connection
+        status = root.get("status", "") if root["enabled"] else tr("Pausiert")
+        yield dict(id=root["id"], name=Path(root["path"]).name, enabled=root["enabled"],
+                   status=tr("Prüfung erforderlich") if notice else status,
+                   conflicts=len(root.get("conflicts", {})), skipped=len(root.get("errors", [])),
+                   last_sync=root.get("last_sync", 0), **({"notice": notice} if notice else {}))
 
 
 @contextmanager
@@ -167,8 +227,13 @@ def configure(path, folder):
             raise ValueError(
                 tr("Auf dem Server zuerst „Lumen Drive synchronisieren“ freigeben.")
             )
+        if config.get("sync_binding"):
+            if sync_identity.outdated(config):
+                raise sync_identity.Outdated()
+            if sync_identity.identity(config, me) != config["sync_binding"]["identity"] or me["device_id"] != config["device_id"]:
+                raise ValueError(tr("Serverkonto geändert. Drive-Abgleich angehalten."))
         state = read()
-        if state["roots"] and state["scope"] not in ("", scope(config)):
+        if state["roots"] and not matches_connection(state["scope"], config):
             raise ValueError(
                 tr(
                     "Serverkonto geändert. Bestehende Drive-Zuordnungen zuerst entfernen."
@@ -236,7 +301,8 @@ def configure(path, folder):
             device=str(me["device_id"]),
         )
         local.scan(root)
-        state["scope"] = scope(config)
+        if not state["roots"]:
+            state["scope"] = folder_scope(config)
         state["roots"].append(root)
         save(state)
         return root
@@ -874,7 +940,8 @@ def synchronize(identity=None, progress=lambda *_: None):
     with locked():
         state = read()
         config = lumen_connect.read_config()
-        if state["scope"] != scope(config):
+        sync_identity.scope(config, ["drive"], scope(config))
+        if not matches_connection(state["scope"], config):
             raise ValueError(tr("Serverkonto geändert. Drive-Abgleich angehalten."))
         for root in state["roots"]:
             if not root["enabled"] or identity and root["id"] != identity:

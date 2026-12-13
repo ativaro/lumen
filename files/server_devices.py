@@ -5,9 +5,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QComboBox, QSplitter, QListWidget, QListWidgetItem, QMessageBox
+from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout, QComboBox, QSplitter, QListWidget, QListWidgetItem
 from shiboken6 import isValid
 from tools_ui import Job, button, label, row
+from desktop_design import ask_permission
 from lumen_i18n import tr
 import hashlib
 from sync_identity import scope as stable_scope
@@ -134,7 +135,7 @@ class ServerDevices(RemotePage):
         def load(r):
             me=r('/bridge/me')
             if 'device_control' not in me['capabilities']:
-                raise ValueError(tr('Auf dem Server unter Geräte die Freigabe „Andere Servergeräte von diesem Desktop verwalten“ aktivieren.'))
+                raise ValueError(tr('Auf dem Server unter Einstellungen → Verbindungen und Geräte → Geräte die Freigabe „Andere Servergeräte von diesem Desktop verwalten“ aktivieren.'))
             return me,r('/bridge/management')
         self.call(load,self.loaded,connect=True)
 
@@ -158,7 +159,7 @@ class ServerDevices(RemotePage):
         if not device:return
         op='wake' if wake else self.operation.currentData()
         if not op:return
-        if op.startswith('restart') and QMessageBox.question(self,tr('Lumen Geräte'),tr('Dienst auf diesem Gerät neu starten?'))!=QMessageBox.Yes:return
+        if op.startswith('restart') and not ask_permission(self,tr('Lumen Geräte'),tr('Dienst auf diesem Gerät neu starten?')):return
         # Retain this request ID after a timeout: polling and retry cannot duplicate it.
         key=(self.account,device['id'],op)
         if not self.pending or self.pending[0]!=key:self.pending=(key,str(uuid4()))

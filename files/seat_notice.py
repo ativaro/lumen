@@ -9,7 +9,7 @@ any more, or knows no keys at all).
 """
 from lumen_i18n import tr
 
-WAY = ('Dazu die Verbindung unter Einstellungen → Server & Verbindung trennen und im Server unter Geräte '
+WAY = ('Dazu die Verbindung unter Einstellungen → Verbindungen und Geräte → Serververbindung trennen und im Server unter Einstellungen → Verbindungen und Geräte → Geräte '
        '„Verbindung wiederherstellen“ wählen.')
 MISSING = ('Änderungen legt Lumen in diesem Gespräch als Vorschlag an, bis die Verbindung einmal wiederhergestellt ist. '
            + WAY)

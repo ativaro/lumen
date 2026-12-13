@@ -181,7 +181,7 @@ def claim_resume(store, identity, revision):
     from lumen_service import ask
     result = ask(dict(op='transfer.claim_resume', store=str(store.path), id=identity, revision=revision), timeout=18)
     if type(result.get('claimed')) is not bool:
-        raise ValueError(tr('Die Freigabe zum Fortsetzen konnte nicht geprüft werden.'))
+        raise ValueError(tr('Die Erlaubnis zum einmaligen Fortsetzen konnte nicht geprüft werden.'))
     return result['claimed']
 
 

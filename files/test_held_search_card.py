@@ -1,4 +1,4 @@
-"""A search the Lumen Server holds back until the person's yes, as every surface that shows a waiting request draws it:
+"""A search the Lumen Server holds back until the person's permission, as every surface that shows a waiting request draws it:
 the words of the web card (web/src/tool-approval.tsx), the query as it would leave and who receives it, and a click that
 sends nothing but her answer. The rows are the ones the server lists for a paired desktop (tool_approval::pending)."""
 import os
@@ -14,10 +14,10 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import test_search_qml as search_tests
 
-EXPLAINS = ('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deinem Ja hinaus: '
+EXPLAINS = ('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deiner Erlaubnis hinaus: '
             'genau so, genau einmal.')
 EXPLAINS_EN = ('Lumen has read something of yours and content from outside here. This search only goes out with your '
-               'yes: exactly like this, exactly once.')
+               'permission: exactly like this, exactly once.')
 # Backslashes, quotes and two spaces in a row: what leaves is shown, not an escaped or JSON form of it.
 QUERY = 'Fehler "E24"  in C:\\Programme\\Gerät ' + 'sehrlangeswort' * 30 + ' SCHLUSS'
 
@@ -106,10 +106,12 @@ class CardTest(unittest.TestCase):
         from PySide6.QtWidgets import QPushButton
         words = dict(
             de=('Befehl auf deinem Rechner erlauben?', 'Rechner', 'Befehl', 'Niemand schaut zu, und Lumen hat Fremdes '
-                'gelesen. Dein Ja gilt für alle weiteren Befehle dieses Auftrags, auch auf anderen deiner Rechner.',
+                'gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, '
+                'auch auf anderen deiner Rechner.',
                 'Für diesen Auftrag erlauben'),
             en=('Allow a command on your computer?', 'Computer', 'Command', 'Nobody is watching, and Lumen has read '
-                'foreign content. Your yes covers every further command of this task, on your other computers too.',
+                'foreign content. Your permission covers every further command and file transfer of this task, '
+                'on your other computers too.',
                 'Allow for this task'))
         for language, (heading, device, command, explains, allow) in words.items():
             with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
@@ -127,6 +129,51 @@ class CardTest(unittest.TestCase):
             finally:
                 panel.backend.shutdown()
                 panel.close()
+
+    def test_only_the_message_is_allowed_once_but_a_file_transfer_is_allowed_for_the_task(self):
+        import lumen_i18n
+        message = dict(kind='tool', id=str(uuid4()), tool='lumen_chat_write', chat=str(uuid4()),
+                       device_name='Team', body='Hallo\nWelt')
+        transfer = dict(computer('Bericht.pdf'), tool='lumen_files_transfer')
+        for lang, heading, once, file_heading, label, task in (
+                ('de', 'Nachricht in „Team“ senden?', 'Einmal erlauben',
+                 'Dateiübertragung auf deinem Rechner erlauben?', 'Datei', 'Für diesen Auftrag erlauben'),
+                ('en', 'Send this message to “Team”?', 'Allow once',
+                 'Allow a file transfer on your computer?', 'File', 'Allow for this task')):
+            with self.subTest(lang=lang), patch.object(lumen_i18n, 'language', return_value=lang):
+                chat, file, empty = self.listed(self.backend(), message, transfer, dict(message, body=''))
+                self.assertEqual((chat['heading'], chat['allow']), (heading, once))
+                self.assertEqual(chat['patterns'][chat['field']], message['body'])
+                self.assertFalse(chat['incomplete'])
+                self.assertIn('Erlaubnis' if lang == 'de' else 'permission', chat['patterns'][-1])
+                self.assertTrue(empty['incomplete'])
+                self.assertEqual((file['heading'], file['allow']), (file_heading, task))
+                self.assertEqual(file['patterns'][2:4], [label, transfer['body']])
+
+    def test_file_transfer_buttons_fit_in_a_narrow_files_panel(self):
+        from PySide6.QtCore import QSettings
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+        from assistant import ChatPanel
+        with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend.refresh_sessions'):
+            host = QWidget()
+            host.setStyleSheet(Path(__file__).with_name('files.qss').read_text())
+            panel = ChatPanel(tmp, parent=host, settings=QSettings(tmp + '/panel.ini', QSettings.IniFormat))
+            QVBoxLayout(host).addWidget(panel)
+            try:
+                host.resize(470, 730)
+                host.show()
+                spacing = panel.layout().spacing()
+                card, = self.listed(self.backend(), dict(computer('Bericht.pdf'), tool='lumen_files_transfer'))
+                panel.show_requests([card], [])
+                QTest.qWait(100)
+                self.assertEqual(panel.requests.verticalScrollBar().maximum(), 0)
+                self.assertEqual(panel.requests.horizontalScrollBar().maximum(), 0)
+                panel.show_requests([], [])
+                self.assertEqual(panel.layout().spacing(), spacing)
+            finally:
+                panel.backend.shutdown()
+                host.close()
 
     def test_every_other_request_stays_as_it_was(self):
         maintenance = dict(held(), operation='restart-watch', title='Wächter neu starten', body=None)
@@ -340,7 +387,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
-from desktop_backend import computer_card, search_card
+from desktop_backend import tool_card, search_card
 ''' + QML_CHECKS + '''
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
@@ -372,7 +419,7 @@ log = window.property('log'); log = log.toVariant() if hasattr(log, 'toVariant')
 assert [entry for entry in log if str(entry[0]).startswith('tool:')] == [['tool:' + row['id'], True], ['tool:' + row['id'], False]], log
 window.setProperty('snapshot', dict(permissions=[dict(search_card(held(query='')), label='')])); QTest.qWait(200)
 assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Ablehnen')
-window.setProperty('snapshot', dict(permissions=[dict(computer_card(computer()), label='')])); QTest.qWait(200)
+window.setProperty('snapshot', dict(permissions=[dict(tool_card(computer()), label='')])); QTest.qWait(200)
 assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Allow for this task'), texts(surface)
 ''' % host, timeout=60)
 
