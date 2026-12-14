@@ -1,4 +1,5 @@
 // KConfig handles escaping, inherited policy and atomic writes for the compositor's rulebook.
+#include "configsync.h"
 #include "windowrules.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -172,7 +173,7 @@ QJsonObject windowRules(const QStringList &args)
             general.writeEntry("count", book.order.size());
         }
     }
-    if (!config.sync()) return {{"error", "write"}};
+    if (!syncConfigNow(config)) return {{"error", "write"}};
     const auto call = QDBusMessage::createMethodCall("org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure");
     const bool notified = QDBusConnection::sessionBus().call(call, QDBus::Block, 1000).type() == QDBusMessage::ReplyMessage;
     config.reparseConfiguration();

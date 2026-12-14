@@ -16,6 +16,7 @@ import socket
 import stat
 import struct
 import subprocess
+from subprocess import run as run_program
 import threading
 import time
 
@@ -240,6 +241,12 @@ def persona_preview(profile, choice=''):
     """`{'profile': …, 'preview': …}`: the profile the JSON text `profile` stands for, with the traits of the
     preset `choice` when one is named, and its illustrative preview in the window's language."""
     return ask({'op': 'persona.preview', 'texts': texts(), 'profile': profile, 'choice': choice})
+
+
+def engine_package():
+    """Read the installed Rust client's package check without restarting a running session."""
+    return json.loads(run_program([program(), 'engine-package'], check=True,
+                                  stdout=subprocess.PIPE, timeout=30).stdout)
 
 
 def engine_info(environment=None):

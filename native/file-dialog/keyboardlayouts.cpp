@@ -1,4 +1,5 @@
 // The platform boundary for installed XKB rules and Plasma's ordered configuration.
+#include "configsync.h"
 #include "keyboardlayouts.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -97,7 +98,7 @@ QJsonObject keyboardLayouts(const QStringList &args)
         if (state[field.name] != after[field.name])
             group.writeEntry(field.entry, after[field.name].toVariant().toStringList(), KConfig::Notify);
     }
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return {{"error", "write"}};
     config.reparseConfiguration();
     const auto saved = snapshot(config);

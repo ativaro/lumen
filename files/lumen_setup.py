@@ -138,21 +138,26 @@ def download(url, destination, checksum, size):
 
 
 def install_engine():
-    """Install Lumen's verified v1 engine without replacing a user's OpenCode."""
-    from lumen_service import engine_info
-    info = engine_info()
+    """Install the managed release selected by the desktop service."""
+    from lumen_service import engine_package, program
+    from setup_diagnostics import version_text
+    info = engine_package()
     ENGINE_VERSION = info['version']
     if os.environ.get('LUMEN_OPENCODE_BIN'):
         raise RuntimeError(tr('LUMEN_OPENCODE_BIN überschreibt die Engine. Bitte diese Vorgabe zuerst entfernen.'))
-    assets = {
+    assets = info.get('assets', {
         'x86_64': ('x64-baseline', 60665421, '24b0d458d21ef548b2752166303defcf7f4945b049fb4876ab78dfaf86d81b27'),
         'aarch64': ('arm64', 60479105, 'bbdb3f00c2c51e42e315525233151309724226a8776da8e9145e3b0fa3d5310f'),
-    }
+    })
     if sys.platform != 'linux' or platform.machine() not in assets:
         raise RuntimeError(tr('Die kompatible Engine ist für Linux x86_64 und ARM64 verfügbar.'))
     target = Path(info['managed'])
     # Same-version upstream downloads would undo the qualified SDK/permission fixes.
-    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == QUALIFIED_ENGINE_SHA256.get((ENGINE_VERSION, platform.machine())):
+    if 'assets' in info:
+        current = not info['repair']
+    else:
+        current = target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == QUALIFIED_ENGINE_SHA256.get((ENGINE_VERSION, platform.machine()))
+    if current:
         report(tr('Die geprüfte Lumen-Engine ist bereits eingerichtet.'), 100)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -169,9 +174,11 @@ def install_engine():
             with bundle.extractfile(member) as source, candidate.open('wb') as destination:
                 shutil.copyfileobj(source, destination)
         candidate.chmod(0o700)
+        if 'assets' in info and subprocess.run([program(), 'engine-package', 'verify', candidate], timeout=30).returncode:
+            raise ValueError(tr('Die Prüfsumme stimmt nicht. Bitte den Download erneut versuchen.'))
         result = subprocess.run([str(candidate), '--version'], capture_output=True, text=True,
                                 env=worker_environment(), timeout=15, check=True)
-        if result.stdout.strip() != ENGINE_VERSION:
+        if version_text(result.stdout) != ENGINE_VERSION:
             raise ValueError(tr('Die Engine-Version stimmt nicht mit der geprüften Version überein.'))
         os.replace(candidate, target)
     report(tr('Kompatible Engine eingerichtet. Vorhandenes OpenCode und Zugangsdaten bleiben erhalten.'), 100)

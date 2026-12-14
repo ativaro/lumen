@@ -1,4 +1,5 @@
 // Narrow KConfig adapter. KWin watches notifications for the Keyboard group.
+#include "configsync.h"
 #include "keyboardpreferences.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -61,7 +62,7 @@ QJsonObject keyboardPreferences(const QStringList &args)
         if (changes.contains(field.name))
             group.writeEntry(field.key, changes[field.name].toVariant(), KConfig::Notify);
     }
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return {{"error", "write"}};
     config.reparseConfiguration();
     result = read(config);

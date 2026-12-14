@@ -241,6 +241,25 @@ fn provider_message(info: &Value) -> Value {
     json!({"info":{"role":"assistant","error":{"name":name,"data":data}},"parts":[]})
 }
 
+// V2 has no completion stream. Insert one early read without shifting the
+// regular two-tick cadence for slower replies or polling faster while waiting.
+#[derive(Default)]
+struct V2Poll {
+    started: bool,
+    regular: Option<Instant>,
+}
+
+impl V2Poll {
+    fn next(&mut self, now: Instant, waiting: bool) -> Instant {
+        let regular = now + Duration::from_millis(200);
+        if !std::mem::replace(&mut self.started, true) && !waiting {
+            self.regular = Some(regular);
+            return now + Duration::from_millis(10);
+        }
+        self.regular.take().unwrap_or(regular)
+    }
+}
+
 /// One prompt to `session` and its final assistant message.
 /// The prompt is sent exactly once; a lost event stream is reopened, never the prompt repeated.
 ///
@@ -263,6 +282,8 @@ pub async fn response<O: Observer>(
 ) -> Result<Value, O::Error> {
     let deadline = deadline.into();
     let parent = payload["messageID"].as_str().map(str::to_owned);
+    // V2 reports completion through idle records, not the V1 SSE stream.
+    let streaming = streaming && !engine.is_v2();
     let mut stream = if streaming {
         guarded(observer, deadline, engine.events()).await?
     } else {
@@ -276,6 +297,7 @@ pub async fn response<O: Observer>(
     let mut previous = String::new();
     let mut last_text = Instant::now() - Duration::from_millis(75);
     let mut next_poll = Instant::now();
+    let mut v2_poll = V2Poll::default();
     let mut idle_since = None;
     let mut reconnect = Instant::now() + Duration::from_secs(1);
     guarded(observer, deadline, async {
@@ -377,7 +399,12 @@ pub async fn response<O: Observer>(
                     _ => idle_since = None,
                 }
             }
-            next_poll = Instant::now() + Duration::from_secs(1);
+            let now = Instant::now();
+            next_poll = if engine.is_v2() {
+                v2_poll.next(now, waiting)
+            } else {
+                now + Duration::from_secs(1)
+            };
         }
         if streaming && stream.is_none() && Instant::now() >= reconnect {
             stream = guarded(observer, deadline, engine.events()).await?;
@@ -396,7 +423,7 @@ pub async fn response<O: Observer>(
                     _=>{stream=None;next_poll=Instant::now();reconnect=Instant::now()+Duration::from_millis(500);}
                 }
             }
-            _=tokio::time::sleep(Duration::from_millis(100))=>{}
+            _=tokio::time::sleep_until(next_poll.min(Instant::now() + Duration::from_millis(100)))=>{}
         }
     }
 }
@@ -404,6 +431,20 @@ pub async fn response<O: Observer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_probe_is_once_per_prompt_and_keeps_the_regular_deadline() {
+        let mut poll = V2Poll::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(poll.next(start, false), at(10));
+        assert_eq!(poll.next(at(16), false), at(200));
+        assert_eq!(poll.next(at(202), false), at(402));
+
+        let mut waiting = V2Poll::default();
+        assert_eq!(waiting.next(start, true), at(200));
+        assert_eq!(waiting.next(at(205), false), at(405));
+    }
 
     #[test]
     fn provider_error_contains_no_upstream_secret() {

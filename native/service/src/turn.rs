@@ -1,6 +1,8 @@
 //! The Qt view's conversations with the engines: the model choice under the model policy, the
 //! system text of each mode, the session of a conversation, one prompt per turn with its events,
 //! cancelling, and permission requests with their answers. The protocol is in `README.md`.
+mod credential;
+mod history;
 use crate::engine::{self, Engine, Engines, Failure, Spec};
 use crate::notebook;
 use crate::persona::{self, Persona};
@@ -576,6 +578,15 @@ fn status_text(t: &Texts, answer_needed: bool, state: &str) -> String {
 /// The text of a failed reply, as the provider named it.
 fn reply_error(t: &Texts, info: &Value) -> Option<String> {
     let error = info.get("error").filter(|e| !e.is_null())?;
+    if let Some(kind) = error["lumen_v2"].as_str() {
+        return Some(t.tr(match kind {
+            "auth" => "Der Anbieter hat die Anmeldung abgelehnt. Bitte melde dich erneut an oder prüfe deinen API-Schlüssel.",
+            "quota" => "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüfe dein Guthaben.",
+            "busy" => "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut.",
+            "model" => "Das gewählte Modell ist nicht verfügbar. Bitte die Modellauswahl prüfen.",
+            _ => "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen.",
+        }));
+    }
     Some(
         error["data"]["message"]
             .as_str()
@@ -641,6 +652,15 @@ async fn conversation(
     t: &Texts,
 ) -> Result<Value, Failure> {
     let session = session_id(&request["session"]).ok_or_else(Failure::invalid)?;
+    if let Some(id) = session.strip_prefix(history::PREFIX) {
+        let messages = history::load(engine, spec, Some(id))
+            .await
+            .ok_or_else(|| foreign(t))?;
+        return Ok(
+            json!({"messages":messages,"permissions":[],"questions":[],"busy":false,
+            "reply_error":null,"status":t.tr("Älteres Gespräch · Nur lesen. Zum Schreiben ein neues Gespräch öffnen.")}),
+        );
+    }
     let row = ask(engine, engine.client.session(session), t).await?;
     if !belongs(&row, directory(spec), engine) || row["id"] != session {
         return Err(foreign(t));
@@ -734,8 +754,10 @@ pub fn info(request: &Value) -> Value {
         .flatten()
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
         .collect();
-    json!({"version": lumen_engine::VERSION, "managed": engine::managed(&env),
-        "binary": engine::binary(&env)})
+    let binary = engine::binary(&env);
+    let (version, managed) = engine::selected_install(&env, &binary);
+    // Only engine.start confirms the running version.
+    json!({"version":version, "managed":managed, "selected_version":version, "binary":binary})
 }
 
 /// Every operation but `engine.turn`: one request, one answer.
@@ -756,7 +778,7 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
             "engine.sessions" => {
                 let rows = ask(&engine, engine.client.sessions(200), t).await?;
                 // An engine without conversations may answer `{}`.
-                let sessions: Vec<_> = rows
+                let mut sessions: Vec<_> = rows
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -765,6 +787,12 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
                     })
                     .cloned()
                     .collect();
+                for session in &mut sessions {
+                    credential::redact(session);
+                }
+                if let Some(archive) = history::load(&engine, &spec, None).await {
+                    sessions.extend(archive);
+                }
                 json!({"sessions": sessions})
             }
             "engine.conversation" => conversation(&engine, &spec, request, t).await?,
@@ -995,6 +1023,7 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
 /// The session of a turn: the conversation's own after checking it still belongs to this view and
 /// was held with the same persona, or a new one whose permissions match the mode, with its persona
 /// rows in the Store.
+#[allow(clippy::too_many_arguments)]
 async fn session(
     engine: &Engine,
     spec: &Spec,
@@ -1002,8 +1031,19 @@ async fn session(
     mode: &Mode<'_>,
     persona: Option<&Persona>,
     renew: bool,
+    model: &Value,
     t: &Texts,
+    learning: Option<(&crate::learning::session::Lease, &str)>,
 ) -> Result<(String, bool), Failure> {
+    let access = if mode.learning() {
+        "learning"
+    } else if mode.research() {
+        "research"
+    } else if mode.locked() {
+        "read"
+    } else {
+        "normal"
+    };
     // The memory the conversation relied on changed: it begins anew.
     if let Some(existing) = request["session"]
         .as_str()
@@ -1023,6 +1063,17 @@ async fn session(
                 if !belongs(&row, directory(spec), engine) || row["id"] != existing.as_str() {
                     return Err(foreign(t));
                 }
+                if engine.client.is_v2()
+                    && (row["metadata"]["lumen_access"] != access
+                        || row["agent"] != request["agent"].as_str().unwrap_or("build")
+                        || row["model"]["providerID"] != model["providerID"]
+                        || row["model"]["id"] != model["modelID"])
+                {
+                    return Err(Failure::new(t.tr("Modell oder Gesprächsmodus hat sich geändert. Bitte ein neues Gespräch öffnen.")));
+                }
+                if engine.client.is_v2() && !mode.learning() {
+                    credential::check(engine, model, &row["metadata"], t).await?;
+                }
             }
             return Ok((existing, false));
         }
@@ -1036,7 +1087,7 @@ async fn session(
     if let Some(stamp) = &engine.stamp {
         row["metadata"]["lumen_server_binding"] = json!(stamp);
     }
-    if mode.locked() {
+    if mode.locked() || (engine.client.is_v2() && mode.learning()) {
         let mut rules = vec![json!({"permission": "*", "pattern": "*", "action": "deny"})];
         if mode.learning() {
             rules.push(json!({"permission": "skill", "pattern": "lumen-memory-learning", "action": "allow"}));
@@ -1050,7 +1101,35 @@ async fn session(
         }
         row["permission"] = json!(rules);
     }
+    if engine.client.is_v2() {
+        row["metadata"]["lumen_access"] = json!(access);
+        row["agent"] = json!(request["agent"].as_str().unwrap_or("build"));
+        row["model"] = json!({"providerID":model["providerID"],"id":model["modelID"]});
+        if mode.learning() {
+            let (lease, original) = learning.ok_or_else(|| foreign(t))?;
+            let source = ask(engine, engine.client.session(original), t).await?;
+            if source["id"] != original
+                || source["metadata"]["client"] != "lumen"
+                || source["model"]["providerID"] != model["providerID"]
+                || source["model"]["id"] != model["modelID"]
+            {
+                return Err(foreign(t));
+            }
+            credential::check(engine, model, &source["metadata"], t).await?;
+            row["id"] = json!(lease.id);
+            row["metadata"]["client"] = json!("lumen-learning");
+        } else if engine.managed() {
+            credential::remember(engine, model, &mut row["metadata"], t).await?;
+        }
+    }
     let (created, _) = exchange(engine, engine.client.create_session(row), t).await?;
+    if let Some((lease, _)) = learning
+        && (created["id"] != lease.id
+            || created["metadata"]["client"] != "lumen-learning"
+            || created["directory"].as_str() != lease.path.to_str())
+    {
+        return Err(foreign(t));
+    }
     let id = session_id(&created["id"]).ok_or_else(|| unexpected(t))?;
     if let Some(persona) = persona {
         persona::begun(id, persona, t).await?;
@@ -1103,7 +1182,7 @@ pub async fn turn(
             lost.set(true);
         })
     };
-    let end = run(&engines, &request, &t, &events, &lost, &cancel, &auto).await;
+    let end = run(&engines, &request, &t, &events, &lost, &cancel, &auto, None).await;
     if let Some(end) = end {
         let _ = events.send(end);
     }
@@ -1121,6 +1200,7 @@ pub(crate) async fn run(
     lost: &Rc<Cell<bool>>,
     cancel: &Rc<Cell<bool>>,
     auto: &Rc<Cell<bool>>,
+    learning: Option<(&crate::learning::session::Lease, &str)>,
 ) -> Option<Value> {
     let failed = |f: Failure| {
         let mut end = Failure::answer(f);
@@ -1136,6 +1216,11 @@ pub(crate) async fn run(
         || !message.starts_with("msg_")
     {
         return failed(Failure::invalid());
+    }
+    if session_id(&request["session"]).is_some_and(|id| id.starts_with(history::PREFIX)) {
+        return failed(Failure::new(t.tr(
+            "Älteres Gespräch · Nur lesen. Zum Schreiben ein neues Gespräch öffnen.",
+        )));
     }
     let parts = match parts(request, &mode, t) {
         Ok(parts) => parts,
@@ -1186,12 +1271,27 @@ pub(crate) async fn run(
     let _ = events.send(json!({"event": "engine", "engine": engine.facts}));
     let prepared = async {
         let model = model(&engine, request, t).await?;
+        if engine.client.is_v2() && !engine.client.model_available(&model).await {
+            return Err(needs_model_setup(t.tr(
+                "Bitte zuerst ein Modell auswählen oder einen Anbieter verbinden.",
+            )));
+        }
         if stopped() {
             return Ok(None);
         }
         let renew = memory.as_ref().is_some_and(|m| m.renew);
-        let (session, created) =
-            session(&engine, &spec, request, &mode, persona.as_ref(), renew, t).await?;
+        let (session, created) = session(
+            &engine,
+            &spec,
+            request,
+            &mode,
+            persona.as_ref(),
+            renew,
+            &model,
+            t,
+            learning,
+        )
+        .await?;
         Ok::<_, Failure>(Some((model, session, created)))
     }
     .await;
@@ -1288,6 +1388,11 @@ pub(crate) async fn run(
                 .collect::<Vec<_>>()
                 .join("\n\n");
             Some(match error {
+                None if engine.client.is_v2() && answer.trim().is_empty() => {
+                    json!({"event":"end","ok":false,"provider":true,
+                        "failed":t.tr("Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen."),
+                        "status":t.tr("Antwort nicht abgeschlossen")})
+                }
                 Some(error) => {
                     json!({"event": "end", "ok": false, "failed": error, "provider": true,
                     "status": t.tr("Antwort nicht abgeschlossen")})
@@ -1298,9 +1403,14 @@ pub(crate) async fn run(
                         m.enabled && !mode.proposal() && !mode.screen() && !mode.flag("background")
                     }) {
                         // The view asks `memory.learn` for this message.
-                        engines
-                            .learning
-                            .keep(learned(request, memory, &messages, created, t));
+                        engines.learning.keep(learned(
+                            request,
+                            memory,
+                            &messages,
+                            created,
+                            t,
+                            engine.client.is_v2().then(|| session.clone()),
+                        ));
                         end["learn"] = json!(true);
                     }
                     end
@@ -1379,6 +1489,7 @@ fn learned(
     messages: &Value,
     created: bool,
     t: &Texts,
+    original: Option<String>,
 ) -> crate::learning::Event {
     let message = request["message"].as_str().unwrap_or_default();
     let text = request["memory_text"]
@@ -1405,6 +1516,7 @@ fn learned(
         .take(120)
         .collect();
     crate::learning::Event {
+        original,
         text: text.to_owned(),
         directory: request["engine"]["directory"]
             .as_str()
@@ -1740,7 +1852,7 @@ mod tests {
         for (key, value) in extra.as_object().unwrap() {
             request[key] = value.clone();
         }
-        let engines = Rc::new(Engines::new("file:///plugin.mjs".into()));
+        let engines = Rc::new(Engines::new("file:///test/".into()));
         let task = tokio::task::spawn_local(async move {
             turn(engines, service, request, Vec::new()).await;
             let _ = std::fs::remove_dir_all(&folder);
@@ -1775,6 +1887,64 @@ mod tests {
             .build()
             .unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    #[test]
+    fn recovery_only_deletes_abandoned_owned_learning_sessions() {
+        local(async {
+            use crate::learning::session::{Lease, recover};
+            let root = std::env::temp_dir().join(engine::random_token().unwrap());
+            let env = engine::Env::from([("XDG_DATA_HOME".into(), root.display().to_string())]);
+            let active = Lease::create(&env).unwrap();
+            let abandoned = Lease::create(&env).unwrap();
+            let ordinary = Lease::create(&env).unwrap();
+            let missing = Lease::create(&env).unwrap();
+            let other = Lease::create(&env).unwrap();
+            let location = abandoned.path.clone();
+            let id = abandoned.id.clone();
+            let unrelated = ordinary.path.clone();
+            let unrelated_id = ordinary.id.clone();
+            let absent = missing.path.clone();
+            let mismatch = other.path.clone();
+            let wrong = other.id.clone();
+            let expected = format!("/api/session/{id}");
+            drop((ordinary, abandoned, missing, other));
+            let (address, seen) = fake(move |method, path, _| {
+                let sid = path.strip_prefix("/api/session/")?;
+                if method == "DELETE" {
+                    return Some(json!({}));
+                }
+                let (directory, client) = if sid == id {
+                    (&location, "lumen-learning")
+                } else if sid == unrelated_id {
+                    (&unrelated, "lumen")
+                } else if sid == wrong {
+                    (&location, "lumen-learning")
+                } else {
+                    return None;
+                };
+                Some(json!({"data":{"id":sid,"location":{"directory":directory},
+                    "metadata":{"client":client,"lumen_access":"learning"}}}))
+            })
+            .await;
+            let client = lumen_engine::Client::attached(&address, "test")
+                .unwrap()
+                .into_v2();
+            recover(&client, &env).await;
+            assert!(active.path.is_dir() && mismatch.is_dir());
+            assert!(!absent.exists());
+            let calls = seen.borrow();
+            assert!(!calls.iter().any(|(_, p, _)| p.ends_with(&active.id)));
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|(m, _, _)| m == "DELETE")
+                    .map(|(_, p, _)| p)
+                    .collect::<Vec<_>>(),
+                [&expected]
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[test]

@@ -1,4 +1,5 @@
 // Query installed KWin decorations and commit only the preferences the user edited.
+#include "configsync.h"
 #include "windowframes.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -152,7 +153,7 @@ QJsonObject windowFrames(const QStringList &args)
         group.writeEntry("ShowToolTips", patch["tips"].toBool());
     if (patch.contains("closeOnMenu"))
         group.writeEntry("CloseOnDoubleClickOnMenu", patch["closeOnMenu"].toBool());
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return {{"error", "write"}};
     config.reparseConfiguration();
     reply = snapshot(group, defaults);

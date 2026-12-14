@@ -10,6 +10,7 @@ from pathlib import Path
 
 def version_text(raw):
     value = raw.decode('utf-8', errors='replace').strip() if isinstance(raw, bytes) else str(raw).strip()
+    value = value.removeprefix('opencode v')
     return value if re.fullmatch(r'\d{1,4}\.\d{1,4}\.\d{1,6}(?:[-+][A-Za-z0-9.-]{1,40})?', value) else 'unavailable'
 
 

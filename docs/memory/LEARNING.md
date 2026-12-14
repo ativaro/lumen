@@ -6,4 +6,6 @@ Review a suggestion against its source. A passing remark or a quoted document ca
 
 Learning uses a separate, limited session with the selected model. If you select a remote provider it may receive the learning context. In local-only mode the learning path checks for an approved local provider on a loopback address. A failed learning attempt leaves the original conversation answer available.
 
+OpenCode 2 stores conversations and sign-ins together in the database managed by Lumen. Learning uses the same account and model in a separate session with limited tools. Lumen does not copy account keys for that session. It removes the session and temporary folder when learning finishes. After an interruption, session data can remain until the next engine start. Cleanup skips active sessions.
+
 [Review memory and permissions](../../WISSEN.md) · [Guide index](../README.md)

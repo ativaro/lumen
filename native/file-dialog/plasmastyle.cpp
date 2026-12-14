@@ -1,4 +1,5 @@
 // Render Plasma's installed style assets in isolation and respect the session's KConfig policy.
+#include "configsync.h"
 #include "plasmastylepackage.h"
 #include <QStandardPaths>
 #include <KConfig>
@@ -138,7 +139,7 @@ static QJsonObject applyStyle(KConfig &config, const QString &id, const QString 
             group.revertToDefault("name", KConfig::Notify);
         else
             group.writeEntry("name", id, KConfig::Notify);
-        if (!config.sync())
+        if (!syncConfigNow(config))
             return {{"error", "write"}};
         config.reparseConfiguration();
     }

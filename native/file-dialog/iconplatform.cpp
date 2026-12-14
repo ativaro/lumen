@@ -1,4 +1,5 @@
 // Read session policy and render isolated previews with the installed Qt/KF libraries.
+#include "configsync.h"
 #include <KConfig>
 #include <KConfigGroup>
 #include <KIconTheme>
@@ -106,7 +107,7 @@ static QJsonObject query(const QStringList &args)
         if (!selected.isValid() || selected.isHidden()) return {{"error","missing"}};
         KConfig config("kdeglobals");
         config.group("Icons").writeEntry("Theme",args[1],KConfig::Normal | KConfig::Notify);
-        if (!config.sync() || state().value("theme").toString() != args[1]) return {{"error","write"}};
+        if (!syncConfigNow(config) || state().value("theme").toString() != args[1]) return {{"error","write"}};
         KIconTheme::reconfigure();
         KSharedDataCache::deleteCache(QStringLiteral("icon-cache"));
         for (int group = 0; group < KIconLoader::LastGroup; ++group)

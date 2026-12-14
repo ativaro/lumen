@@ -21,6 +21,16 @@ engine's tool server (below).
 - Every connection is checked with `SO_PEERCRED`; one from another user is closed unanswered. The
   binding checks the service's user the same way before it sends anything.
 
+## Managed engine check
+
+`lumen-service engine-package` reads the same selection as the conversation service without
+starting or replacing a running service. A V2 history still selects V2 if its executable disappears.
+The result includes the managed path, version and repair flag. For V2 the client also supplies
+the pinned archive details for supported platforms. Setup checks the archive, then runs
+`lumen-service engine-package verify <file>` before executing the staged program. Only a
+verified executable with the expected version replaces the previous file. The updater still checks
+the program when the installer fingerprint is unchanged. Existing V1-only profiles stay on V1.
+
 ## Protocol
 
 One JSON request per connection, ended by a newline or by the client closing its sending side; one
@@ -171,10 +181,10 @@ once the session is known.
 `model` and the view's `engine`, `store`, `policy` and `texts` answers `{"event":"memory","notice":…}`
 lines and last `{"event":"end"}`. Each view learns one turn after the other, at most four waiting;
 closing the connection ends it. Locally, the view's engine names its configuration (`GET /config`); under
-a local-only policy the model's provider must be confirmed at a loopback address (as for a turn) before
-any of its credentials (`opencode/auth.json` of the view's data folder) is copied into a private
-profile in the view's `TMPDIR` (0700: the learning skill, `event.json`, the provider's credentials, an
-engine configuration that allows only the skill and `lumen_learning_*`); a learning turn there (60 s)
+a local-only policy the model's provider must be confirmed at a loopback address (as for a turn) before use. OpenCode 2 uses the same account and model in a temporary learning session
+with its own configuration and limited tools. The service removes this session when done
+and cleans up interrupted sessions on restart. The older engine uses a private temporary
+profile. A learning turn (60 s)
 lets the model read the event and submit at most three candidates, which the memory applies under its
 current consent and revision. With account memory the server learns (`/bridge/memory-learning`, 4 s;
 its receipt every two seconds for up to a minute). `lumen-service learning-mcp <event.json>` serves the

@@ -6,8 +6,8 @@ import sys
 from types import SimpleNamespace
 from urllib.parse import quote
 
-from PySide6.QtCore import QLockFile, QProcess, QSettings, QSize, QStandardPaths, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon
+from PySide6.QtCore import QLockFile, QProcess, QSettings, QSize, QStandardPaths, QTimer
+from PySide6.QtGui import QIcon
 from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
     QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QProgressBar,
@@ -132,15 +132,17 @@ class SetupDialog(QDialog):
 
     def build_engine(self):
         page = self.page()
-        page.addWidget(text(tr('OpenCode arbeitet im Hintergrund. Vorhandene Anbieter und Zugangsdaten werden übernommen. '
-            'Die Prüfung lädt die Modellliste und sendet keinen Gesprächsinhalt an einen KI-Anbieter.')))
+        page.addWidget(text(tr('Die Prüfung lädt die Modellliste. Deine Gesprächsinhalte bleiben dabei auf diesem Gerät.')))
         self.engine_status = text(tr('Noch nicht geprüft.')); page.addWidget(self.engine_status)
-        self.check_engine = button(tr('Anbindung prüfen und Modelle laden'), self.load_engine); page.addWidget(self.check_engine)
-        self.repair_engine = button(tr('Kompatible Engine einrichten · ca. 61 MB'), self.install_engine)
+        checks = QHBoxLayout()
+        self.check_engine = button(tr('Anbindung prüfen und Modelle laden'), self.load_engine)
+        checks.addWidget(self.check_engine, 1)
+        page.addLayout(checks)
+        self.repair_engine = button(tr('Kompatible Engine einrichten'), self.install_engine)
         self.repair_engine.hide(); page.addWidget(self.repair_engine)
         self.copy_diagnostic = button(tr('Diagnose kopieren'), self.copy_engine_diagnostic)
         self.copy_diagnostic.setToolTip(tr('Kopiert technische Angaben ohne Schlüssel, Zugangsdaten oder Gesprächsinhalte.'))
-        page.addWidget(self.copy_diagnostic)
+        checks.addWidget(self.copy_diagnostic)
         self.models = QComboBox(); self.models.setAccessibleName(tr('Modell für Lumen'))
         self.models.setMinimumContentsLength(15); self.models.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.models.addItem(tr('Modelle noch nicht geladen'), '')
@@ -150,8 +152,14 @@ class SetupDialog(QDialog):
         page.addWidget(self.model_summary)
         self.model_details = Details(tr('Modell anpassen')); page.addWidget(self.model_details)
         form = QFormLayout(); form.addRow(tr('Modell'), self.models); self.model_details.content.addLayout(form)
-        toggle = button(tr('Weiteren Anbieter verbinden …'), lambda: self.auth_box.setVisible(toggle.isChecked()))
-        toggle.setCheckable(True); page.addWidget(toggle); self.auth_toggle = toggle
+        actions = QHBoxLayout()
+        self.login = button(tr('Anbieter verbinden …'), lambda: self.open_account_dialog('login'))
+        self.switch_account = button(tr('Zugang wechseln …'), lambda: self.open_account_dialog('switch'))
+        for action in (self.login, self.switch_account):
+            action.hide(); actions.addWidget(action)
+        toggle = button(tr('API-Schlüssel eingeben'), lambda: self.auth_box.setVisible(toggle.isChecked()))
+        toggle.setCheckable(True); actions.addWidget(toggle); self.auth_toggle = toggle
+        page.addLayout(actions)
         self.auth_box = QWidget(); self.auth_box.hide()
         auth = QVBoxLayout(self.auth_box); auth.setContentsMargins(0, 0, 0, 0); auth.setSpacing(12)
         self.provider = QComboBox(); self.provider.setAccessibleName(tr('Anbieter mit API-Schlüssel'))
@@ -161,11 +169,15 @@ class SetupDialog(QDialog):
         form = QFormLayout(); form.addRow(tr('Anbieter'), self.provider); form.addRow(tr('API-Schlüssel'), self.key); auth.addLayout(form)
         self.connect_provider = button(tr('Zugang speichern'), self.save_auth); self.connect_provider.setEnabled(False)
         auth.addWidget(self.connect_provider)
-        auth.addWidget(button(tr('Ollama-Cloud-Schlüssel verwalten …'), lambda: QDesktopServices.openUrl(QUrl('https://ollama.com/settings/keys'))))
-        auth.addWidget(text(tr('Schlüssel speichert OpenCode in seinem Benutzerprofil. Bestehende Schlüssel werden nicht angezeigt. '
-            'Andere Anmeldearten können weiterhin über die vorhandene OpenCode-Einrichtung verbunden werden.')))
+        auth.addWidget(text(tr('OpenCode speichert den Schlüssel im Benutzerprofil. Bestehende Schlüssel werden nicht angezeigt.')))
         page.addWidget(self.auth_box)
         page.addStretch()
+
+    def open_account_dialog(self, action):
+        from lumen_service import program
+        opened, _ = QProcess.startDetached(program(), ['engine-auth', action, '--desktop'])
+        self.status.setText(tr('Schließe den Dialog in OpenCode ab und prüfe danach die Anbindung erneut.') if opened
+                            else tr('Der OpenCode-Dialog konnte nicht geöffnet werden.'))
 
     def build_speech(self):
         page = self.page()
@@ -331,6 +343,7 @@ class SetupDialog(QDialog):
 
     def load_engine(self):
         if self.job or self.checking: return
+        self.login.hide(); self.switch_account.hide()
         self.diagnostic_events = []; self.diagnostic_stage = 'engine_start'; self.diagnostic_outcome = 'checking'
         self.connect_provider.setEnabled(False)
         self.checking = True; self.set_busy(True); self.status.setText(tr('Vorhandene KI-Anbindung prüfen …'))
@@ -378,7 +391,11 @@ class SetupDialog(QDialog):
         self.model_summary.setText(summary)
         self.engine_status.setText(tr('Engine erreichbar · Konfiguriert: ') + (', '.join(names) or tr('noch kein Anbieter')) +
             tr('\nZugang und Antwortqualität der Anbieter wurden nicht mit einer Testanfrage geprüft.'))
-        if getattr(self.engine, 'database_source', '') == 'lumen':
+        if getattr(self.engine, 'engine_facts', {}).get('account_actions'):
+            self.login.show(); self.switch_account.show()
+            self.engine_status.setText(self.engine_status.text() + '\n' +
+                tr('OpenCode 2 verwendet ein eigenes Lumen-Profil. Melde dich bei Bedarf hier erneut an.'))
+        elif getattr(self.engine, 'database_source', '') == 'lumen':
             self.engine_status.setText(self.engine_status.text() + '\n' +
                 tr('Lumen verwendet eine eigene Gesprächsdatenbank, weil die bisherige Datenbank inkompatibel ist. Die bisherigen Daten bleiben erhalten.'))
         self.diagnostic_stage = 'authentication_methods'

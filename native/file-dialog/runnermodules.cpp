@@ -1,3 +1,4 @@
+#include "configsync.h"
 #include <KConfig>
 #include <KConfigGroup>
 #include <KDesktopFile>
@@ -108,7 +109,7 @@ QJsonObject findModule(const QJsonObject &catalog, const QString &id)
 
 QJsonObject commit(Settings &settings, KConfig &changed)
 {
-    if (!changed.sync()) {
+    if (!syncConfigNow(changed)) {
         changed.markAsClean();
         return error("write-failed");
     }

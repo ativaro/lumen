@@ -1,4 +1,5 @@
 // Desktop notification delivery preferences shared by Lumen and the session.
+#include "configsync.h"
 #include "eventsounds.h"
 #include "soundtheme.h"
 #include "volumecontrols.h"
@@ -134,7 +135,7 @@ QJsonObject run(const QStringList &args) {
         if (group.readEntry(field, true) != enabled)
             group.writeEntry(field, enabled, KConfig::Notify);
     }
-    if (!config.sync()) return {{"error","write"}};
+    if (!syncConfigNow(config)) return {{"error","write"}};
     return {{"saved",true}};
 }
 }

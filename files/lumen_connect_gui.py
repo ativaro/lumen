@@ -951,6 +951,7 @@ def open_server_page(page, status, expected=None):
                 "connections": "/?app=settings&section=connections",
                 "provider": "/?app=settings&section=provider",
                 "usage": "/?app=settings&section=provider#tokenverbrauch",
+                "extensions": "/?app=settings&section=extensions",
                 "notifications": "/?app=settings&section=notifications",
                 "backups": "/?app=backups", "devices": "/?app=devices"}[page]
         if page == "devices":
@@ -1277,8 +1278,8 @@ class ConnectionPanel(ConnectionIdentity):
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(self.config["server"] + "\n\n" + t("Das fällt für diesen Desktop weg:", "This desktop loses:") + "\n" + lost)
         dialog.setInformativeText(t(
-            "Lumen an diesem Rechner wird ausgeschaltet und laufende Befehle enden. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
-            "Lumen on this computer is turned off and running commands end. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
+            "„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
+            "“Commands on this computer” is turned off and running commands end. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
         cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
         proceed = dialog.addButton(t("Trennen und Daten behalten", "Disconnect and keep data"), QMessageBox.AcceptRole)
         dialog.setDefaultButton(cancel)

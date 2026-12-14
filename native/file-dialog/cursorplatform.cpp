@@ -1,4 +1,5 @@
 // Native configuration and image codecs for Lumen's cursor settings.
+#include "configsync.h"
 #include <KConfig>
 #include <KConfigGroup>
 #include <QBuffer>
@@ -121,7 +122,7 @@ QJsonObject run(const QJsonObject& req) {
         if (inheritSize) local.deleteEntry("cursorSize", KConfig::Notify);
         else local.writeEntry("cursorSize", size, KConfig::Notify);
     }
-    if (!userConfig.sync()) return error("write");
+    if (!syncConfigNow(userConfig)) return error("write");
     config.reparseConfiguration();
     userConfig.reparseConfiguration();
     const auto updated = state(mouse, local);

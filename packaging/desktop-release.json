@@ -1,6 +1,8 @@
 {
-  "version": "1.2.0-262",
+  "version": "1.2.0-263",
   "changes": [
+    "Auf Linux x86_64 installiert der Lumen-Updater OpenCode 2.4.6 über „KI-Engine“. Alte Gespräche bleiben lesbar. Verbinde deinen Anbieter in „Lumen einrichten“ und beginne ein neues Gespräch.",
+    "On Linux x86_64, Lumen Updater installs OpenCode 2.4.6 through AI engine. Older chats remain readable. Connect your provider in Lumen Setup and start a new conversation.",
     "Im Verbindungsdialog zeigt der Desktop jetzt deine Rolle auf dem verbundenen Server an. Das ist nur eine Anzeige: Rechte ändern sich dadurch nicht. Ist die Rolle nicht bekannt, steht dort ein Hinweis mit Link zum Konto im Browser.",
     "In the connection dialog the desktop now shows your role on the connected server. It is display only and changes no permissions. When the role is not known, a note links to your account in the browser.",
     "Die Einstellungen sind wie im Web geordnet: Ich, Lumen, Verbindungen und Geräte, Daten und Sicherung und Dieser Desktop. Alles Bisherige bleibt erreichbar; die Suche und die Hilfe nennen die neuen Wege.",

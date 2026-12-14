@@ -875,3 +875,154 @@ async fn group_reap_ends_the_tools_of_the_engine() {
         .args(["-KILL", &tool.to_string()])
         .status();
 }
+
+#[tokio::test]
+async fn a_web_page_is_not_an_engine_health_check() {
+    // An engine with a different API may serve its web app on unknown GET routes.
+    let address = engine(Arc::new(|_| {
+        Reply::Raw(200, "text/html; charset=utf-8", b"<!doctype html>".to_vec())
+    }))
+    .await;
+    assert!(!client(&address).health(Duration::from_secs(1)).await);
+}
+
+#[tokio::test]
+async fn v2_uses_one_bound_prompt_and_waits_for_idle() {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = sent.clone();
+    let addr=engine(Arc::new(move |r|{
+        let data=match (r.method.as_str(),r.target.as_str()) {
+            ("GET","/api/session/s")=>json!({"id":"s","agent":"build","model":{"providerID":"p","id":"m"}}),
+            ("PUT","/api/experimental/session/s/instructions/entries/lumen")=>{
+                assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(),json!({"value":"private rules"}));
+                Value::Null
+            }
+            ("POST","/api/session/s/prompt")=>{
+                count.fetch_add(1,Ordering::SeqCst);
+                assert_eq!(serde_json::from_str::<Value>(&r.body).unwrap(),json!({"text":"hello","id":"msg_01","files":[]}));
+                json!({"sessionID":"s","id":"msg_01"})
+            }
+            ("GET","/api/session/s/message?order=desc&limit=200")=>json!([
+                {"id":"idle","type":"idle","outcome":"succeeded","time":{"created":32}},
+                {"id":"a","type":"assistant","content":[{"type":"text","text":"hello there"}],"finish":"stop","time":{"created":30}},
+                {"id":"msg_01","type":"user","text":"hello","time":{"created":29}}
+            ]),
+            _=>panic!("unexpected request: {}",r.target)
+        };
+        Reply::Json(json!({"data":data}))
+    })).await;
+    let engine = client(&addr).into_v2();
+    let mut payload = json!({"messageID":"msg_01","agent":"build","system":"private rules",
+        "model":{"providerID":"p","modelID":"wrong"},"parts":[{"type":"text","text":"hello"}]});
+    assert!(engine.prompt("s", payload.clone()).await.is_err());
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    payload["model"]["modelID"] = json!("m");
+    let answer = response(
+        &engine,
+        "s",
+        payload,
+        Instant::now() + Duration::from_secs(2),
+        true,
+        &Watch::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["parts"][0]["text"], "hello there");
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn v2_setup_lists_active_auto_providers_without_selecting_a_model() {
+    let address = engine(Arc::new(|r| {
+        assert_eq!(r.method, "GET");
+        let data = match r.target.as_str() {
+            "/api/integration" => json!([{"id":"unconfigured","name":"Only in catalogue"}]),
+            "/api/provider" => json!([
+                {"id":"openai","activation":"auto"},
+                {"id":"local","activation":"enabled"},
+                {"id":"off","activation":"disabled"},
+                {"id":"future","activation":"unknown"}
+            ]),
+            "/api/model" => json!([{"id":"probe","providerID":"openai","name":"Probe"}]),
+            _ => panic!("unexpected setup request"),
+        };
+        Reply::Json(json!({"data":data}))
+    }))
+    .await;
+    let client = client(&address).into_v2();
+    for path in ["/provider", "/config/providers"] {
+        let answer = client.setup_call(Method::GET, path, None).await.unwrap();
+        let data = answer.json().unwrap();
+        assert_eq!(data["connected"], json!(["openai", "local"]));
+        assert!(data.get("default").is_none());
+        let openai = data["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "openai")
+            .unwrap();
+        assert_eq!(openai["models"]["probe"]["name"], "Probe");
+    }
+}
+
+#[tokio::test]
+async fn v2_resolves_only_one_exact_provider_to_its_own_integration() {
+    let address = engine(Arc::new(|r| {
+        assert_eq!(
+            (r.method.as_str(), r.target.as_str()),
+            ("GET", "/api/provider")
+        );
+        Reply::Json(json!({"data":[
+            {"id":"other","integrationID":"unrelated"},
+            {"id":"chosen","integrationID":"login"},
+            {"id":"local"},
+            {"id":"ambiguous","integrationID":"one"},
+            {"id":"ambiguous","integrationID":"two"}
+        ]}))
+    }))
+    .await;
+    let client = client(&address).into_v2();
+    assert_eq!(
+        client
+            .provider_integration("chosen")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("login")
+    );
+    assert_eq!(client.provider_integration("local").await.unwrap(), None);
+    assert!(client.provider_integration("absent").await.is_err());
+    assert!(client.provider_integration("ambiguous").await.is_err());
+}
+
+#[tokio::test]
+async fn connection_descriptors_use_only_the_public_integration_contract() {
+    let address = engine(Arc::new(|r| {
+        assert_eq!(r.method, "GET");
+        let data = match r.target.as_str() {
+            "/api/integration/first" => json!({"id":"first","connections":[
+                {"type":"credential","method":"key","id":"one"},
+                {"type":"env"},
+                {"type":"credential","method":"oauth","id":"two"},
+                {"type":"credential","method":"key","id":"three"}
+            ]}),
+            "/api/integration/empty" => json!({"id":"empty","connections":[]}),
+            "/api/integration/wrong" => json!({"id":"another","connections":[]}),
+            "/api/integration/missing" => {
+                json!({"id":"missing","connections":[{"type":"credential"}]})
+            }
+            _ => panic!("unexpected request"),
+        };
+        Reply::Json(json!({"data":data}))
+    }))
+    .await;
+    let client = client(&address).into_v2();
+    assert_eq!(
+        client.connection_ids("first").await.unwrap(),
+        ["one", "two", "three"]
+    );
+    assert!(client.connection_ids("empty").await.unwrap().is_empty());
+    for invalid in ["wrong", "missing", ".", "..", ""] {
+        assert!(client.connection_ids(invalid).await.is_err());
+    }
+}

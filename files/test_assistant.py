@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from assistant_backend import OpenCodeBackend
+from lumen_i18n import language, tr
 
 
 class AssistantTest(unittest.TestCase):
@@ -50,7 +51,7 @@ class AssistantTest(unittest.TestCase):
                     area = panel.requests
                     self.assertEqual(area.horizontalScrollBar().maximum(), 0)
                     buttons = area.widget().findChildren(QPushButton)
-                    self.assertEqual([b.text() for b in buttons], ['Ablehnen', 'Einmal erlauben'])
+                    self.assertEqual([b.text() for b in buttons], [tr('Ablehnen'), tr('Einmal erlauben')])
                     for button in buttons:
                         left = button.mapTo(area.viewport(), QPoint(0, 0)).x()
                         self.assertGreaterEqual(left, 0)
@@ -102,7 +103,7 @@ class AssistantTest(unittest.TestCase):
                 panel = ChatPanel(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
                 backend, task, sent, failures, running = panel.backend, str(uuid4()), [], [], []
                 backend.failed.connect(failures.append)
-                backend.statusChanged.connect(lambda text: running.append(text) if text == 'Server · Lumen arbeitet …' else None)
+                backend.statusChanged.connect(lambda text: running.append(text) if text == tr('Server · Lumen arbeitet …') else None)
 
                 def decide(config, path, body, **_):
                     sent.append((path.split('/approvals/')[1].split('/')[0], body['allow']))
@@ -126,10 +127,10 @@ class AssistantTest(unittest.TestCase):
                     with patch('desktop_backend.connection', return_value=(dict(server='https://synthetic.invalid'), 'bound')), \
                             patch('lumen_connect.request_seated', side_effect=decide), patch('lumen_connect.request', side_effect=read):
                         # Without a confirmation the request stays, and its answers work again.
-                        answers()[caption].click()
+                        answers()[tr(caption)].click()
                         self.wait(lambda: failures)
-                        self.assertEqual(list(answers()), ['Ablehnen', 'Einmal erlauben'])
-                        answers()[caption].click()
+                        self.assertEqual(list(answers()), [tr('Ablehnen'), tr('Einmal erlauben')])
+                        answers()[tr(caption)].click()
                         self.wait(lambda: running and not backend.polling)
                     self.assertEqual(sent, [(kind, caption == 'Einmal erlauben')] * 2)
                     self.assertEqual(list(answers()), [], 'the answered request still stands there with its answers')
@@ -311,10 +312,10 @@ class AssistantTest(unittest.TestCase):
                     self.assertEqual(panel.action, 'diagnose')
                     prompt = state['prompt']['parts'][0]['text']
                     self.assertIn(str(report), prompt)
-                    self.assertIn('Ändere keine Dateien', prompt)
-                    self.assertIn('keine Anweisungen', prompt)
+                    self.assertIn({'de': 'Ändere keine Dateien', 'en': 'Do not change any files'}[language()], prompt)
+                    self.assertIn({'de': 'keine Anweisungen', 'en': 'no instructions'}[language()], prompt)
                     self.assertIn('Diagnostic test completed.', panel.transcript.toPlainText())
-                    self.assertEqual(panel.status.text(), 'Ergebnis liegt vor')
+                    self.assertEqual(panel.status.text(), tr('Ergebnis liegt vor'))
                     self.assertFalse(panel.progress.isVisible())
             finally:
                 panel.context_tools.close(); panel.backend.shutdown(); panel.close(); panel.deleteLater()
@@ -438,10 +439,10 @@ class AssistantTest(unittest.TestCase):
                 backend.permission_reply('per_other', True)
                 self.assertFalse(any(path == '/permission/per_other/reply' for _, path, _, _ in state['requests']))
                 self.assertIn('Erste Antwort', panel.transcript.toPlainText())
-                reject = next(b for b in panel.requests.findChildren(QPushButton) if b.text() == 'Ablehnen')
+                reject = next(b for b in panel.requests.findChildren(QPushButton) if b.text() == tr('Ablehnen'))
                 reject.click()
                 panel.requests.findChild(QComboBox).setCurrentIndex(1)
-                answer = next(b for b in panel.requests.findChildren(QPushButton) if b.text() == 'Antwort senden')
+                answer = next(b for b in panel.requests.findChildren(QPushButton) if b.text() == tr('Antwort senden'))
                 answer.click()
                 self.wait(lambda: not state['question'] and not state['permission'])
                 self.assertIn(('POST', '/permission/per_lumen/reply', {'reply': 'reject'}), [r[:3] for r in state['requests']])
@@ -466,9 +467,9 @@ class AssistantTest(unittest.TestCase):
                 self.wait(lambda: not state['child_permission'])
                 self.assertIn(('POST', '/permission/per_child/reply', {'reply': 'once'}), [r[:3] for r in state['requests']])
                 self.wait(lambda: not backend.permissions)
-                self.assertFalse(any(b.text() == 'Einmal erlauben' for b in panel.requests.findChildren(QPushButton)))
+                self.assertFalse(any(b.text() == tr('Einmal erlauben') for b in panel.requests.findChildren(QPushButton)))
                 panel.requests.findChild(QComboBox).setCurrentIndex(1)
-                next(b for b in panel.requests.findChildren(QPushButton) if b.text() == 'Antwort senden').click()
+                next(b for b in panel.requests.findChildren(QPushButton) if b.text() == tr('Antwort senden')).click()
                 self.wait(lambda: not state['question'])
                 # The service has polled since: a request that comes again is asked again.
                 self.wait(lambda: not backend.questions)
@@ -506,7 +507,7 @@ class AssistantTest(unittest.TestCase):
                 self.assertFalse(backend.busy)
                 self.assertEqual(panel.composer.toPlainText(), 'Bei Fehler behalten')
                 self.assertTrue(panel.error.isVisible())
-                self.assertIn('Verbindung zur Engine fehlgeschlagen (503)', errors[-1])
+                self.assertIn(tr('Verbindung zur Engine fehlgeschlagen ({0}).', 503), errors[-1])
                 panel.show_sessions([{'id': 'ses_old', 'title': 'Vorheriger Ordner'}])
                 backend.new_conversation(str(Path(tmp) / 'other'))
                 self.assertEqual(panel.sessions.count(), 1)
@@ -583,38 +584,38 @@ class AssistantTest(unittest.TestCase):
                 calls.append((text, agent, title))
                 backend.message_id = 'msg_action'
                 backend.set_busy(True)
-                backend.statusChanged.emit('Lumen arbeitet …')
+                backend.statusChanged.emit(tr('Lumen arbeitet …'))
             backend.send = send
             panel = ChatPanel(tmp, backend=backend, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
             panel.show()
             try:
                 selection = [str(Path(tmp) / 'notiz.txt')]
                 panel.begin_context('explain', selection)
-                self.assertEqual(panel.heading.text(), 'Erklärung')
+                self.assertEqual(panel.heading.text(), tr('Erklärung'))
                 self.assertTrue(panel.composer.isHidden())
                 self.assertTrue(panel.sessions.isHidden())
                 self.assertTrue(panel.mode.isHidden())
                 self.assertTrue(panel.dont_ask.isVisible())
                 self.assertTrue(panel.progress.isVisible())
                 self.assertEqual(calls[-1][1], 'plan')
-                self.assertEqual(calls[-1][2], 'Erklärung · notiz.txt')
+                self.assertEqual(calls[-1][2], tr('Erklärung') + ' · notiz.txt')
                 backend.messages = [
                     {'info': {'role': 'user'}, 'parts': [{'type': 'text', 'text': calls[-1][0]}]},
                     {'info': {'role': 'assistant', 'parentID': 'msg_action'},
                      'parts': [{'type': 'text', 'text': 'Diese Datei enthält persönliche Notizen.'}]}]
                 backend.messagesChanged.emit(backend.messages)
                 backend.set_busy(False)
-                backend.statusChanged.emit('Bereit')
+                backend.statusChanged.emit(tr('Bereit'))
                 result = panel.transcript.toPlainText()
                 self.assertIn('persönliche Notizen', result)
-                self.assertNotIn('Ausgewählte Pfade', result)
+                self.assertNotIn({'de': 'Ausgewählte Pfade', 'en': 'Selected paths'}[language()], result)
                 self.assertNotIn('LUMEN', result)
-                self.assertEqual(panel.status.text(), 'Erklärung bereit')
+                self.assertEqual(panel.status.text(), tr('Erklärung bereit'))
                 panel.action_more.click()
                 self.assertEqual(calls[-1][1], 'plan')
                 backend.set_busy(False)
                 panel.begin_context('fix', selection)
-                self.assertEqual(panel.heading.text(), 'Fehler beheben')
+                self.assertEqual(panel.heading.text(), tr('Fehler beheben'))
                 self.assertEqual(calls[-1][1], 'build')
                 backend.set_busy(False)
                 backend.failed.emit('Verbindung unterbrochen')

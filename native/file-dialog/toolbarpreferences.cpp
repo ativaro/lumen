@@ -1,4 +1,5 @@
 // Commit the selected fields together using the session's KConfig policies.
+#include "configsync.h"
 #include "toolbarpreferences.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -69,7 +70,7 @@ QJsonObject toolbarPreferences(const QStringList &args)
         else
             group.writeEntry(field.key, patch[field.name].toString(), KConfig::Notify);
     }
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return {{"error", "write"}};
     config.reparseConfiguration();
     result = snapshot(config);

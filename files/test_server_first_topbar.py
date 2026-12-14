@@ -73,7 +73,9 @@ class TopbarTest(Pairing, unittest.TestCase):
                 # The conversation stays where she put it, and the refusal says how to go on.
                 self.assertEqual(controller.execution, 'local')
                 self.assertEqual(len(failures), 1)
-                self.assertIn('„Lumen Server · Textgespräch“', failures[0])
+                self.assertEqual(failures[0], tr(
+                    'Servernotizen bitte in einem Servergespräch verwenden. '
+                    'Dazu unter „Ausführung“ „Lumen Server · Textgespräch“ wählen.'))
                 self.assertEqual(controller.query, 'Zusammenfassen')
             finally:
                 controller.shutdown()

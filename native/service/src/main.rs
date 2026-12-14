@@ -642,6 +642,37 @@ fn report(done: Result<(), String>) -> ExitCode {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [option, verify, file] = arguments.as_slice()
+        && option == "engine-package"
+        && verify == "verify"
+    {
+        return if engine::check_candidate(Path::new(file)).is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if let [option] = arguments.as_slice()
+        && option == "engine-package"
+    {
+        let env = ["HOME", "XDG_DATA_HOME", "LUMEN_OPENCODE_BIN"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+            .collect();
+        println!("{}", engine::package(&env));
+        return ExitCode::SUCCESS;
+    }
+    if let [command, rest @ ..] = &arguments[..]
+        && command == "engine-auth"
+    {
+        return match rest {
+            [action] => report(engine::auth(action.to_str().unwrap_or_default(), false)),
+            [action, flag] if flag == "--desktop" => {
+                report(engine::auth(action.to_str().unwrap_or_default(), true))
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
     if let [command, event] = &arguments[..]
         && command == "learning-mcp"
     {

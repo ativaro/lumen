@@ -250,9 +250,13 @@ def check():
     rows = [dict(id='lumen', title=tr('Lumen und alle Apps'), detail=tr('Files, Suche, Panels, Themes und Integrationen'),
                  pending=not bundle_current, fingerprint=revision, optional=False)]
     for key, title, detail, installed, paths in component_definitions():
-        if not installed: continue
+        repair = False
+        if key == 'engine':
+            from lumen_service import engine_package
+            repair = engine_package()['repair']
+        if not installed and not repair: continue
         stamp = fingerprint(source, paths)
-        rows.append(dict(id=key, title=title, detail=detail, pending=saved.get(key)!=stamp,
+        rows.append(dict(id=key, title=title, detail=detail, pending=repair or saved.get(key)!=stamp,
                          fingerprint=stamp, optional=False))
     if shutil.which('pacman'):
         rows.append(dict(id='system', title=tr('Linux-System'), detail=tr('Alle Systempakete über die Paketverwaltung'), pending=True, optional=True))

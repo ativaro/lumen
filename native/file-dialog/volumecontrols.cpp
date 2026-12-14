@@ -1,3 +1,4 @@
+#include "configsync.h"
 #include "volumecontrols.h"
 #include "eventsounds.h"
 #include <KConfigGroup>
@@ -113,7 +114,7 @@ QJsonObject volumeControls(const QStringList &args)
             if (values[it.key()] != next)
                 group.writeEntry(it.key(), next.toVariant(), KConfig::Notify);
         }
-        if (!config->sync())
+        if (!syncConfigNow(*config))
             return {{"error", "write"}};
         config->reparseConfiguration();
         for (auto it = delta.begin(); it != delta.end(); ++it) {

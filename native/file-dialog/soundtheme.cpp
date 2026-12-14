@@ -1,4 +1,5 @@
 // The two desktop-wide settings consumed by KNotifications are stored in kdeglobals.
+#include "configsync.h"
 #include "soundtheme.h"
 #include "eventsounds.h"
 #include <KConfig>
@@ -114,7 +115,7 @@ QJsonObject soundTheme(const QStringList &args)
             if (themeChanged)
                 group.writeEntry("Theme", args[3], KConfig::Notify);
         }
-        if (!config.sync())
+        if (!syncConfigNow(config))
             return {{"error", "write"}};
         config.reparseConfiguration();
     }

@@ -1,4 +1,5 @@
 // Read the same component and Event/<id> groups used by desktop notification clients.
+#include "configsync.h"
 #include "eventsounds.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -161,7 +162,7 @@ QJsonObject change(KConfig &config, const QString &service, const QString &id, c
         if (sound != event.sound)
             group.writeEntry("Sound", sound);
     }
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return error("write");
     auto refresh = QDBusMessage::createSignal("/Config", "org.kde.knotification", "reparseConfiguration");
     refresh << service;

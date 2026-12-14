@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "configsync.h"
 #include "windowplacements.h"
 
 #include <KConfig>
@@ -143,7 +144,7 @@ QJsonObject windowPlacements(const QStringList &args)
     if (!rows.isArray() || rows.toArray().size() > 128 || raw.size() > 65536) return error("invalid");
     auto group = config.group("Script-lumen-window-placement");
     group.writeEntry("Placements", QString::fromUtf8(raw));
-    if (!config.sync()) return error("write");
+    if (!syncConfigNow(config)) return error("write");
     config.reparseConfiguration();
     view = configuration(config);
     if (view["rows"] != rows) return error("changed");

@@ -1,7 +1,7 @@
 # Maintainer: Lumen
 pkgname=lumen
 pkgver=1.2.0
-pkgrel=262
+pkgrel=263
 pkgdesc="Lumen — AI desktop for CachyOS with files, tasks, knowledge and workflows"
 provides=('opencode-lumen')
 # No automatic conflict removal: the legacy package's uninstall script deletes reports.
@@ -12,8 +12,8 @@ arch=('x86_64' 'aarch64')
 options=('!lto')
 url="https://github.com/ativaro/lumen"
 license=('GPL-3.0-only' 'MIT' 'Apache-2.0' 'ISC' 'BSD-2-Clause' 'BSD-3-Clause' 'Unicode-3.0' 'Zlib' 'OFL-1.1')
-depends=('bash' 'git' 'python3' 'pyside6' 'python-gobject' 'python-pillow' 'python-markdown-it-py' 'openssl' 'layer-shell-qt' 'libdbusmenu-glib' 'qt6-declarative' 'kirigami' 'plasma-workspace' 'union' 'kitemmodels' 'kwindowsystem' 'kglobalaccel' 'kconfig' 'krunner' 'kservice' 'kio' 'ki18n' 'kdnssd' 'kxmlgui' 'kcmutils' 'kcolorscheme' 'kdecoration' 'kiconthemes' 'ksvg' 'fontconfig' 'libxkbcommon' 'libcanberra' 'gtk3' 'gsettings-desktop-schemas' 'libarchive' 'qt6-svg' 'libxcursor' 'libx11' 'libxrandr' 'sqlite' 'dbus' 'udisks2' 'libnm>=1.40' 'systemd' 'gst-plugins-good' 'gst-plugin-pipewire' 'ffmpeg' 'xdg-desktop-portal-kde')
-makedepends=('gcc' 'pkgconf' 'make' 'qt6-base' 'cmake' 'layer-shell-qt' 'libdbusmenu-glib' 'qt6-declarative' 'rust')
+depends=('bash' 'git' 'python3' 'pyside6' 'python-gobject' 'python-pillow' 'python-markdown-it-py' 'openssl' 'layer-shell-qt' 'libdbusmenu-glib' 'qt6-declarative' 'kirigami' 'plasma-workspace' 'konsole' 'union' 'kitemmodels' 'kwindowsystem' 'kglobalaccel' 'kconfig' 'krunner' 'kservice' 'kio' 'ki18n' 'kdnssd' 'kxmlgui' 'kcmutils' 'kcolorscheme' 'kdecoration' 'kiconthemes' 'ksvg' 'fontconfig' 'libxkbcommon' 'libcanberra' 'gtk3' 'gsettings-desktop-schemas' 'libarchive' 'qt6-svg' 'libxcursor' 'libx11' 'libxrandr' 'sqlite' 'dbus' 'udisks2' 'libnm>=1.40' 'systemd' 'gst-plugins-good' 'gst-plugin-pipewire' 'ffmpeg' 'xdg-desktop-portal-kde')
+makedepends=('gcc' 'pkgconf' 'make' 'qt6-base' 'cmake' 'layer-shell-qt' 'libdbusmenu-glib' 'qt6-declarative' 'rust>=1.92')
 # OpenCode may be installed through its own installer. Native files/tasks remain
 # useful without inference; the app explains a missing engine when AI is requested.
 optdepends=(

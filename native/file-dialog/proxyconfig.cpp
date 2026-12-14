@@ -1,4 +1,5 @@
 // KConfig storage for lumen-proxy. All settings in one edit are synced together.
+#include "configsync.h"
 #include <KConfig>
 #include <KConfigGroup>
 #include <QCoreApplication>
@@ -54,7 +55,7 @@ QJsonObject run(const QJsonObject& request) {
     }
     for (auto it = patch.begin(); it != patch.end(); ++it)
         group.writeEntry(it.key(), it.value().toString());
-    if (!file.sync())
+    if (!syncConfigNow(file))
         return problem("write");
     file.reparseConfiguration();
     auto result = snapshot(group);

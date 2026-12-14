@@ -102,7 +102,7 @@ def stop_computer():
     try:
         subprocess.run([lumen_service.program(), "computer", "off"], check=True, capture_output=True, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError):
-        print("Lumen an diesem Rechner ließ sich nicht ausschalten.", file=sys.stderr)
+        print("„Befehle auf diesem Rechner“ ließ sich nicht ausschalten.", file=sys.stderr)
 
 
 def save_disconnected(config):

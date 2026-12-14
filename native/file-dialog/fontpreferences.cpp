@@ -1,3 +1,4 @@
+#include "configsync.h"
 #include "fontpreferences.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -90,7 +91,7 @@ QJsonObject fontPreferences(const QStringList &args)
         else if (changes.contains(role.key))
             config.group(role.group).revertToDefault(role.key, KConfig::Notify);
     }
-    if (!config.sync())
+    if (!syncConfigNow(config))
         return {{"error", "write"}};
     config.reparseConfiguration();
     result = snapshot(config);

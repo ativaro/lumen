@@ -214,7 +214,7 @@ class UpdaterTest(unittest.TestCase):
         self.repo.rename(offline)
         with self.assertRaises((ValueError, RuntimeError)) as failed:
             updater.check()
-        self.assertIn('Prüfe die gespeicherte Quelle', str(failed.exception))
+        self.assertIn(updater.tr('Die Update-Quelle wurde nicht gefunden oder der Git-Zugriff fehlt. Prüfe die gespeicherte Quelle.'), str(failed.exception))
         offline.rename(self.repo)
         self.assertEqual(updater.check()['revision'], self.revision)
         self.assertEqual(source.stat().st_ino, old_inode)
@@ -238,7 +238,10 @@ class UpdaterTest(unittest.TestCase):
             self.assertTrue(updater.apply(self.revision,['lumen','engine']))
         self.assertEqual(calls[0][-1],'engine')
         self.assertEqual((self.install/'personal.txt').read_text(),'private')
-        plan=updater.check()
+        # The mock installer recorded success but never created the executable.
+        self.assertTrue(next(row for row in updater.check()['rows'] if row['id']=='engine')['pending'])
+        with patch('lumen_service.engine_package',return_value={'repair':False}):
+            plan=updater.check()
         self.assertFalse(any(row['pending'] for row in plan['rows'] if not row['optional']))
         self.assertTrue(self.events[-2]['message'])
 
@@ -305,6 +308,23 @@ class UpdaterTest(unittest.TestCase):
             with self.assertRaises(ValueError): updater.apply(plan['revision'], ['lumen'])
             install.assert_not_called()
 
+    def test_engine_repair_is_pending_even_with_current_stamp_and_no_executable(self):
+        history = updater.data_root().parent/'opencode/lumen-v2.db'
+        history.parent.mkdir()
+        history.write_bytes(b'history')
+        with patch.dict(os.environ, {'LUMEN_OPENCODE_BIN':''}), patch.object(updater,'component_definitions', DISCOVER):
+            plan=updater.check()
+            row=next(item for item in plan['rows'] if item['id']=='engine')
+            updater.save_json(updater.state_root()/'components.json',{'engine':row['fingerprint']})
+            for old_present in (False, True):
+                if old_present:
+                    old=updater.data_root()/'engine/1.18.34/opencode'
+                    old.parent.mkdir(parents=True)
+                    old.write_bytes(b'old')
+                result=next(item for item in updater.check()['rows'] if item['id']=='engine')
+                self.assertTrue(result['pending'])
+            self.assertEqual(history.read_bytes(),b'history')
+
     def test_optional_components_follow_installed_files(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(updater,'data_root',return_value=Path(tmp)),patch.object(updater.shutil,'which',return_value=None):
             root=Path(tmp)
@@ -338,8 +358,9 @@ class UpdaterTest(unittest.TestCase):
         for name in ('server_notes_app','server_app_session','server_app_window','tools_app','tools_inbox'):
             (self.repo/'files'/f'{name}.py').touch()
         with patch.object(updater,'run') as run:
-            with self.assertRaisesRegex(ValueError,'Server-Apps'):
+            with self.assertRaises(ValueError) as rejected:
                 updater.install_bundle(self.repo,self.revision)
+            self.assertEqual(str(rejected.exception), updater.tr('Dieses Update würde die Server-Apps Inbox oder Notes durch ältere Desktop-Apps ersetzen.'))
             run.assert_not_called()
             (self.repo/'files/tools_inbox.py').unlink()
             updater.install_bundle(self.repo,self.revision)
@@ -370,7 +391,7 @@ class UpdaterTest(unittest.TestCase):
         try:
             result=subprocess.run([sys.executable,updater.__file__,'check'],capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,1)
-            self.assertIn('läuft bereits',json.loads(result.stdout)['error'])
+            self.assertEqual(json.loads(result.stdout)['error'], updater.tr('Eine Update-Prüfung oder Installation läuft bereits.'))
             self.assertFalse((updater.state_root()/'plan.json').exists())
         finally:lock.unlock()
 
@@ -410,7 +431,7 @@ class UpdaterUiTest(unittest.TestCase):
             self.assertFalse(page.install_button.isEnabled())
             page.proc.start('/nonexistent/lumen-test-worker', [])
             self.assertFalse(page.proc.waitForStarted(3000))
-            self.assertIn('gestartet', page.status.text())
+            self.assertEqual(page.status.text(), updater.tr('Das Update-Programm konnte nicht gestartet werden.'))
             self.assertTrue(page.check_button.isEnabled())
         finally:
             page.close()

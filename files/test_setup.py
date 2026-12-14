@@ -9,6 +9,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 import lumen_setup as setup
+from lumen_i18n import language
 
 
 class SetupTest(unittest.TestCase):
@@ -22,11 +23,12 @@ class SetupTest(unittest.TestCase):
     def test_managed_engine_install_is_verified_atomic_and_used_by_lumen(self):
         import tarfile
         from types import SimpleNamespace
-        from lumen_service import engine_info
+        from lumen_service import engine_info, engine_package
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_DATA_HOME':tmp, 'LUMEN_OPENCODE_BIN':''}):
-            ENGINE_VERSION = engine_info()['version']
+            offer = engine_package()
+            ENGINE_VERSION = offer['version']
             opencode_binary = lambda: engine_info()['binary']
-            target = Path(engine_info()['managed']); target.parent.mkdir(parents=True)
+            target = Path(offer['managed']); target.parent.mkdir(parents=True)
             target.write_bytes(b'previous-engine'); target.chmod(0o700)
             def archive(_url, path, checksum, size):
                 self.assertIn('/v'+ENGINE_VERSION+'/', _url)
@@ -36,7 +38,7 @@ class SetupTest(unittest.TestCase):
                     bundle.addfile(info, io.BytesIO(data))
             with patch.object(setup.platform, 'machine', return_value='x86_64'), \
                     patch.object(setup, 'download', side_effect=archive), patch.object(setup, 'report'), \
-                    patch.object(setup.subprocess, 'run', return_value=SimpleNamespace(stdout='wrong')) as version:
+                    patch.object(setup.subprocess, 'run', return_value=SimpleNamespace(stdout='wrong',returncode=0)) as version:
                 with self.assertRaises(ValueError): setup.install_engine()
                 self.assertEqual(target.read_bytes(), b'previous-engine')
                 version.return_value.stdout=ENGINE_VERSION+'\n'; setup.install_engine()
@@ -54,6 +56,41 @@ class SetupTest(unittest.TestCase):
                 self.assertEqual(setup.main(), 0)
                 install.assert_called_once(); packages.assert_called_once_with([])
 
+    def test_managed_v2_repair_rejects_unverified_bytes_before_execution(self):
+        import tarfile
+        from lumen_service import engine_package
+        from setup_diagnostics import version_text
+        self.assertEqual(version_text('opencode v2.4.6\n'), '2.4.6')
+        self.assertEqual(version_text('opencode v2.4.6 private'), 'unavailable')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_DATA_HOME':tmp, 'LUMEN_OPENCODE_BIN':''}):
+            root = Path(tmp)
+            old = root/'lumen/engine/1.18.34/opencode'
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b'previous')
+            history = root/'opencode/lumen-v2.db'
+            history.parent.mkdir()
+            history.write_bytes(b'preserve-me')
+            info = engine_package()
+            target = Path(info['managed'])
+            self.assertNotEqual(old, target)
+            self.assertTrue(info['repair'])
+            if 'x86_64' not in info['assets']:
+                with self.assertRaises(RuntimeError): setup.install_engine()
+                return
+            def invalid(url, path, checksum, size):
+                self.assertIn('/v'+info['version']+'/',url)
+                self.assertEqual([size,checksum],info['assets']['x86_64'][1:])
+                with tarfile.open(path,'w:gz') as bundle:
+                    payload=b'#!/bin/sh\ntouch "$XDG_DATA_HOME/executed"\n'
+                    item=tarfile.TarInfo('opencode');item.size=len(payload)
+                    bundle.addfile(item,io.BytesIO(payload))
+            with patch.object(setup,'download',side_effect=invalid), patch.object(setup,'report'):
+                with self.assertRaises(ValueError): setup.install_engine()
+            self.assertFalse((root/'executed').exists())
+            self.assertFalse(target.exists())
+            self.assertEqual(old.read_bytes(),b'previous')
+            self.assertEqual(history.read_bytes(),b'preserve-me')
+
     def test_engine_setup_preserves_qualified_same_version_build(self):
         from lumen_service import engine_info
         import hashlib
@@ -62,6 +99,7 @@ class SetupTest(unittest.TestCase):
             target=Path(engine_info()['managed']);target.parent.mkdir(parents=True)
             target.write_bytes(b'qualified-engine')
             with patch.object(setup.platform, 'machine', return_value='x86_64'), \
+                    patch('lumen_service.engine_package',return_value=engine_info()), \
                     patch.dict(setup.QUALIFIED_ENGINE_SHA256, {(ENGINE_VERSION,'x86_64'):hashlib.sha256(target.read_bytes()).hexdigest()}), \
                     patch.object(setup, 'download') as download, patch.object(setup, 'report'):
                 setup.install_engine()
@@ -244,6 +282,17 @@ class SetupDialogTest(unittest.TestCase):
                 dialog.load_engine()
                 self.assertEqual(dialog.models.currentData(), 'ollama-cloud/existing')
                 self.assertTrue(all(method == 'GET' for method, _, _ in calls))
+                self.assertTrue(dialog.login.isHidden())
+                dialog.engine.engine_facts = {'account_actions': True}
+                dialog.load_engine()
+                with patch('lumen_service.program', return_value='/test/lumen-service'), \
+                        patch('setup_dialog.QProcess.startDetached', return_value=(True, 42)) as launch:
+                    for action, button in [('login', dialog.login), ('switch', dialog.switch_account)]:
+                        self.assertFalse(button.isHidden())
+                        button.click()
+                        launch.assert_called_with('/test/lumen-service', ['engine-auth', action, '--desktop'])
+                    self.assertEqual(launch.call_count, 2)
+                    self.assertTrue(all(method == 'GET' for method, _, _ in calls))
                 dialog.key.setText('test-only-key'); dialog.connect_provider.click()
                 self.assertEqual([c for c in calls if c[0] == 'PUT'],
                                  [('PUT', '/auth/ollama-cloud', {'type': 'api', 'key': 'test-only-key'})])
@@ -282,7 +331,7 @@ class SetupDialogTest(unittest.TestCase):
                 dialog.loaded_providers(inventory)
                 self.assertEqual(dialog.models.currentData(), '')
                 self.assertFalse(settings.contains('model'))
-                self.assertIn('Wähle ein Modell', dialog.model_summary.text())
+                self.assertIn({'de': 'Wähle ein Modell', 'en': 'Choose a model'}[language()], dialog.model_summary.text())
                 self.assertTrue(dialog.model_details.toggle.isChecked())
                 self.assertEqual(dialog.key.text(), '')
                 dialog.models.setCurrentIndex(dialog.models.findData('opencode/free-a'))
@@ -293,7 +342,7 @@ class SetupDialogTest(unittest.TestCase):
                 inventory['all'][0]['models'] = {}
                 dialog.loaded_providers(inventory)
                 self.assertFalse(dialog.models.isEnabled())
-                self.assertIn('keine verfügbaren Modelle', dialog.status.text())
+                self.assertIn({'de': 'keine verfügbaren Modelle', 'en': 'no available models'}[language()], dialog.status.text())
                 self.assertEqual(settings.value('model'), 'opencode/free-a')
 
     def test_anonymous_catalogue_keeps_saved_choice_and_offers_connection_instead(self):
@@ -317,7 +366,7 @@ class SetupDialogTest(unittest.TestCase):
                 dialog.loaded_providers(inventory)
                 self.assertEqual(settings.value('model'), 'opencode/free')
                 self.assertFalse(dialog.models.isEnabled())
-                self.assertIn('anonyme OpenCode-Zugang', dialog.model_summary.text())
+                self.assertIn({'de': 'anonyme OpenCode-Zugang', 'en': 'Anonymous OpenCode access'}[language()], dialog.model_summary.text())
                 self.assertIn('opencode/free', dialog.model_summary.text())
                 self.assertTrue(dialog.auth_toggle.isChecked())
                 self.assertTrue(dialog.connect_provider.isEnabled())
@@ -346,12 +395,12 @@ class SetupDialogTest(unittest.TestCase):
                 state['config'] = {'provider': {'opencode': {'options': {'baseURL': endpoint}}}}
                 dialog.load_engine(); self.settle(dialog)
                 self.assertEqual(dialog.models.currentData(), 'opencode/free')
-                self.assertNotIn('deaktiviert', dialog.model_summary.text())
+                self.assertNotIn({'de': 'deaktiviert', 'en': 'disabled'}[language()], dialog.model_summary.text())
                 self.assertEqual(settings.value('model'), 'opencode/free')
             state['config'] = {}
             dialog.load_engine(); self.settle(dialog)
             self.assertFalse(dialog.models.isEnabled())
-            self.assertIn('deaktiviert', dialog.model_summary.text())
+            self.assertIn({'de': 'deaktiviert', 'en': 'disabled'}[language()], dialog.model_summary.text())
             self.assertEqual(settings.value('model'), 'opencode/free')
 
     def test_direct_model_setup_loads_automatically_and_keeps_engine_choice(self):
@@ -377,7 +426,7 @@ class SetupDialogTest(unittest.TestCase):
             dialog.models.setCurrentIndex(dialog.models.findData('opencode/free'))
             dialog.models.activated.emit(dialog.models.currentIndex())
             self.assertEqual(settings.value('model'), 'opencode/free')
-            self.assertIn('Dein Modell', dialog.model_summary.text())
+            self.assertIn({'de': 'Dein Modell', 'en': 'Your model'}[language()], dialog.model_summary.text())
 
     def test_shareable_diagnostic_copies_metadata_without_credentials(self):
         import json
@@ -463,7 +512,7 @@ class SetupDialogTest(unittest.TestCase):
                     report = json.loads(QApplication.clipboard().text())
                     self.assertEqual(report['startup']['outcome'], 'unavailable')
                     if unreadable: self.assertEqual(report['code_fingerprint'], 'unavailable')
-                    self.assertIn('Diagnose kopiert', dialog.status.text())
+                    self.assertIn({'de': 'Diagnose kopiert', 'en': 'Diagnostics copied'}[language()], dialog.status.text())
                     self.assertTrue(dialog.copy_diagnostic.isEnabled())
             QApplication.clipboard().clear()
 
@@ -514,7 +563,7 @@ class SetupDialogTest(unittest.TestCase):
                 while dialog.diagnostic_process and time.monotonic()<deadline: QTest.qWait(10)
                 self.assertIsNone(dialog.diagnostic_process)
                 self.assertTrue(dialog.copy_diagnostic.isEnabled())
-                self.assertNotIn('wird erstellt', dialog.status.text())
+                self.assertNotIn({'de': 'wird erstellt', 'en': 'Preparing technical diagnostics'}[language()], dialog.status.text())
             with patch.dict(os.environ, {'LUMEN_OPENCODE_BIN': str(binary)}), \
                     patch.object(sys, 'excepthook') as errors:
                 with patch('setup_diagnostics.build_report', side_effect=RuntimeError('PRIVATE_CREDENTIAL')):
@@ -522,14 +571,14 @@ class SetupDialogTest(unittest.TestCase):
                 raw = QApplication.clipboard().text()
                 self.assertEqual(json.loads(raw)['diagnostic_error'], 'RuntimeError')
                 self.assertNotIn('PRIVATE_CREDENTIAL', raw)
-                self.assertIn('Unvollständige Diagnose', dialog.status.text())
+                self.assertIn({'de': 'Unvollständige Diagnose', 'en': 'Incomplete diagnostics'}[language()], dialog.status.text())
                 with patch('setup_dialog.QApplication.clipboard') as clipboard:
                     clipboard.return_value.setText.side_effect = RuntimeError('clipboard unavailable')
                     copy()
-                    self.assertIn('konnte nicht kopiert', dialog.status.text())
+                    self.assertIn({'de': 'konnte nicht kopiert', 'en': 'could not be copied'}[language()], dialog.status.text())
                 copy()
                 self.assertEqual(json.loads(QApplication.clipboard().text())['engine_version'], '1.18.34')
-                self.assertIn('Diagnose kopiert', dialog.status.text())
+                self.assertIn({'de': 'Diagnose kopiert', 'en': 'Diagnostics copied'}[language()], dialog.status.text())
                 errors.assert_not_called()
             QApplication.clipboard().clear()
 
@@ -559,7 +608,7 @@ class SetupDialogTest(unittest.TestCase):
                 self.assertEqual(report['startup']['exit_code'], 23)
                 self.assertEqual(report['startup']['hint'], 'invalid_config')
                 self.assertGreater(report['startup']['captured_bytes'], 0)
-                self.assertIn('Konfiguration', dialog.status.text())
+                self.assertIn({'de': 'Konfiguration', 'en': 'configuration'}[language()], dialog.status.text())
                 self.assertNotIn(secret, raw); self.assertNotIn('/private', raw); self.assertNotIn(tmp, raw)
                 binary.write_text('#!' + sys.executable + '\nimport os,signal\nos.kill(os.getpid(), signal.SIGKILL)\n')
                 dialog.load_engine(); wait()
@@ -602,7 +651,7 @@ class SetupDialogTest(unittest.TestCase):
                 dialog.key.setText('test-only-secret')
                 for raw in (b'<html>OpenCode</html>', b'null', b'', b'{broken'):
                     state['response'] = raw; dialog.load_engine(); wait()
-                    self.assertIn('API-Daten', dialog.status.text())
+                    self.assertIn({'de': 'API-Daten', 'en': 'API data'}[language()], dialog.status.text())
                     self.assertEqual(dialog.diagnostic_events[-1]['http'],200)
                     self.assertEqual(dialog.diagnostic_outcome,'failed')
                     self.assertEqual(dialog.diagnostic_stage,'provider_list')
@@ -623,12 +672,12 @@ class SetupDialogTest(unittest.TestCase):
                 self.assertTrue(dialog.repair_engine.isHidden())
                 self.assertEqual(dialog.models.currentData(), '')
                 self.assertFalse(dialog.settings.contains('model'))
-                self.assertIn('Wähle ein Modell', dialog.model_summary.text())
+                self.assertIn({'de': 'Wähle ein Modell', 'en': 'Choose a model'}[language()], dialog.model_summary.text())
                 dialog.models.setCurrentIndex(dialog.models.findData('example/test'))
                 dialog.connect_provider.click(); wait()
                 self.assertEqual(dialog.key.text(), 'test-only-secret')
                 self.assertNotIn('test-only-secret', dialog.status.text())
-                self.assertIn('Zugang konnte nicht gespeichert', dialog.status.text())
+                self.assertIn({'de': 'Zugang konnte nicht gespeichert', 'en': 'Credentials could not be saved'}[language()], dialog.status.text())
                 # Empty 204 is a valid success, unlike an empty 200 response.
                 state.update(auth_code=204, auth_response=b'')
                 dialog.load_engine(); wait(); dialog.connect_provider.click(); wait()
@@ -749,7 +798,7 @@ class SetupDialogTest(unittest.TestCase):
             dialog.next.click()
             self.assertFalse(settings.value('setupCompleted', False, type=bool))
             self.assertEqual(options(Store()), {'enabled': True, 'learn': False, 'solutions': True, 'automatic': True})
-            self.assertIn('anderen Fenster', dialog.status.text())
+            self.assertIn({'de': 'anderen Fenster', 'en': 'another window'}[language()], dialog.status.text())
             dialog.reject(); dialog.deleteLater()
 
     def test_microphone_test_uses_shared_process_flow_without_sending(self):

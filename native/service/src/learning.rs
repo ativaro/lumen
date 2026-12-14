@@ -5,6 +5,7 @@
 //! authorized event, submits at most three evidenced candidates, and the memory applies them under
 //! its current consent and revision (`recall::Memory::apply`). With account memory the paired
 //! server learns instead. Each view learns one event after the other, at most four waiting.
+pub(crate) mod session;
 use crate::engine::{Engines, Spec};
 use crate::notebook::python::{self, Py};
 use crate::notebook::{self, Env, Store};
@@ -728,7 +729,9 @@ pub fn profile(
         .cloned()
         .unwrap_or_else(|| format!("{home}/.local/share"));
     let auth = Path::new(&data).join("opencode/auth.json");
-    if auth.is_file() {
+    // Never import a different account into an isolated V2 learning turn.
+    if Path::new(&crate::engine::binary(vars)) != crate::engine::managed_v2(vars) && auth.is_file()
+    {
         let credentials =
             python::loads(&std::fs::read_to_string(&auth).map_err(|e| e.to_string())?)
                 .ok_or("invalid credentials")?;
@@ -787,6 +790,7 @@ fn program() -> PathBuf {
 
 /// What a finished turn left for learning.
 pub struct Event {
+    pub original: Option<String>,
     pub text: String,
     pub directory: String,
     pub source: String,
@@ -1010,13 +1014,12 @@ async fn local(
     lost: &Rc<Cell<bool>>,
 ) -> Option<Result<i64, ()>> {
     let view_env = crate::engine::strings(&request["engine"]["env"]).unwrap_or_default();
-    let folder = match temporary(&view_env) {
-        Ok(folder) => folder,
-        Err(_) => return Some(Err(())),
-    };
     let outcome = async {
         let spec = Spec::of(request, t).map_err(|_| ())?;
         let engine = engines.get(&spec, t).await.map_err(|_| ())?;
+        if engine.client.is_v2() != event.original.is_some() {
+            return Err(());
+        }
         let config = crate::turn::ask(&engine, engine.client.config(), t).await.map_err(|_| ())?;
         let prepared = event.prepared.clone();
         let fresh = blocking(request, move |store, ctx| {
@@ -1036,8 +1039,7 @@ async fn local(
             if !model.contains('/') {
                 return Err(());
             }
-            // The provider must be confirmed at a loopback address before any of its
-            // credentials is copied into the learning profile.
+            // Confirm loopback before allowing the learner to use the model.
             let check = json!({"policy": policy, "model": model, "background": false});
             crate::turn::model(&engine, &check, t).await.map_err(|_| ())?;
         }
@@ -1052,14 +1054,34 @@ async fn local(
             ("store", Py::str(request["store"].as_str().map_or("", |s| s.trim_end_matches("/lumen.sqlite3")))),
             ("stamp", get(&event.prepared, "stamp").cloned().unwrap_or(Py::None)),
         ]);
-        let environment = profile(&folder.0, &config, &model, &learning_event, &view_env, &program())
+        let temporary_dir;
+        let lease;
+        let folder = if let Some(original) = event.original.as_deref() {
+            // Reuse only the original model and account. The learner rechecks
+            // the account on its own connection before it submits anything.
+            let row = crate::turn::ask(&engine, engine.client.session(original), t).await.map_err(|_| ())?;
+            let provider = row["model"]["providerID"].as_str().ok_or(())?;
+            let name = row["model"]["id"].as_str().ok_or(())?;
+            let selected = format!("{provider}/{name}");
+            if policy["privacy"] == "local" && selected != model {
+                return Err(());
+            }
+            model = selected;
+            lease = Some(session::Lease::create(&view_env).map_err(|_| ())?);
+            &lease.as_ref().ok_or(())?.path
+        } else {
+            lease = None;
+            temporary_dir = temporary(&view_env).map_err(|_| ())?;
+            &temporary_dir.0
+        };
+        let environment = profile(folder, &config, &model, &learning_event, &view_env, &program())
             .map_err(|_| ())?;
         let turn = json!({"message": format!("msg_{}", Env::default().uuid4()), "session": "",
             "text": PROMPT, "agent": "build", "title": null, "proposal": true, "learning": true,
             "project_task": false, "web_research": false, "screen_guidance": false, "read_only": true,
             "background": false, "presentation": false, "rich_results": false, "context_data": null,
             "files": [], "screen_image": null, "model": model, "auto_approve": false,
-            "engine": {"directory": folder.0, "env": request["engine"]["env"], "project_config": false,
+            "engine": {"directory": folder, "env": request["engine"]["env"], "project_config": false,
                 "research": false, "environment": environment},
             "store": request["store"], "policy": policy, "texts": request["texts"]});
         let (sink, _) = tokio::sync::mpsc::unbounded_channel();
@@ -1073,16 +1095,23 @@ async fn local(
                 cancel.set(true);
             })
         };
-        let end = crate::turn::run(engines, &turn, t, &sink, lost, &cancel, &auto).await;
+        let end = crate::turn::run(
+            engines, &turn, t, &sink, lost, &cancel, &auto,
+            lease.as_ref().zip(event.original.as_deref()),
+        ).await;
         timer.abort();
         if let Ok(learner) = Spec::of(&turn, t) {
             engines.stop(&learner);
+        }
+        let result = std::fs::read_to_string(folder.join("result.json"));
+        if let Some(lease) = lease {
+            lease.finish(&engine.client).await?;
         }
         let end = end.ok_or(())?;
         if end["ok"] != true {
             return Err(());
         }
-        let items = std::fs::read_to_string(folder.0.join("result.json"))
+        let items = result
             .ok()
             .and_then(|t| python::loads(&t));
         let Some(Py::List(items)) = items.filter(|i| matches!(i, Py::List(l) if l.len() <= 3)) else {
@@ -1116,7 +1145,6 @@ async fn local(
         .map_err(|_| ())
     }
     .await;
-    drop(folder);
     if lost.get() {
         return None;
     }

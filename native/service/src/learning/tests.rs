@@ -133,5 +133,26 @@ fn the_profile_holds_only_the_learning_tools_and_the_models_credentials() {
         .is_err()
     );
     assert!(!base.join("other").exists());
+    // Once V2 owns this profile, even a malformed legacy login must be
+    // irrelevant. Neither the legacy file nor the managed database is copied.
+    std::fs::write(base.join("data/opencode/auth.json"), b"invalid").unwrap();
+    std::fs::write(base.join("data/opencode/lumen-v2.db"), b"private").unwrap();
+    let isolated = base.join("isolated");
+    std::fs::create_dir(&isolated).unwrap();
+    let environment = profile(
+        &isolated,
+        &json!({}),
+        "fake/one",
+        &event,
+        &vars,
+        Path::new("/usr/lib/lumen/lumen-service"),
+    )
+    .unwrap();
+    assert_eq!(
+        Path::new(&environment["XDG_DATA_HOME"]),
+        isolated.join("data")
+    );
+    assert!(!isolated.join("data/opencode/auth.json").exists());
+    assert!(!isolated.join("data/opencode/lumen-v2.db").exists());
     let _ = std::fs::remove_dir_all(&base);
 }

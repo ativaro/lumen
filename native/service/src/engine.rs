@@ -163,7 +163,7 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn data_home(env: &Env) -> PathBuf {
+pub(crate) fn data_home(env: &Env) -> PathBuf {
     match env.get("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
         Some(path) => PathBuf::from(path),
         None => Path::new(env.get("HOME").map_or("", String::as_str)).join(".local/share"),
@@ -178,33 +178,159 @@ pub fn managed(env: &Env) -> PathBuf {
         .join("opencode")
 }
 
-fn executable(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+pub fn managed_v2(env: &Env) -> PathBuf {
+    data_home(env)
+        .join("lumen/engine")
+        .join(lumen_engine::V2_VERSION)
+        .join("opencode")
 }
 
-/// `LUMEN_OPENCODE_BIN`, else the managed engine, else `opencode` on `PATH`, else the upstream
-/// installer's place.
+/// The archive and executable belong to the same reviewed release. Checking the
+/// package must not start an engine or replace a running desktop service.
+const V2_FILE_BYTES: u64 = 273_434_800;
+const V2_FILE_SHA256: &str = "0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971";
+const V2_ARCHIVE_BYTES: u64 = 133_727_913;
+const V2_ARCHIVE_SHA256: &str = "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9";
+
+pub fn valid_v2(path: &Path) -> bool {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return false;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == V2_FILE_BYTES && m.mode() & 0o100 != 0)
+    {
+        return false;
+    }
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut block = vec![0; 128 * 1024];
+    loop {
+        match std::io::Read::read(&mut file, &mut block) {
+            Ok(0) => break,
+            Ok(n) => digest.update(&block[..n]),
+            Err(_) => return false,
+        }
+    }
+    hex(digest.finish().as_ref()) == V2_FILE_SHA256
+}
+
+async fn verify_v2(path: PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || valid_v2(&path))
+        .await
+        .unwrap_or(false)
+}
+
+pub fn selected_install(env: &Env, binary: &str) -> (&'static str, PathBuf) {
+    let path = managed_v2(env);
+    if Path::new(binary) == path {
+        (lumen_engine::V2_VERSION, path)
+    } else {
+        (lumen_engine::VERSION, managed(env))
+    }
+}
+
+pub fn package(env: &Env) -> Value {
+    // The offer depends on the qualified release, not on whether the user
+    // already has its executable or has opened a conversation with it.
+    let running = binary(env);
+    if (!cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || env.get("LUMEN_OPENCODE_BIN").is_some_and(|v| !v.is_empty()))
+        && Path::new(&running) != managed_v2(env)
+    {
+        let (version, path) = selected_install(env, &running);
+        return json!({"version":version,"managed":path,"repair":false});
+    }
+    let path = managed_v2(env);
+    let mut assets = json!({});
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assets["x86_64"] = json!(["x64-baseline", V2_ARCHIVE_BYTES, V2_ARCHIVE_SHA256]);
+    }
+    json!({"version":lumen_engine::V2_VERSION, "managed":path, "repair":!valid_v2(&path),
+           "assets":assets})
+}
+
+/// Exercise the verified candidate via the regular engine lifecycle before
+/// the existing installer publishes it by atomic rename. Never open the user's
+/// database, pairing, project or configuration during a package check.
+pub fn check_candidate(file: &Path) -> std::io::Result<()> {
+    use std::io::Error;
+    use std::os::unix::fs::DirBuilderExt;
+    if !valid_v2(file) {
+        return Err(Error::other("invalid engine"));
+    }
+    let root = file
+        .canonicalize()?
+        .parent()
+        .ok_or_else(|| Error::other("no parent"))?
+        .join(format!(".probe-{}", random_token()?));
+    std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+    let result = (|| {
+        let home = root
+            .to_str()
+            .ok_or_else(|| Error::other("invalid directory"))?;
+        let mut env = Env::from([
+            ("HOME".into(), home.into()),
+            ("PATH".into(), "/usr/bin".into()),
+        ]);
+        for name in [
+            "CONFIG_HOME",
+            "DATA_HOME",
+            "CACHE_HOME",
+            "STATE_HOME",
+            "RUNTIME_DIR",
+        ] {
+            let path = root.join(name);
+            std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+            env.insert(format!("XDG_{name}"), path.display().to_string());
+        }
+        let path = managed_v2(&env);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::hard_link(file, path)?;
+        let t = Texts::default();
+        let spec = Spec::of(
+            &json!({"engine":{"directory":home,"env":env,"project_config":false}}),
+            &t,
+        )
+        .map_err(|_| Error::other("invalid probe profile"))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let engines = Engines::new(plugin(&root).map_err(Error::other)?);
+            let ready = engines
+                .get(&spec, &t)
+                .await
+                .is_ok_and(|engine| engine.client.is_v2());
+            engines.shutdown().await;
+            ready
+                .then_some(())
+                .ok_or_else(|| Error::other("engine unavailable"))
+        })
+    })();
+    std::fs::remove_dir_all(root)?;
+    result
+}
+
+/// Explicit overrides take precedence over the managed install. Never search PATH.
 pub fn binary(env: &Env) -> String {
     if let Some(path) = env.get("LUMEN_OPENCODE_BIN").filter(|v| !v.is_empty()) {
         return path.clone();
     }
-    let own = managed(env);
-    if executable(&own) {
-        return own.display().to_string();
+    let candidate = managed_v2(env);
+    if std::fs::symlink_metadata(&candidate).is_ok()
+        || data_home(env).join("opencode/lumen-v2.db").is_file()
+    {
+        return candidate.display().to_string();
     }
-    env.get("PATH")
-        .into_iter()
-        .flat_map(|path| path.split(':'))
-        .filter(|folder| !folder.is_empty())
-        .map(|folder| Path::new(folder).join("opencode"))
-        .find(|path| executable(path))
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| {
-            format!(
-                "{}/.opencode/bin/opencode",
-                env.get("HOME").map_or("", String::as_str)
-            )
-        })
+    // Do not launch an unrelated installation against this profile.
+    managed(env).display().to_string()
 }
 
 /// The database the engine opens: the configured one, except that the managed engine keeps away
@@ -652,16 +778,27 @@ pub struct Engines {
     pub active_turns: crate::self_info::ActiveTurns,
 }
 
-/// The crate's plugin is written next to the socket, so every engine loads the crate's copy;
-/// the answer is its file URL.
+/// Both engine versions load the same compaction guidance from the private
+/// service directory. OpenCode 2 loads a directory with a default export.
 pub fn plugin(folder: &Path) -> Result<String, String> {
-    let path = folder.join("lumen-continuity.mjs");
-    let partial = folder.join(".lumen-continuity.mjs.partial");
-    std::fs::write(&partial, lumen_engine::PLUGIN).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))
+    use std::os::unix::fs::DirBuilderExt;
+    let current = folder.join("continuity");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&current)
         .map_err(|e| e.to_string())?;
-    std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
-    Ok(format!("file://{}", path.display()))
+    for (path, contents) in [
+        (folder.join("lumen-continuity.mjs"), lumen_engine::PLUGIN),
+        (current.join("index.mjs"), lumen_engine::PLUGIN_V2),
+    ] {
+        let partial = path.with_extension("mjs.partial");
+        std::fs::write(&partial, contents).map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
+    }
+    Ok(format!("file://{}/", folder.display()))
 }
 
 impl Engines {
@@ -723,20 +860,48 @@ impl Engines {
                 self.retire(&engine);
                 return Err(failure);
             }
-            if !engine.exited() && engine.client.health(Duration::from_secs(2)).await {
+            // A newly published engine takes over on the first idle request.
+            // Replies to an active turn still belong to the previous process.
+            if (engine.turns.get() > 0 || engine.facts["binary"] == binary(view))
+                && !engine.exited()
+                && engine.client.health(Duration::from_secs(2)).await
+            {
                 engine.used.set(Instant::now());
                 return Ok(engine);
             }
             self.retire(&engine);
         }
         let (mut config, stamp) = configured.ok_or_else(invalid)?;
-        let plugins = config.entry("plugin").or_insert_with(|| json!([]));
+        let started = Instant::now();
+        let binary = binary(view);
+        let v2 = Path::new(&binary) == managed_v2(view);
+        if v2
+            && (!cfg!(all(target_os = "linux", target_arch = "x86_64"))
+                || !verify_v2(PathBuf::from(&binary)).await)
+        {
+            return Err(Failure::new(t.tr("Die Engine liefert keine gültigen API-Daten. Bitte im Einrichtungsassistenten die kompatible Engine einrichten.")));
+        }
+        let plugin = format!(
+            "{}{}",
+            self.plugin,
+            if v2 {
+                "continuity/"
+            } else {
+                "lumen-continuity.mjs"
+            }
+        );
+        let field = if v2 && config.contains_key("plugins") {
+            "plugins"
+        } else {
+            "plugin"
+        };
+        let plugins = config.entry(field).or_insert_with(|| json!([]));
         let plugins = plugins.as_array_mut().ok_or_else(invalid)?;
         if !plugins
             .iter()
-            .any(|row| row == self.plugin.as_str() || row[0] == self.plugin.as_str())
+            .any(|row| row == plugin.as_str() || row[0] == plugin.as_str())
         {
-            plugins.push(json!(self.plugin));
+            plugins.push(json!(plugin));
         }
         let mut env = env.clone();
         let binding_env = env.clone();
@@ -744,9 +909,18 @@ impl Engines {
             env.remove(key);
         }
         // As the earlier view chose them: from its own environment, not a learning profile's.
-        let binary = binary(view);
         let configured = view.get("OPENCODE_DB").cloned().unwrap_or_default();
-        let chosen = database(&binary, &configured, view);
+        let chosen = if v2 {
+            env.insert("OPENCODE_DISABLE_AUTOUPDATE".into(), "true".into());
+            env.insert("OPENCODE_DISABLE_MODELS_FETCH".into(), "true".into());
+            data_home(view)
+                .join("opencode/lumen-v2.db")
+                .to_str()
+                .ok_or_else(invalid)?
+                .to_owned()
+        } else {
+            database(&binary, &configured, view)
+        };
         let source = if chosen != configured {
             "lumen"
         } else if configured.is_empty() {
@@ -775,7 +949,6 @@ impl Engines {
             "OPENCODE_CONFIG_CONTENT".into(),
             Value::Object(config).to_string(),
         );
-        let started = Instant::now();
         let mut command = Command::new(&binary);
         command
             .args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
@@ -840,13 +1013,25 @@ impl Engines {
             .directory(directory)
             .limit(ANSWER)
             .page(100);
+        let client = if v2 {
+            let client = client.into_v2();
+            if !client.ready_v2(&plugin).await {
+                lumen_engine::reap(&mut child, true).await;
+                return Err(fail(startup_summary("start_error", &[], elapsed(), None)));
+            }
+            crate::learning::session::recover(&client, view).await;
+            client
+        } else {
+            client
+        };
         let engine = Rc::new(Engine {
             client,
             child: RefCell::new(Some(child)),
             log,
             stamp: Some(stamp),
             env: binding_env,
-            facts: json!({"database": source, "binary": binary,
+            facts: json!({"database": source, "binary": binary, "account_actions": v2,
+                "version": if v2 {lumen_engine::V2_VERSION}else{lumen_engine::VERSION},
                 "startup": {"outcome": "ready", "elapsed_ms": elapsed() as u64}}),
             turns: Cell::new(0),
             used: Cell::new(Instant::now()),
@@ -922,6 +1107,44 @@ async fn end(engines: Vec<Rc<Engine>>) {
     }
 }
 
+/// OpenCode owns provider discovery, form prompts, OAuth callbacks, and switching.
+/// Both launchers use the same verified program and profile as conversations.
+pub fn auth(action: &str, desktop: bool) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    if !matches!(action, "login" | "list" | "switch") {
+        return Err("Unknown OpenCode action".into());
+    }
+    let env: Env = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let home = env.get("HOME").ok_or("Missing home directory")?;
+    let executable = managed_v2(&env);
+    if Path::new(&binary(&env)) != executable || !valid_v2(&executable) {
+        return Err("Open Lumen Update and install the verified AI engine first.".into());
+    }
+    let mut command = if desktop {
+        // A terminal server must not substitute its own profile. Re-enter the
+        // same binary in the terminal before setting the engine environment.
+        let mut terminal = std::process::Command::new("konsole");
+        terminal
+            .args(["--separate", "-e"])
+            .arg(std::env::current_exe().map_err(|_| "Unable to locate Lumen")?)
+            .args(["engine-auth", action]);
+        terminal
+    } else {
+        let mut cli = std::process::Command::new(executable);
+        cli.args(["auth", action, "--standalone"])
+            .env("OPENCODE_DB", "lumen-v2.db")
+            .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
+            .env("OPENCODE_DISABLE_MODELS_FETCH", "true")
+            .env_remove("OPENCODE_CONFIG_CONTENT")
+            .env_remove("OPENCODE_SERVER_PASSWORD")
+            .env_remove("OPENCODE_SERVER_USERNAME");
+        cli
+    };
+    Err(format!("OpenCode: {}", command.current_dir(home).exec()))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1212,6 +1435,56 @@ mod tests {
         relative.insert("XDG_CONFIG_HOME".into(), String::new());
         assert!(configuration(&relative).is_none());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn package_check_follows_the_selected_engine_even_when_its_file_is_missing() {
+        let root = folder("check-package");
+        let mut env = env(&root, "{}");
+        env.insert("XDG_DATA_HOME".into(), root.display().to_string());
+        let old = managed(&env);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(&old, b"previous").unwrap();
+        assert_eq!(binary(&env), old.display().to_string());
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(package(&env)["version"], lumen_engine::V2_VERSION);
+            assert_eq!(package(&env)["repair"], true);
+        }
+        let db = root.join("opencode/lumen-v2.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"previous history").unwrap();
+        let target = managed_v2(&env);
+        let info = package(&env);
+        assert_eq!(info["version"], lumen_engine::V2_VERSION);
+        assert_eq!(info["managed"], json!(target));
+        assert_eq!(info["repair"], true);
+        assert!(!target.exists());
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"damaged").unwrap();
+        assert_eq!(package(&env)["repair"], true);
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&old, &target).unwrap();
+        assert_eq!(package(&env)["repair"], true);
+        assert_eq!(std::fs::read(old).unwrap(), b"previous");
+        assert_eq!(std::fs::read(db).unwrap(), b"previous history");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn no_path_fallback_after_an_interrupted_update() {
+        let root = folder("selection");
+        let mut env = env(&root, "{}");
+        env.insert("XDG_DATA_HOME".into(), root.display().to_string());
+        env.insert("PATH".into(), root.display().to_string());
+        let other = root.join("opencode");
+        std::fs::write(&other, b"not our engine").unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(binary(&env), managed(&env).display().to_string());
+        std::fs::remove_file(&other).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("lumen-v2.db"), b"").unwrap();
+        assert_eq!(binary(&env), managed_v2(&env).display().to_string());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

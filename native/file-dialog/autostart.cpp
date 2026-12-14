@@ -1,4 +1,5 @@
 // Manage the XDG autostart entries used by the user's desktop login.
+#include "configsync.h"
 #include <KApplicationTrader>
 #include <KConfigGroup>
 #include <KDesktopFile>
@@ -239,7 +240,7 @@ bool toggle(const Entry &e) {
     }
     KDesktopFile file(e.local);
     file.desktopGroup().writeEntry("Hidden", e.enabled);
-    return file.sync();
+    return syncConfigNow(file);
 }
 QJsonObject result(bool saved) {
     if (!saved) return {{"error", "write"}};
@@ -281,7 +282,7 @@ QJsonObject addScript(const QStringList &dirs, const QString &path) {
     group.writeEntry("Icon", "application-x-executable-script");
     group.writeEntry("Exec", scriptCommand(path));
     group.writeEntry("X-KDE-AutostartScript", true);
-    if (!desktop.sync()) return {{"error", "write"}};
+    if (!syncConfigNow(desktop)) return {{"error", "write"}};
     const QString dest = dirs.first() + '/' + destId;
     auto reply = result(::renameat2(AT_FDCWD, QFile::encodeName(tmp).constData(), AT_FDCWD,
                                    QFile::encodeName(dest).constData(), RENAME_NOREPLACE) == 0);

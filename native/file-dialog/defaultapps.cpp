@@ -1,4 +1,5 @@
 // Query installed desktop applications and update the selected user association.
+#include "configsync.h"
 #include <KApplicationTrader>
 #include <KConfig>
 #include <KConfigGroup>
@@ -123,7 +124,7 @@ struct Choice {
                 group.writeXdgListEntry(type, list);
             }
         }
-        return config.sync();
+        return syncConfigNow(config);
     }
 };
 

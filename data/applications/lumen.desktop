@@ -11,3 +11,16 @@ Categories=Utility;Development;
 Keywords=opencode;ai;agent;chat;system;dashboard;assistant;
 StartupNotify=true
 StartupWMClass=Lumen
+Actions=provider-login;provider-switch;
+
+[Desktop Action provider-login]
+Name=Connect a provider…
+Name[de]=Anbieter verbinden…
+Exec=%INSTALL_BIN%/lumen-service engine-auth login --desktop
+Icon=lumen
+
+[Desktop Action provider-switch]
+Name=Switch account…
+Name[de]=Zugang wechseln…
+Exec=%INSTALL_BIN%/lumen-service engine-auth switch --desktop
+Icon=lumen

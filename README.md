@@ -18,6 +18,8 @@ git clone --branch main --single-branch https://github.com/ativaro/lumen.git && 
 
 The installer builds the native components and opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
 
+**Updating to OpenCode 2.4.6 on Linux x86_64?** Install Lumen and the AI engine in Lumen Updater. Check again after updating if the engine was not listed. Lumen uses a separate profile. Connect your provider in Lumen Setup if needed and start a new conversation. Older conversations remain readable. [Update and sign-in instructions](INSTALL.md#ai-engine-and-personal-settings)
+
 ## Conversations and desktop search
 
 With Lumen’s shortcuts active, **Super** opens Start, **Super+Space** opens Search and **Alt+Space** opens a conversation. Search finds apps, settings, files and locations you have saved in Files. It also calculates and converts units offline. Press **Enter** on a calculation to copy its result. Open a conversation when you want an explanation or an action. Past conversations can be reopened for follow-up questions.

@@ -482,17 +482,16 @@ class SettingsDialog(QDialog):
 
     def build_mcp(self):
         from engine_extensions import ExtensionsView
+        from lumen_connect_gui import open_server_page
+        self.mcp_page = self.stack.count()
         page = self.page(tr('Fähigkeiten und Erweiterungen'), tr('MCP, Plugins und Skills von Lumen'))
         self.extensions = ExtensionsView(lambda parent:OpenCodeBackend(str(Path(self.assistant.value('workdir', str(Path.home()))).expanduser()), parent))
         page.addWidget(self.extensions, 1)
-        def server_extensions():
-            from server_notes_app import _connection
-            from server_app_session import origin
-            try:
-                config, _ = _connection()
-                if not QDesktopServices.openUrl(QUrl(origin(config['server'])+'/?app=settings&section=extensions')):raise ValueError()
-            except (OSError,ValueError,RuntimeError):self.status.setText(tr('Bitte zuerst Lumen Desktop mit deinem Server verbinden.'))
-        page.addWidget(button(tr('Server-Fähigkeiten im Browser öffnen'),server_extensions))
+        self.server_extensions_button = button(
+            tr('Server-Fähigkeiten im Browser öffnen'),
+            lambda: open_server_page('extensions', self.status, self.connection.config),
+        )
+        page.addWidget(self.server_extensions_button)
         page.addWidget(button(tr('Gerätefreigaben auf dem Server öffnen'),self.open_server_permissions))
 
     def build_speech_settings(self):

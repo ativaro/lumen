@@ -1,4 +1,5 @@
 // Use the installed effects catalogue for translations, capabilities and per-plugin dialogs.
+#include "configsync.h"
 #include "effectsettings.h"
 #include <KConfig>
 #include <KConfigGroup>
@@ -156,7 +157,7 @@ QJsonObject effectSettings(const QJsonObject& request)
         else
             plugins.writeEntry(key, it.value() == "on", KConfig::Notify);
     }
-    if (!plugins.sync())
+    if (!syncConfigNow(plugins))
         return { { "error", "write" } };
     config.reparseConfiguration();
     const auto after = collect(catalogue, config);

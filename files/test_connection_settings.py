@@ -6,12 +6,17 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
+from appearance import DEFAULT_DESIGN, apply_design
 import lumen_connect_gui as gui
 from settings_destinations import matching_pages, requested_page
+from settings_dialog import SettingsDialog
 from settings_navigation import help_paths
 from sync_overview import SyncOverview
 from test_settings_navigation import SettingsFixture
+
+
+PANORAMA_THEMES = ('glass', 'graphite', 'atelier', 'midnight')
 
 
 DEVICE = 'aaaaaaaa-1111-2222-3333-444444444444'
@@ -25,6 +30,21 @@ def settle(panel):
     if panel.worker:
         assert panel.worker.wait(2000)
     QApplication.processEvents()
+
+
+def assert_buttons_unclipped(case, container, buttons, *, full_width=()):
+    full = set(full_width)
+    for btn in buttons:
+        if not btn.isVisible():
+            continue
+        top_left = btn.mapTo(container, btn.rect().topLeft())
+        bottom_right = btn.mapTo(container, btn.rect().bottomRight())
+        case.assertGreaterEqual(top_left.x(), 0, btn.text() or btn.accessibleName())
+        case.assertLess(bottom_right.x(), container.width(), btn.text() or btn.accessibleName())
+        if btn in full:
+            case.assertGreaterEqual(btn.width(), btn.sizeHint().width(), btn.text() or btn.accessibleName())
+        else:
+            case.assertGreaterEqual(btn.width(), btn.minimumSizeHint().width(), btn.text() or btn.accessibleName())
 
 
 class ConnectionPaths(SettingsFixture):
@@ -138,6 +158,8 @@ class ConnectionPaths(SettingsFixture):
         with patch.object(gui.client, 'disconnect') as disconnect:
             for proceed in (False, True):
                 def answer(box):
+                    self.assertIn('„Befehle auf diesem Rechner“', box.informativeText())
+                    self.assertNotIn('Lumen an diesem Rechner', box.informativeText())
                     self.assertEqual(box.defaultButton().text(), 'Abbrechen')
                     next(b for b in box.buttons() if (b == box.defaultButton()) != proceed).click()
                 with patch.object(QMessageBox, 'exec', answer):
@@ -210,6 +232,137 @@ class ConnectionPaths(SettingsFixture):
                 self.assertEqual(browser.call_args.args[0].toString(), SERVER + path)
                 browser.reset_mock()
 
+    def test_extensions_link_uses_guarded_server_page(self):
+        d = self.dialog
+        with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+            d.open_page(d.mcp_page)
+            d.server_extensions_button.click()
+            self.assertEqual(browser.call_count, 1)
+            self.assertEqual(browser.call_args.args[0].toString(), SERVER + '/?app=settings&section=extensions')
+
+            self.read.side_effect = FileNotFoundError()
+            d.server_extensions_button.click()
+            self.assertEqual(browser.call_count, 1)
+            self.assertIn('Browserziel nicht geöffnet', d.status.text())
+
+            self.read.side_effect = None
+            self.read.return_value = CONFIG
+            d.open_page(d.server_page)
+            settle(d.connection)
+            d.open_page(d.mcp_page)
+            d.server_extensions_button.click()
+            self.assertEqual(browser.call_count, 2)
+            self.assertEqual(browser.call_args.args[0].toString(), SERVER + '/?app=settings&section=extensions')
+
+            for change in (
+                dict(server='https://other.invalid'),
+                dict(device_id='bbbbbbbb-1111-2222-3333-444444444444'),
+                dict(token='changed-token'),
+            ):
+                with self.subTest(change=change):
+                    self.read.return_value = dict(CONFIG, **change)
+                    d.server_extensions_button.click()
+                    self.assertEqual(browser.call_count, 2)
+                    self.assertIn('Browserziel nicht geöffnet', d.status.text())
+
+    def test_english_connection_and_extensions_page(self):
+        with patch('lumen_i18n.language', return_value='en'):
+            d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+            self.addCleanup(d.deleteLater)
+            self.addCleanup(d.close)
+            self.addCleanup(settle, d.connection)
+            d.resize(390, 760)
+            d.show()
+            d.open_page(d.server_page)
+            view = d.connection
+            settle(view)
+            QTest.qWait(30)
+            self.app.processEvents()
+            self.assertEqual(d.width(), 390)
+            self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+            assert_buttons_unclipped(
+                self, d.stack.currentWidget().viewport(), view.findChildren(QPushButton),
+                full_width=(view.account, view.refresh_button, view.browser, view.disconnect_button),
+            )
+            self.assertEqual(d.nav.currentItem().text(), 'Connections and devices')
+            self.assertEqual(d.page_info[d.server_page]['title'], 'Server connection')
+            self.assertEqual(view.role_title.text(), 'Role on this server')
+            self.assertEqual(view.role.text(), 'Role unknown')
+            self.assertEqual(view.account.text(), 'Open account in browser')
+            self.assertIn('Programs for Lumen', view.programs.accessibleName())
+            self.assertIn('Commands on this computer', view.computer.accessibleName())
+            self.assertEqual(view.system_access_button.text(), 'Automatic system queries')
+            self.assertIn('Local data sync', view.sync_button.accessibleName())
+            self.assertEqual(view.refresh_button.text(), 'Refresh')
+            self.assertEqual(view.browser.text(), 'Manage in browser')
+            self.assertEqual([a.text() for a in view.browser.menu().actions()],
+                             ['Devices', 'Service access', 'Device backups', 'Home page'])
+            self.assertEqual(view.disconnect_button.text(), 'Disconnect')
+            def cancel_disconnect(box):
+                self.assertEqual(box.windowTitle(), 'Lumen · Disconnect')
+                self.assertEqual(box.defaultButton().text(), 'Cancel')
+                self.assertIn('“Commands on this computer” is turned off and running commands end.', box.informativeText())
+                self.assertNotIn('Lumen on this computer', box.informativeText())
+                self.assertNotIn('Lumen an diesem Rechner', box.informativeText())
+                box.defaultButton().click()
+            with patch.object(QMessageBox, 'exec', cancel_disconnect), patch.object(gui.client, 'disconnect') as disconnect:
+                view.disconnect_button.click()
+                settle(view)
+                disconnect.assert_not_called()
+            d.open_page(d.mcp_page)
+            self.assertEqual(d.server_extensions_button.text(), 'Open server capabilities in browser')
+            with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
+                self.read.return_value = dict(CONFIG, server='https://other.invalid')
+                d.server_extensions_button.click()
+                browser.assert_not_called()
+                self.assertIn('Could not open the browser page', d.status.text())
+
+    def test_narrow_connection_in_all_four_panorama_themes_without_clipped_buttons(self):
+        previous = self.app.property('lumenDesign') or DEFAULT_DESIGN
+        self.addCleanup(apply_design, self.app, previous)
+        d = self.dialog
+        d.resize(390, 760)
+        d.open_page(d.server_page)
+        settle(d.connection)
+        for theme in PANORAMA_THEMES:
+            with self.subTest(theme=theme):
+                apply_design(self.app, theme)
+                self.assertEqual(self.app.property('lumenDesign'), theme)
+                d.resize(390, 760)
+                QTest.qWait(30)
+                self.app.processEvents()
+                self.assertEqual(d.width(), 390)
+                page_area = d.stack.currentWidget()
+                self.assertEqual(page_area.horizontalScrollBar().maximum(), 0)
+                viewport = page_area.viewport()
+                panel_buttons = d.connection.findChildren(QPushButton)
+                assert_buttons_unclipped(
+                    self, viewport, panel_buttons,
+                    full_width=(d.connection.account, d.connection.refresh_button,
+                                d.connection.browser, d.connection.disconnect_button),
+                )
+                footer_buttons = [b for b in d.findChildren(QPushButton) if b.parent() is d]
+                assert_buttons_unclipped(self, d, footer_buttons, full_width=footer_buttons)
+                standalone = gui.ConnectionDialog()
+                try:
+                    standalone.resize(390, 760)
+                    standalone.show()
+                    settle(standalone.panel)
+                    QTest.qWait(30)
+                    self.app.processEvents()
+                    self.assertEqual(standalone.width(), 390)
+                    standalone_buttons = standalone.panel.findChildren(QPushButton)
+                    assert_buttons_unclipped(
+                        self, standalone, standalone_buttons,
+                        full_width=(standalone.panel.account, standalone.panel.refresh_button,
+                                    standalone.panel.browser, standalone.panel.disconnect_button),
+                    )
+                    close_buttons = [b for b in standalone.findChildren(QPushButton) if b.parent() is standalone]
+                    assert_buttons_unclipped(self, standalone, close_buttons, full_width=close_buttons)
+                finally:
+                    settle(standalone.panel)
+                    standalone.close()
+
 
 class LocalChoosers(unittest.TestCase):
     @classmethod
@@ -249,3 +402,73 @@ class LocalChoosers(unittest.TestCase):
         self.assertFalse(dialog.stop_button.isEnabled())
         self.assertEqual(dialog.windowTitle(), 'Befehle auf diesem Rechner')
         dialog.close()
+
+    def test_english_programs_and_computer_dialogs(self):
+        import computer_dialog as computer
+        import program_dialog as programs
+
+        item = dict(id='one', name='Example', command='example', args=[], env={})
+        with patch('lumen_i18n.language', return_value='en'):
+            empty_programs = programs.Programs(dict(programs=[]))
+            self.addCleanup(empty_programs.close)
+            self.assertEqual(empty_programs.windowTitle(), 'Programs for Lumen')
+            self.assertEqual(empty_programs.description.text(), 'You have not added a program yet.')
+            self.assertEqual(empty_programs.add_button.text(), 'Add…')
+            self.assertEqual(empty_programs.remove_button.text(), 'Remove')
+
+            filled_programs = programs.Programs(dict(programs=[item]))
+            self.addCleanup(filled_programs.close)
+            self.assertEqual(filled_programs.description.text(), 'Programs registered on this computer')
+            self.assertTrue(any('Settings → Connections and devices → Service access' in l.text()
+                                for l in filled_programs.findChildren(QLabel)))
+            filled_programs.entry.setPlainText('sample')
+            def answer(box):
+                self.assertEqual(box.windowTitle(), 'Add program')
+                self.assertEqual(box.defaultButton().text(), 'Cancel')
+                self.assertIn('connect it again on the web', box.informativeText())
+                box.defaultButton().click()
+            with patch.object(QMessageBox, 'exec', answer), patch.object(
+                    programs, 'exchange', return_value=dict(program=item, replaces=True)):
+                filled_programs.add()
+
+            comp = computer.Computer(dict(enabled=True, commands=[
+                dict(id='one', command='example', started=1000)]))
+            comp.timer.stop()
+            self.addCleanup(comp.close)
+            self.assertEqual(comp.windowTitle(), 'Commands on this computer')
+            self.assertEqual(comp.switch.text(), 'Lumen may use this computer')
+            self.assertEqual(comp.stop_button.text(), 'Stop command')
+            self.assertEqual(comp.heading.text(), 'Running commands')
+            labels = ' '.join(l.text() for l in comp.findChildren(QLabel))
+            self.assertIn('When on, Lumen runs commands and transfers files here', labels)
+            self.assertIn('Turning it off takes effect at once and ends running commands.', labels)
+            comp.list.setCurrentRow(0)
+            with patch.object(computer, 'exchange', return_value=dict(enabled=True, commands=[])):
+                comp.stop_button.click()
+            self.assertEqual(comp.heading.text(), 'No command is running.')
+
+    def test_local_choosers_at_390px_in_all_four_panorama_themes(self):
+        import computer_dialog as computer
+        import program_dialog as programs
+
+        previous = self.app.property('lumenDesign') or DEFAULT_DESIGN
+        self.addCleanup(apply_design, self.app, previous)
+        for theme in PANORAMA_THEMES:
+            with self.subTest(theme=theme):
+                apply_design(self.app, theme)
+                self.assertEqual(self.app.property('lumenDesign'), theme)
+                prog = programs.Programs(dict(programs=[]))
+                comp = computer.Computer(dict(enabled=True, commands=[]))
+                comp.timer.stop()
+                try:
+                    for dialog in (prog, comp):
+                        dialog.resize(390, 560)
+                        dialog.show()
+                        QTest.qWait(20)
+                        self.app.processEvents()
+                        self.assertEqual(dialog.width(), 390)
+                        buttons = dialog.findChildren(QPushButton)
+                        assert_buttons_unclipped(self, dialog, buttons, full_width=buttons)
+                finally:
+                    prog.close()
+                    comp.close()

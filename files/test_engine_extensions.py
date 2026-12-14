@@ -2,6 +2,7 @@ import unittest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 from engine_extensions import ExtensionsView, inventory, plugin_name
+from lumen_i18n import tr
 
 
 CONFIG={'mcp':{'fixture':{'enabled':True,'url':'https://secret@private.test/token','headers':{'Authorization':'private-header'}},'off':{'enabled':False}},
@@ -26,7 +27,7 @@ class ExtensionsTest(unittest.TestCase):
         rows=inventory(CONFIG,{'fixture':{'status':'failed','error':'private-error'}},SKILLS)
         text=str(rows)
         for secret in ('private-header','private-password','private-query','private-options','private/location','private-error','private.test'): self.assertNotIn(secret,text)
-        self.assertEqual(rows['mcp'][1]['status'],'Ausgeschaltet')
+        self.assertEqual(rows['mcp'][1]['status'],tr('Ausgeschaltet'))
         self.assertEqual(rows['plugins'][0]['name'],'@example/plugin@1.2.3')
 
     def test_lazy_load_tabs_search_and_skill_details(self):

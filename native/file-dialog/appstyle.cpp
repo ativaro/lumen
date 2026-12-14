@@ -1,4 +1,5 @@
 // Read the session's selectable widget styles and render their real Qt controls in a preview process.
+#include "configsync.h"
 #include "fontpreferences.h"
 #include "gtkstyle.h"
 #include "windowframes.h"
@@ -226,7 +227,7 @@ static QJsonObject query(const QStringList &args)
             group.writeEntry("widgetStyle", engine, KConfig::Notify);
         if (!variant.isEmpty() && variant != current["variant"].toString())
             group.writeEntry("unionStyle", variant, KConfig::Notify);
-        if (!config.sync())
+        if (!syncConfigNow(config))
             return failure("write");
         config.reparseConfiguration();
         const auto confirmed = state(config);

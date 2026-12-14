@@ -1,4 +1,13 @@
 {
+  "Der Zugang für dieses Gespräch hat sich geändert. Dein Entwurf bleibt erhalten. Bitte öffne ein neues Gespräch.": "The account for this conversation has changed. Your draft is saved. Please start a new conversation.",
+  "Lumen kann den Zugang für dieses Gespräch gerade nicht prüfen. Bitte versuche es erneut.": "Lumen can’t verify the account for this conversation right now. Please try again.",
+  "Modell oder Gesprächsmodus hat sich geändert. Bitte ein neues Gespräch öffnen.": "The model or conversation mode has changed. Please start a new conversation.",
+  "Älteres Gespräch · Nur lesen. Zum Schreiben ein neues Gespräch öffnen.": "Earlier conversation · Read only. Start a new conversation to write.",
+  "Der Anbieter hat die Anmeldung abgelehnt. Bitte melde dich erneut an oder prüfe deinen API-Schlüssel.": "The provider rejected your sign-in. Please sign in again or check your API key.",
+  "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüfe dein Guthaben.": "Your provider quota is exhausted. Please check your balance.",
+  "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut.": "The provider is rate limiting requests. Please try again later.",
+  "Das gewählte Modell ist nicht verfügbar. Bitte die Modellauswahl prüfen.": "The selected model is unavailable. Please check your model selection.",
+  "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen.": "The provider did not return an answer. Please check your model and sign-in.",
   "Empfohlen starten. Jederzeit anpassen.": "Start with our recommendations. Customize anytime.",
   "Ohne Ergänzungen weiter": "Continue without additions",
   "Einrichtung anpassen": "Customize setup",

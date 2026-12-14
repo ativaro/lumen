@@ -45,6 +45,12 @@ Select the language in **Settings → Me → Language and appearance**. Reopen a
 
 ## AI engine and personal settings
 
+**Moving to OpenCode 2.4.6 on Linux x86_64.** Save your drafts and finish running tasks. In Lumen Updater, check for updates and install Lumen and the AI engine together when both are listed. Reopen the updater and check again if the engine was missing on the first pass. Lumen verifies the download and checks the engine with an empty profile before activation. An explicit `LUMEN_OPENCODE_BIN` takes precedence over the managed engine.
+
+Lumen uses its own OpenCode 2 profile in `$XDG_DATA_HOME/opencode/lumen-v2.db` (normally `~/.local/share/opencode/lumen-v2.db`). The previous database stays in place. You can read your old chats. Start a new chat to continue with the new engine.
+
+For browser sign-in, open **Connect a provider…** in Lumen Setup or right-click Lumen in the Start menu and select the same action. Konsole opens the OpenCode sign-in flow. Choose **Switch account…** to use another account. The equivalent commands are `lumen-setup-wizard --auth login` and `lumen-setup-wizard --auth switch`. A separate OpenCode installation can have its own account.
+
 The wizard detects the compatible OpenCode engine and offers available models. Connect an API-key provider in setup, or use the provider's supported OpenCode sign-in flow. Choose a model belonging to an account or local endpoint you can actually use. Seeing a model in the list only confirms that it is listed. Send a short question to test the connection. Provider quotas and charges depend on your account.
 
 Local microphone recognition uses whisper.cpp. Spoken replies and Reader use an installed Piper voice. Transcribed conversation prompts still go to your chosen model. You can install or revisit speech components later in Setup. Files can also enable optional image search, OCR and the document workshop. [Files guide](files/README.md)
