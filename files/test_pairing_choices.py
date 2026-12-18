@@ -43,6 +43,21 @@ class PairingChoicesTest(unittest.TestCase):
             accepted.assert_called_once_with('invalid',['notes','projects','media'])
         finally:dialog.close()
 
+    def test_no_text_is_cut_off_once_the_choices_are_shown(self):
+        from PySide6.QtWidgets import QLabel
+        import lumen_connect_gui as gui
+        with patch.object(gui.client,'parse_pairing_uri',side_effect=ValueError):
+            dialog=gui.PairingDialog('invalid')
+        try:
+            dialog.show()
+            dialog.preview(dict(account='Synthetic',email='user@test.invalid',name='Desktop',protocol=1,
+                                pairing_features=['capabilities_v1']))
+            self.app.processEvents()
+            cut=[label.text() for label in dialog.findChildren(QLabel)
+                 if label.isVisible() and label.wordWrap() and label.height()<label.heightForWidth(label.width())]
+            self.assertEqual(cut,[])
+        finally:dialog.close()
+
     def test_existing_connection_is_not_upgraded_by_pairing(self):
         import lumen_connect_gui as gui
         import lumen_connect as client

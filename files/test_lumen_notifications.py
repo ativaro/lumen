@@ -7,6 +7,11 @@ from unittest.mock import patch
 from lumen_notifications import change, publish, snapshot
 
 
+def nothing_there(*_, **__):
+    """The Server's answer to the first run of a pairing that has no notices yet: what comes later pops up."""
+    return {"items": [], "next": None}
+
+
 class NotificationTest(unittest.TestCase):
     def test_mark_all_read_preserves_muted_archived_and_snoozed_notices(self):
         from lumen_notifications import database, mark_visible_read, set_preference
@@ -169,6 +174,7 @@ class NotificationTest(unittest.TestCase):
             return {"items":[dict(row)],"next":None}
         with tempfile.TemporaryDirectory() as directory,patch("lumen_connect.read_config",return_value=config),patch("notification_sync.toast") as popup:
             path=Path(directory)/'notifications.sqlite3'
+            synchronize(config,profile,nothing_there,path)
             synchronize(config,profile,request,path);identity=snapshot(path,wake=False)['items'][0]['id']
             self.assertEqual(popup.call_count,1)
             change(identity,"read",path);synchronize(config,profile,request,path)
@@ -182,6 +188,374 @@ class NotificationTest(unittest.TestCase):
             synchronize(config,profile,request,path);self.assertTrue(row['resolved'])
             synchronize(config,profile,request,path);self.assertEqual(popup.call_count,2)
             change(identity,"reopen",path);synchronize(config,profile,request,path);self.assertFalse(row['resolved'])
+
+    def test_chat_notice_follows_its_newest_message_on_a_reported_change(self):
+        import os
+        from datetime import datetime, timedelta, timezone
+        import notification_sync
+        from interop_data import Registry
+        from lumen_notifications import database
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        user, chat = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-0000000000c1"
+        profile = {"notification_protocol": 1, "user_id": user, "capabilities": ["notifications", "chat"]}
+        now = datetime.now(timezone.utc)
+
+        def notice(number, message, step, born=0, **extra):
+            return dict(id=number, title="Neue Nachricht", body="", kind="message", task_id=None, resolved=False,
+                        read=False, archived=False, snoozed_until=None, state_revision=step + 1,
+                        created=(now + timedelta(seconds=born)).isoformat(),
+                        updated=(now + timedelta(seconds=step)).isoformat(),
+                        origin=dict(kind="chat", id=chat, item_ref=str(message)), **extra)
+
+        rows, calls = [notice(1, 4, 0)], []
+
+        def request(config, url, body=None):
+            calls.append(url)
+            if body:  # the click's own "read" on its way back to the Server
+                rows[0].update({k: v for k, v in body.items() if k != "revision"}, state_revision=body["revision"] + 1)
+                return dict(rows[0])
+            after = int(url.split("after=")[1])
+            # As the Server answers a desktop (notifications.rs): up to 100 that came after and, if those are fewer,
+            # in front of them the ones renewed under an old number since the one asked after was made.
+            new = [r for r in rows if r["id"] > after][:100]
+            since = next((r["created"] for r in rows if r["id"] == after), None)
+            renewed = [r for r in rows if since and r["id"] <= after and r["state_revision"] > 1
+                       and not r["read"] and r["updated"] > since][-(100 - len(new)):] if len(new) < 100 else []
+            return {"items": [dict(r) for r in renewed + new], "next": new[-1]["id"] if len(new) == 100 else None}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, {"LUMEN_TOOLS_DATA": directory + "/tools"}),
+              patch("lumen_connect.read_config", return_value=config),
+              patch.object(notification_sync, "_profile", None),
+              patch("notification_sync.toast") as popup):
+            path = Path(directory) / "notifications.sqlite3"
+            target = lambda number: next(r["target"] for r in snapshot(path, wake=False)["items"]
+                                         if r["external_id"] == str(number))
+            notification_sync.changed(config, request, path)
+            self.assertEqual((notification_sync.live(), calls), (False, []))
+            notification_sync.synchronize(config, profile, nothing_there, path)
+            notification_sync.synchronize(config, profile, request, path)
+            self.assertEqual((target(1), popup.call_count, notification_sync.live()),
+                             (f"chat:{user}/{chat}/4", 1, True))
+
+            # A change that leaves a row as it is writes nothing.
+            calls.clear()
+            with patch.object(notification_sync, "publish", side_effect=AssertionError("written again")):
+                notification_sync.changed(config, request, path)
+            self.assertEqual(calls, ["/bridge/notifications?after=1", "/bridge/notifications?after=0"])
+
+            # The Server renews the chat's one notice under its number.
+            rows[0] = notice(1, 5, 2)
+            notification_sync.changed(config, request, path)
+            self.assertEqual((target(1), popup.call_count), (f"chat:{user}/{chat}/5", 2))
+
+            # Collected by the Server (a digest, or only the list): listed, no popup.
+            rows.extend([notice(2, 9, 3, push_mode="digest"), notice(6, 11, 3, push_mode="inbox")])
+            notification_sync.changed(config, request, path)
+            self.assertEqual((target(2), target(6), popup.call_count),
+                             (f"chat:{user}/{chat}/9", f"chat:{user}/{chat}/11", 2))
+
+            # A notice that names neither a message nor a meeting stays with the browser.
+            invitation = notice(7, 0, 4)
+            del invitation["origin"]["item_ref"]
+            rows.append(invitation)
+            notification_sync.changed(config, request, path)
+            self.assertEqual(target(7), "server")
+
+            identity = next(r["id"] for r in snapshot(path, wake=False)["items"] if r["external_id"] == "1")
+            with patch("subprocess.Popen") as started:
+                change(identity, "open", path)
+            started.assert_called_once()
+            command = started.call_args.args[0]
+            self.assertEqual(command[-3:-1], ["chat", "--ref"])
+            self.assertEqual(Registry().resolve(command[-1]),
+                             dict(version=2, app="chat", id=chat, title="Lumen Chat & Meet", item_id="5",
+                                  locator=dict(server=config["server"], account=user)))
+
+            # A desktop without Chat & Meet keeps the browser.
+            rows[:] = [notice(8, 1, 5)]
+            notification_sync.synchronize(config, {**profile, "capabilities": ["notifications"]}, request, path)
+            self.assertEqual(target(8), "server")
+
+            # A list longer than one run reads: a new notice and a renewed old one still show at the first change.
+            rows[:] = [notice(number, number, 6, born=6) for number in range(9, 260)]
+            for _ in range(2):
+                notification_sync.synchronize(config, profile, request, path)
+            rows.append(notice(260, 260, 7, born=7))
+            rows[1] = notice(10, 999, 8, born=6)
+            popup.reset_mock()
+            notification_sync.changed(config, request, path)
+            self.assertEqual((target(260), target(10), popup.call_count),
+                             (f"chat:{user}/{chat}/260", f"chat:{user}/{chat}/999", 2))
+
+    def test_a_meeting_call_rings_until_it_is_answered_or_over(self):
+        import os
+        import time
+        from datetime import datetime, timedelta, timezone
+        import notification_sync
+        from interop_data import Registry
+        from lumen_notifications import database, toast
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        user, chat = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-0000000000c1"
+        meeting = "00000000-0000-0000-0000-0000000000e1"
+        profile = {"notification_protocol": 1, "user_id": user, "capabilities": ["notifications", "chat"]}
+        now = datetime.now(timezone.utc)
+        end = now.replace(microsecond=0) + timedelta(seconds=30)
+
+        def call(number, ring, **extra):
+            origin = dict(kind="chat", id=chat, meeting=meeting)
+            if ring is not None:
+                origin["ring"] = ring
+            return dict(id=number, title="Mira hat eine Besprechung gestartet", body="", kind="message",
+                        task_id=None, resolved=False, read=False, archived=False, snoozed_until=None,
+                        state_revision=1, created=now.isoformat(), updated=now.isoformat(), origin=origin, **extra)
+
+        rows, calls, answers = [], [], []
+
+        def request(config, url, body=None, timeout=15):
+            if body:
+                answers.append((url, body))
+                row = next(row for row in rows if url.endswith("/" + str(row["id"])))
+                row.update(read=body["read"], state_revision=body["revision"] + 1)
+                return dict(row)
+            calls.append(url)
+            return {"items": [dict(row) for row in rows if row["id"] > int(url.split("after=")[1])], "next": None}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, {"LUMEN_TOOLS_DATA": directory + "/tools"}),
+              patch("lumen_connect.read_config", return_value=config),
+              patch("lumen_connect.request", request),
+              patch.object(notification_sync, "_profile", None),
+              patch("notification_sync.toast") as popup):
+            path = Path(directory) / "notifications.sqlite3"
+            sync = lambda: notification_sync.synchronize(config, profile, request, path)
+            item = lambda number: next(row for row in snapshot(path, wake=False)["items"]
+                                       if row["external_id"] == str(number))
+
+            # What the person collects is still a call while it rings; afterwards, or unreadable, it rings nobody.
+            rows += [call(1, end.isoformat().replace("+00:00", "Z"), push_mode="inbox"),
+                     call(2, (now - timedelta(seconds=1)).isoformat(), push_mode="inbox"),
+                     call(3, "soon", push_mode="digest"), call(4, None, push_mode="digest")]
+            sync()
+            self.assertEqual(item(1)["target"], f"chat:{user}/{chat}/m:{meeting}")
+            self.assertEqual([item(number)["ring"] for number in (1, 2, 3, 4)],
+                             [end.timestamp(), (now - timedelta(seconds=1)).timestamp(), 0, 0])
+            popup.assert_called_once_with("Lumen Server", item(1)["id"], end.timestamp())
+
+            # "Später" is read, and goes to the Server at once.
+            change(item(1)["id"], "read", path)
+            self.assertEqual(answers, [("/bridge/notifications/1", {"revision": 1, "read": True})])
+            with database(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
+
+            # "Annehmen" also opens the entrance of the meeting. Unreachable, the answer waits for the next run.
+            rows.append(call(5, end.isoformat()))
+            sync()
+            with patch("subprocess.Popen") as started, patch("lumen_connect.request", side_effect=OSError):
+                change(item(5)["id"], "open", path)
+            self.assertEqual(Registry().resolve(started.call_args.args[0][-1]),
+                             dict(version=2, app="chat", id=chat, title="Lumen Chat & Meet", meeting=meeting,
+                                  locator=dict(server=config["server"], account=user)))
+            with database(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 1)
+            sync()
+            self.assertEqual(answers[-1], ("/bridge/notifications/5", {"revision": 1, "read": True}))
+
+            # Answered elsewhere: the ringing notice is asked for by its own number.
+            rows.append(call(6, end.isoformat()))
+            sync()
+            rows[-1].update(read=True, state_revision=2)
+            calls.clear()
+            sync()
+            self.assertIn("/bridge/notifications?after=5", calls)
+            self.assertTrue(item(6)["read"])
+
+        with patch("subprocess.run") as run:
+            toast("Lumen Server", "a" * 64, time.time() + 60)
+            toast("Lumen Server", "b" * 64, time.time() - 60)
+        ringing, silent = (call.args[0] for call in run.call_args_list)
+        self.assertIn("string:sound-name:phone-incoming-call", ringing)
+        self.assertLessEqual(int(ringing[ringing.index("-t") + 1]), 60000)
+        self.assertNotIn("-t", silent)
+
+    def test_a_call_rings_as_long_as_the_server_counts_whatever_this_clock_says(self):
+        import time
+        import notification_sync
+        from lumen_notifications import database
+
+        account, chat = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-0000000000c1"
+
+        def call(number, **origin):
+            return dict(id=number, title="Anruf", read=False, archived=False, state_revision=1,
+                        created="2026-12-17T10:00:00Z", origin=dict(kind="chat", id=chat, meeting=chat, **origin))
+
+        with tempfile.TemporaryDirectory() as directory, patch("notification_sync.toast") as popup:
+            path = Path(directory) / "notifications.sqlite3"
+
+            def ring(row):
+                notification_sync.ingest("scope", row, path, account)
+                with database(path) as db:
+                    return db.execute("SELECT ring FROM notifications WHERE external_id=?", (str(row["id"]),)).fetchone()[0]
+
+            # Whether the Server's end lies before or after this clock: the seconds left decide.
+            for number, end in ((1, "2000-01-01T00:00:00Z"), (2, "2100-01-01T00:00:00Z")):
+                self.assertAlmostEqual(ring(call(number, ring=end, ring_left=30)), time.time() + 30, delta=5)
+            self.assertEqual(ring(call(1, ring="2000-01-01T00:00:00Z", ring_left=0)), 0)
+            # A Server without the count: its time, at most 45 s from the first reading; reading again moves nothing.
+            first = ring(call(3, ring="2100-01-01T00:00:00Z"))
+            self.assertAlmostEqual(first, time.time() + 45, delta=5)
+            self.assertEqual(ring(call(3, ring="2100-01-01T00:00:00Z")), first)
+            self.assertEqual(popup.call_count, 3)
+
+    def test_a_notice_that_cannot_be_kept_stops_nothing(self):
+        import os
+        from datetime import datetime, timezone
+        from email.message import Message
+        from urllib.error import HTTPError
+        import notification_sync
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        user, chat = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-0000000000c1"
+        profile = {"notification_protocol": 1, "user_id": user, "capabilities": ["notifications", "chat"]}
+        now = datetime.now(timezone.utc).isoformat()
+
+        def notice(number, **extra):
+            return dict(dict(id=number, title="Neue Nachricht", body="", kind="message", task_id=None, resolved=False,
+                             read=False, archived=False, snoozed_until=None, state_revision=1, created=now,
+                             updated=now, origin=dict(kind="chat", id=chat, item_ref=str(number))), **extra)
+
+        # What the Server sends of a task to a device that may not see tasks (notification_sources.rs).
+        withheld = lambda number, **extra: notice(number, **{"title": "", "resolved": True, "origin": {}, **extra})
+        rows, calls = [], []
+
+        def request(config, url, body=None, timeout=15):
+            if body:
+                raise HTTPError(url, 400, "refused", Message(), None)
+            calls.append(url)
+            new = [row for row in rows if row["id"] > int(url.split("after=")[1])][:100]
+            return {"items": new, "next": new[-1]["id"] if len(new) == 100 else None}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, {"LUMEN_TOOLS_DATA": directory + "/tools"}),
+              patch("lumen_connect.read_config", return_value=config),
+              patch.object(notification_sync, "_profile", None),
+              patch("notification_sync.toast")):
+            path = Path(directory) / "notifications.sqlite3"
+            sync = lambda: notification_sync.synchronize(config, profile, request, path)
+            items = lambda: {row["external_id"]: row for row in snapshot(path, wake=False)["items"]}
+            sync()
+            rows += [notice(1), withheld(2), notice(3, kind="unheard of"), notice(4, created="soon"),
+                     notice(6, title=None), notice(7)]
+            with self.assertLogs("notification_sync", "WARNING") as logged:
+                self.assertTrue(sync())
+            self.assertEqual((sorted(items()), len(logged.output) > 0, notification_sync.live()), (["1", "7"], True, True))
+
+            # What was shown and is withheld now is done; an answer the Server refuses is dropped.
+            change(items()["7"]["id"], "read", path)
+            rows[0] = withheld(1, state_revision=2)
+            rows += [withheld(number) for number in range(8, 260)]
+            for _ in range(3):
+                self.assertTrue(sync())
+            self.assertTrue(items()["1"]["resolved"])
+            with sqlite3.connect(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM outbox").fetchone()[0], 0)
+            # A new notice behind hundreds of withheld ones is asked for after the newest number seen.
+            rows.append(notice(260))
+            calls.clear()
+            sync()
+            self.assertEqual(calls[0], "/bridge/notifications?after=259")
+            self.assertIn("260", items())
+
+    def test_a_binding_from_before_is_taken_over_once_without_popups(self):
+        from lumen_notifications import database
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "notifications.sqlite3"
+            with sqlite3.connect(path) as db:
+                db.execute("CREATE TABLE bindings (scope TEXT PRIMARY KEY, server TEXT NOT NULL, device TEXT NOT NULL,"
+                           " allowed INTEGER NOT NULL, cursor INTEGER NOT NULL DEFAULT 0)")
+                db.execute("INSERT INTO bindings VALUES ('s','https://server.test','device',1,0)")
+            with database(path) as db:
+                self.assertEqual(db.execute("SELECT cursor FROM bindings").fetchone()[0], -1)
+                db.execute("UPDATE bindings SET cursor=0")
+            with database(path) as db:
+                self.assertEqual(db.execute("SELECT cursor FROM bindings").fetchone()[0], 0)
+
+    def test_pairing_takes_over_what_is_there_without_popups(self):
+        from datetime import datetime, timezone
+        import notification_sync
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        profile = {"notification_protocol": 1, "user_id": "00000000-0000-0000-0000-000000000001",
+                   "capabilities": ["notifications"]}
+        now = datetime.now(timezone.utc).isoformat()
+        notice = lambda number: dict(id=number, title="Alt", body="", resolved=False, read=False, archived=False,
+                                     state_revision=1, created=now, updated=now)
+        rows, fail = [notice(number) for number in range(1, 431)], []
+
+        def request(config, url, body=None):
+            new = [row for row in rows if row["id"] > int(url.split("after=")[1])][:100]
+            if fail and len(new) < 100:
+                raise OSError(fail.pop())
+            return {"items": new, "next": new[-1]["id"] if len(new) == 100 else None}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("lumen_connect.read_config", return_value=config),
+              patch.object(notification_sync, "_profile", None),
+              patch("notification_sync.toast") as popup):
+            path = Path(directory) / "notifications.sqlite3"
+            sync = lambda: notification_sync.synchronize(config, profile, request, path)
+            # Cut off half way, the next run still belongs to the first: nothing pops up.
+            fail.append("gone")
+            with self.assertRaises(OSError):
+                sync()
+            sync()
+            self.assertEqual((len(snapshot(path, wake=False)["items"]), popup.call_count), (430, 0))
+            rows.append(notice(431))
+            sync()
+            self.assertEqual(popup.call_count, 1)
+            # A new pairing of the same account takes over silently again.
+            config["device_id"] = "other"
+            rows.append(notice(432))
+            sync()
+            self.assertEqual((len(snapshot(path, wake=False)["items"]), popup.call_count), (432, 1))
+
+    def test_event_channel_outlives_a_broken_answer_and_ends_with_the_pairing(self):
+        import http.client
+        import os
+        from types import SimpleNamespace
+        import lumen_connect
+
+        broken = lumen_connect._failure(dict(failure="incomplete"), "https://server.test")
+        self.assertIsInstance(broken, OSError)
+        self.assertIsInstance(broken, http.client.IncompleteRead)
+
+        config = dict(server="https://server.test", device_id="device", token="t")
+        with tempfile.TemporaryDirectory() as directory:
+            pairing = Path(directory) / "connection.json"
+            pairing.write_text("{}")
+            seen, asked = [], []
+
+            def stream(request, idle, check):
+                asked.append(request)
+                yield dict(changed=True)
+                yield dict(changed=True)
+                os.utime(pairing, ns=(1, 1))  # disconnected, or another account
+                check()
+                yield dict(changed=True)
+
+            def changed(config, request):
+                seen.append(config)
+                raise http.client.IncompleteRead(b"")
+
+            with (patch.object(lumen_connect, "CONFIG", pairing),
+                  patch("lumen_connect.read_config", return_value=config),
+                  patch("lumen_connect.lumen_service.stream", stream)):
+                lumen_connect.follow_events(SimpleNamespace(changed=changed))
+        self.assertEqual(seen, [config, config])
+        self.assertEqual(asked, [dict(op="bridge.events", server=config["server"], token="t", ca_file="")])
 
     def test_native_message_cannot_create_a_decision_and_retry_keeps_completion(self):
         from lumen_mcp_tools import invoke
@@ -244,6 +618,7 @@ class NotificationTest(unittest.TestCase):
             patch("lumen_notifications.subprocess.run") as popup,
         ):
             path = Path(directory) / "notifications.sqlite3"
+            synchronize(config, profile, nothing_there, path)
             synchronize(config, profile, request, path)
             self.assertEqual(popup.call_count, 1)
             identity = snapshot(path)["items"][0]["id"]

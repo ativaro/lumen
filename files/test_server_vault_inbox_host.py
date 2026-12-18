@@ -1,13 +1,25 @@
 """Real private Qt pages; synthetic data only, no personal pairing or secrets."""
+import base64
+import hashlib
 import json
+import os
+import ssl
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
-from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEnginePermission, QWebEngineSettings
 
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QPoint, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMessageBox
 from test_server_app_window import PrivateHostFixture
 import server_audio_permissions
+
+# Chromium's stand-in microphone and camera: no test ever opens a real device. Permissions are still asked.
+os.environ['QTWEBENGINE_CHROMIUM_FLAGS'] = '--use-fake-device-for-media-stream'
 
 
 class VaultInboxHostTest(PrivateHostFixture):
@@ -70,6 +82,343 @@ class VaultInboxHostTest(PrivateHostFixture):
         calls=[row for row in self.calls[self.import_call_start:] if row['path']=='/inbox-message.html']
         self.assertEqual(len(calls),1)
         self.assertTrue(calls[0]['cookie']);self.assertFalse(calls[0]['bearer'])
+
+    def test_chat_loads_at_its_message_and_selects_attachments(self):
+        chat = '73000000-0000-4000-8000-0000000000c1'
+        address = self.origin+'/?app=chat&chat='+chat+'&message=7&presentation=desktop'
+        type(self).native_areas = ['chat']
+        window = self.window(pilot=True, app='chat', start=address)
+        window.timer.stop(); self.wait(lambda: window._worker is None)
+        self.assertEqual(window.page.url().toString(), address)
+        with tempfile.TemporaryDirectory(dir=self.root) as folder:
+            first = Path(folder)/'synthetic-large.bin'
+            with first.open('wb') as file: file.truncate(80*1024**2)
+            second = Path(folder)/'synthetic-note.txt'; second.write_text('Attachment')
+            paths = [str(first), str(second)]
+            with patch('server_audio_permissions.choose_local_files', return_value=paths):
+                self.assertEqual(server_audio_permissions.choose(window, QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple), paths)
+            with patch('server_audio_permissions.choose_local_path', return_value=paths[1]):
+                self.assertEqual(server_audio_permissions.choose(window, QWebEnginePage.FileSelectOpen), [paths[1]])
+        # A running window is told through the page's hook, with exactly these three keys (web `app-routes.ts`).
+        from interop_data import Registry
+        from server_notes_handoffs import Requests
+        url = Registry().register(dict(version=2, app='chat', id=chat, item_id='9', title='Lumen Chat & Meet',
+            locator=dict(server=window.session.binding.origin, account=window.session.binding.account)))
+        self.js(window, "window.__lumenOpenReference=value=>{window.opened=JSON.stringify(value);return true}")
+        requests = Requests(window)
+        requests.activate({'reference': url})
+        self.wait(lambda: not requests.pending, timeout=5000)
+        self.assertEqual(json.loads(self.js(window, 'window.opened')), {'app': 'chat', 'id': chat, 'item_id': '9'})
+        meeting = '73000000-0000-4000-8000-0000000000e1'
+        url = Registry().register(dict(version=2, app='chat', id=chat, meeting=meeting, title='Lumen Chat & Meet',
+            locator=dict(server=window.session.binding.origin, account=window.session.binding.account)))
+        self.js(window, "window.opened=''")
+        requests.activate({'reference': url})
+        self.wait(lambda: not requests.pending, timeout=5000)
+        self.assertEqual(json.loads(self.js(window, 'window.opened')), {'app': 'chat', 'id': chat, 'meeting': meeting})
+
+    def click(self, window, element):
+        """A real click into the page, as a person makes it."""
+        x, y = json.loads(self.js(window, "(()=>{const r=document.getElementById(%s).getBoundingClientRect();"
+                                          "return JSON.stringify([r.x+r.width/2,r.y+r.height/2])})()" % json.dumps(element)))
+        QTest.mouseClick(window.view.focusProxy(), Qt.LeftButton, Qt.NoModifier, QPoint(int(x), int(y)))
+
+    def links(self, window, links):
+        self.js(window, 'document.body.innerHTML=' + json.dumps(''.join(
+            '<p><a id="%s" href="%s" %s>Link %s</a></p>' % (name, address, extra, name) for name, address, extra in links)))
+        QTest.qWait(200)
+
+    def test_chat_saves_its_files_and_hands_other_links_to_the_browser(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        file = self.origin+'/api/chats/73000000-0000-4000-8000-0000000000c1/messages/73000000-0000-4000-8000-0000000000d1/file'
+        foreign = 'https://example.invalid/page?a=1'
+        blank = 'target="_blank" rel="noreferrer"'
+        own = self.origin+'/?app=notes&note=73000000-0000-4000-8000-0000000000f1'
+        self.links(window, [('foreign', foreign, blank), ('picture', file+'?preview=1', blank),
+                            ('file', file, 'download="note.png"'), ('plain', 'http://example.invalid/', blank),
+                            ('own', own, blank), ('secret', 'https://name@example.invalid/', blank),
+                            ('script', 'javascript:void(0)', blank)])
+        saved = self.import_root/'saved'
+        saved.mkdir()
+        targets = iter((saved/'picture.png', saved/'note.png'))
+        address = window.page.url()
+        with patch.object(QDesktopServices, 'openUrl', return_value=True) as opened, \
+                patch('server_app_downloads.choose_local_path', side_effect=lambda *_, **__: str(next(targets))) as asked:
+            self.click(window, 'foreign')
+            self.wait(lambda: opened.called, timeout=5000)
+            opened.assert_called_once_with(QUrl(foreign))
+            for name, target in (('picture', saved/'picture.png'), ('file', saved/'note.png')):
+                self.click(window, name)
+                self.wait(target.exists, timeout=5000)
+                self.assertEqual(target.read_bytes(), b'synthetic')
+            self.click(window, 'own')
+            self.wait(lambda: opened.call_count == 2, timeout=5000)
+            opened.assert_called_with(QUrl(own))
+            for name in ('plain', 'secret', 'script'):
+                self.click(window, name)
+            # Without a click the page opens nothing.
+            self.js(window, "setTimeout(()=>{window.open(%s);window.asked=true},0)" % json.dumps(foreign))
+            self.wait(lambda: self.js(window, 'window.asked'), timeout=5000)
+            QTest.qWait(500)
+            self.assertEqual((opened.call_count, asked.call_count), (2, 2))
+        self.assertEqual(window.page.url(), address)
+        # The page itself loads neither anything foreign nor what went to the browser.
+        self.assertFalse([row for row in self.calls[self.import_call_start:]
+                          if 'example' in row['path'] or 'app=notes' in row['path']])
+
+    def test_other_apps_keep_new_windows_closed(self):
+        window = self.import_window(drive=False, pilot=True, app='photos')
+        self.links(window, [('foreign', 'https://example.invalid/', 'target="_blank"')])
+        with patch.object(QDesktopServices, 'openUrl', return_value=True) as opened:
+            self.click(window, 'foreign')
+            QTest.qWait(800)
+        opened.assert_not_called()
+
+    def media(self, window, constraints, call='getUserMedia'):
+        """What the page gets: the kinds of the tracks handed to it, or the refusal (QtWebEngine's AbortError)."""
+        self.js(window, "window.media='';navigator.mediaDevices.%s(%s).then(found=>{window.media="
+                        "found.getTracks().map(track=>track.kind).sort().join();found.getTracks().forEach(track=>track.stop())},"
+                        "error=>window.media=error.name)" % (call, constraints))
+        self.wait(lambda: self.js(window, 'window.media'), timeout=5000)
+        return self.js(window, 'window.media')
+
+    def record(self, window, constraints):
+        self.js(window, "window.take='';navigator.mediaDevices.getUserMedia(%s).then("
+                        "found=>{window.tracks=found.getTracks();window.take='on'})" % constraints)
+        self.wait(lambda: self.js(window, 'window.take'), timeout=5000)
+        return self.js(window, "window.tracks.map(track=>track.readyState).join()")
+
+    def interrupt(self, window):
+        window.block('offline')
+        window.verify(reconnect=True)
+        self.wait(lambda: window._live and window._loaded, timeout=15000)
+
+    class Permission:
+        def __init__(self, origin, kind): self.url=origin; self.kind=kind; self.granted=self.denied=0
+        def origin(self): return QUrl(self.url)
+        def permissionType(self): return self.kind
+        def isValid(self): return True
+        def grant(self): self.granted+=1
+        def deny(self): self.denied+=1
+        def reset(self): pass
+
+    def answered(self, window, origin, requested):
+        value = self.Permission(origin, requested)
+        server_audio_permissions.permission(window, value)
+        return value.granted, value.denied
+
+    def test_chat_gets_microphone_camera_and_screen_for_its_own_page_only(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        self.assertTrue(window.page.settings().testAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled))
+        with patch('server_audio_permissions.ask_permission', side_effect=AssertionError('As on the iPhone')):
+            # A voice message: a blocked window takes the microphone back and keeps its page, frozen.
+            self.assertEqual(self.record(window, '{audio:true}'), 'live')
+            self.interrupt(window)
+            self.assertEqual(self.js(window, "window.tracks.map(track=>track.readyState).join()"), 'ended')
+            self.assertEqual(self.record(window, '{audio:true}'), 'live')
+            # A meeting: camera too. A blocked window drops the whole page, so that nothing is shown or heard on.
+            self.assertEqual(self.media(window, '{video:true}'), 'video')
+            self.assertEqual(self.record(window, '{audio:true,video:true}'), 'live,live')
+            window.block('offline')
+            self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Discarded)
+            window.verify(reconnect=True)
+            self.wait(lambda: window._live and window._loaded, timeout=15000)
+            self.assertEqual(self.js(window, 'typeof window.tracks'), 'undefined')
+
+        kind = QWebEnginePermission.PermissionType
+        wanted = (kind.MediaAudioCapture, kind.MediaVideoCapture, kind.MediaAudioVideoCapture,
+                  kind.DesktopVideoCapture, kind.DesktopAudioVideoCapture)
+        for requested in wanted:
+            self.assertEqual(self.answered(window, self.origin+'/', requested), (1, 0), requested)
+            for origin in ('https://foreign.invalid/', self.origin.replace('https:', 'http:')+'/', ''):
+                self.assertEqual(self.answered(window, origin, requested), (0, 1), (origin, requested))
+        for requested in (kind.Geolocation, kind.Notifications, kind.ClipboardReadWrite, kind.MouseLock):
+            self.assertEqual(self.answered(window, self.origin+'/', requested), (0, 1), requested)
+        self.assertTrue(hasattr(window, '_topbar_audio'))  # the panel shows that Lumen records
+        # No subframe loads here, neither a foreign page nor one of the Server.
+        other = QWebEnginePage.NavigationType.NavigationTypeOther
+        for address in ('about:srcdoc', window.session.url, 'https://foreign.invalid/'):
+            self.assertFalse(window.page.acceptNavigationRequest(QUrl(address), other, False), address)
+        window.block('revoked')
+        for requested in wanted:
+            self.assertEqual(self.answered(window, self.origin+'/', requested), (0, 1), requested)
+        self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Discarded)
+
+    def test_chat_comes_back_after_a_broken_connection_that_followed_a_message(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        self.js(window, "fetch('/api/chats/73000000-0000-4000-8000-0000000000c1/messages',{method:'POST',body:'{}'})"
+                        ".finally(()=>window.sent=true)")
+        self.wait(lambda: self.js(window, 'window.sent'), timeout=5000)
+        window.block('offline')
+        self.assertFalse(window.session.uncertain)
+        window.retry.click()
+        self.wait(lambda: window._live and window._loaded and window.stack.currentWidget() is window.view)
+
+    def test_chat_meeting_is_locked_only_by_the_third_failed_read(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        proven = []
+
+        def read(status):
+            type(self).me_status = status
+            window.verify(ready=lambda: proven.append(status))
+            self.wait(lambda: window._worker is None)
+
+        window._meeting = True
+        for status in (502, 502, None, 502, 502):
+            read(status)
+            self.assertTrue(window._live and window.session.usable, status)
+            self.assertIs(window.stack.currentWidget(), window.view)
+        self.assertEqual(proven, [None])  # a tolerated failure proves nothing
+        read(502)
+        self.assertFalse(window._live)
+        self.assertIs(window.stack.currentWidget(), window.status_page)
+
+    def test_chat_says_that_the_device_was_disconnected(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        type(self).revoked = True;type(self).device_status = 401
+        window.verify()
+        self.wait(lambda: not window._live and window._worker is None)
+        # What happens to the window afterwards does not turn it into something else.
+        for again in (window.retry.click, lambda: window.block('offline')):
+            again()
+            self.wait(lambda: window._worker is None)
+            self.assertIn('vom Server getrennt', window.status.text())
+        self.assertEqual(window.session.state, 'revoked')
+
+    def test_chat_asks_for_no_new_pairing_when_only_the_session_ended(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        type(self).revoked = True  # changed device rights drop the app session; the device key stays good
+        window.verify()
+        self.wait(lambda: not window._live and window._worker is None)
+        for again in (lambda: None, window.retry.click):
+            again()
+            self.wait(lambda: window._worker is None)
+            self.assertNotIn('getrennt', window.status.text())
+        self.assertEqual(window.session.state, 'expired')
+
+    def test_chat_meeting_is_dropped_without_waiting_for_the_page(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        window._meeting = True
+        with patch.object(window, '_capture'):  # a hung page never answers
+            window.block('revoked')
+        self.assertEqual(window.page.lifecycleState(), QWebEnginePage.LifecycleState.Discarded)
+        self.assertFalse(window._loaded)
+
+    def test_chat_keeps_unsent_text_once_the_meeting_was_left(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+
+        def still_in_meeting(page):
+            window._meeting = True
+            self.js(window, 'document.body.innerHTML=' + json.dumps(page))
+            window.verify()
+            self.wait(lambda: window._worker is None)
+            self.js(window, '0')  # the page's answer about the meeting arrived before this one
+            return window._meeting
+
+        for page in ('<div class="ch-page" data-meeting="on"></div>', '<main>says nothing of a meeting</main>'):
+            self.assertTrue(still_in_meeting(page), page)
+        for page in ('<div class="ch-page" data-meeting="talk"><div class="mt-after"></div></div>',
+                     '<main><div class="ch-page"><textarea></textarea></div></main>'):
+            self.assertFalse(still_in_meeting(page), page)
+        # Like the chat page: it asks before unsent text is lost.
+        self.js(window, "addEventListener('beforeunload',e=>e.preventDefault());"
+                        "const field=document.querySelector('textarea');field.value='Noch nicht gesendet';"
+                        "field.dispatchEvent(new Event('input',{bubbles:true}))")
+        window.block('offline')
+        self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen)
+        self.assertEqual(window.session.draft(window._binding), 'Noch nicht gesendet')
+
+    def test_chat_shares_only_the_screen_picked_here(self):
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        dialog = server_audio_permissions.QInputDialog
+
+        class Request:
+            def __init__(self, screens, windows):
+                self.screens=QStandardItemModel();self.windows=QStandardItemModel();self.chosen=[]
+                for model,names in ((self.screens,screens),(self.windows,windows)):
+                    for name in names:model.appendRow(QStandardItem(name))
+            def screensModel(self): return self.screens
+            def windowsModel(self): return self.windows
+            def selectScreen(self, index): self.chosen.append(('screen', index.row()))
+            def selectWindow(self, index): self.chosen.append(('window', index.row()))
+            def cancel(self): self.chosen.append(('nothing', 0))
+
+        def shared(request, pick, accept=1):
+            def answer(shown):
+                offered.append(shown.comboBoxItems());shown.setTextValue(shown.comboBoxItems()[pick]);return accept
+            offered = []
+            with patch.object(dialog, 'exec', answer):
+                server_audio_permissions.share(window, request)
+            return offered, request.chosen
+
+        sources = (['Whole screen'], ['Editor', 'Editor'])
+        self.assertEqual(shared(Request(*sources), 0), ([['Whole screen', 'Editor', 'Editor ·']], [('screen', 0)]))
+        self.assertEqual(shared(Request(*sources), 2)[1], [('window', 1)])
+        self.assertEqual(shared(Request(*sources), 1, accept=0)[1], [('nothing', 0)])
+        self.assertEqual(shared(Request([], []), 0), ([], [('nothing', 0)]))
+        window.block('revoked')
+        self.assertEqual(shared(Request(*sources), 0), ([], [('nothing', 0)]))
+
+    def meeting_services(self, count):
+        """Stand-ins for the meeting service: they accept a WebSocket and keep it."""
+        release = threading.Event();self.addCleanup(release.set)
+
+        class Service(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+            def log_message(self, *args): pass
+            def do_GET(self):
+                key = self.headers.get('Sec-WebSocket-Key', '')+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+                self.send_response(101);self.send_header('Upgrade', 'websocket');self.send_header('Connection', 'Upgrade')
+                self.send_header('Sec-WebSocket-Accept', base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+                self.end_headers();release.wait(timeout=20);self.close_connection = True
+
+        ports = []
+        for _ in range(count):
+            server = ThreadingHTTPServer(('127.0.0.1', 0), Service)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(self.root/'leaf.pem', self.root/'key.pem')
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+            ports.append(server.server_port)
+        return ports
+
+    def connects(self, window, port):
+        self.js(window, "window.socket='';{const socket=new WebSocket('wss://127.0.0.1:%d/rtc');"
+                        "socket.onopen=()=>window.socket='open';socket.onerror=()=>window.socket='refused'}" % port)
+        self.wait(lambda: self.js(window, 'window.socket'), timeout=5000)
+        return self.js(window, 'window.socket')
+
+    def test_chat_reaches_only_the_meeting_service_its_page_names(self):
+        named, other = self.meeting_services(2)
+        type(self).page_policy = "default-src 'self'; script-src 'unsafe-inline'; connect-src 'self' wss://127.0.0.1:%d" % named
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        self.assertEqual(window._meeting_services, {('127.0.0.1', named)})
+        self.assertEqual(self.connects(window, other), 'refused')
+        self.assertFalse(window._meeting)
+        self.assertEqual(self.connects(window, named), 'open')
+        self.assertTrue(window._meeting)
+        # The window's own rule, apart from the page's policy: an address it was not given is refused.
+        window._meeting_services = set()
+        self.assertEqual(self.connects(window, named), 'refused')
+        window.block('offline')
+        self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Discarded)
+        # Another app gets no such connection, whatever its page says.
+        photos = self.import_window(drive=False, pilot=True, app='photos')
+        self.assertEqual((photos._meeting_services, self.connects(photos, named)), (set(), 'refused'))
+
+    def test_other_apps_get_no_microphone_camera_or_screen(self):
+        window = self.import_window(drive=False, pilot=True, app='photos')
+        self.assertFalse(window.page.settings().testAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled))
+        for constraints in ('{audio:true}', '{video:true}'):
+            self.assertEqual(self.media(window, constraints), 'AbortError')
+        self.assertNotEqual(self.media(window, '{video:true}', 'getDisplayMedia'), 'video')
+        kind = QWebEnginePermission.PermissionType
+        audio = self.import_window(drive=False, pilot=True, app='audio')
+        for requested in (kind.MediaVideoCapture, kind.MediaAudioVideoCapture, kind.DesktopVideoCapture,
+                          kind.DesktopAudioVideoCapture):
+            for app in (window, audio):
+                self.assertEqual(self.answered(app, self.origin+'/', requested), (0, 1), requested)
+        self.assertEqual(self.answered(window, self.origin+'/', kind.MediaAudioCapture), (0, 1))
 
     def test_each_app_opens_only_its_private_bound_page(self):
         for app in ('vault', 'inbox', 'photos'):

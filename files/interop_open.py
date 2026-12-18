@@ -11,7 +11,7 @@ from lumen_i18n import tr
 
 
 def launch(app,args=(),root=None):
-    if app not in APPS:raise ValueError(tr('Unbekannte Lumen-Anwendung.'))
+    if app not in APPS | {'chat'}:raise ValueError(tr('Unbekannte Lumen-Anwendung.'))
     folder=Path(__file__).resolve().parent
     command=[sys.executable,str(folder/('app.py' if app=='files' else 'tools_app.py'))]
     if app!='files':command.append(app)
@@ -27,7 +27,7 @@ def open_url(url,root=None):
         request=registry.request(parts.path[1:]);launch(request['target'],['--handoff',request['id']],root);return
     ref=registry.resolve(url)
     if ref.get('version')==2:
-        target={'note':'wissen','projects':'workbench','code':'code','media':'meetings','inbox':'inbox'}.get(ref['app'])
+        target={'note':'wissen','projects':'workbench','code':'code','media':'meetings','inbox':'inbox','chat':'chat'}.get(ref['app'])
         if not target:raise ValueError(tr('Diesen Serververweis in der zugehörigen Server-App öffnen.'))
         launch(target,['--ref',url],root);return
     if ref['app']=='wissen' and ref.get('locator',{}).get('area')=='lumen':

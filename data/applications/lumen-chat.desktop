@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lumen Chat & Meet
+Comment=Messages to people on your Lumen Server
+Comment[de]=Nachrichten an Menschen auf deinem Lumen Server
+Exec=%INSTALL_BIN%/lumen-chat
+Icon=lumen-chat
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=lumen-chat
+Keywords=Lumen;chat;Nachrichten;messages;

@@ -106,11 +106,15 @@ Item {
     function displayNotice(row) {
         if(inhibited || !row.localIdentity) return row;
         const local=localItems.find(item=>item.id===row.localIdentity);
-        return local ? Object.assign({},local,{system:false}) : row;
+        return local ? Object.assign({},local,{system:false,localIdentity:row.localIdentity}) : row;
     }
     onLocalItemsChanged: {
-        if(popup.visible && popup.notice && popup.notice.localIdentity && !inhibited)
+        if(popup.visible && popup.notice && popup.notice.localIdentity && !inhibited) {
+            const rang=popup.ringing;
             popup.notice=displayNotice(popup.notice);
+            // Answered here or elsewhere, or the call is over.
+            if(rang && !popup.ringing) popup.dismiss();
+        }
     }
     function rebuild() {
         const rows=[];
@@ -143,7 +147,8 @@ Item {
             if(primary && ownsPopups && !presented[stamp]) {
                 retained[stamp]=true;
                 const priority=value(N.Notifications.UrgencyRole)!==N.Notifications.LowUrgency || settings.lowPriorityPopups;
-                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && active) {
+                // A call that rings keeps the popup.
+                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && active && !(popup.visible && popup.ringing)) {
                     popup.present(displayNotice(row)); if(row.localIdentity)host.refresh(); toastIdentity=row.id; popupValid=true; messages.playSoundHint(idx);
                     presentedNew=true;
                 }
@@ -217,7 +222,17 @@ Item {
             host.act(next.id,false,next.operation);
         }
     }
-    Timer { interval: host.panelOpen || fullWindow.visible ? 2000 : 5000; repeat: true; running: true; triggeredOnStart: true; onTriggered: { host.now=new Date(); host.refresh(); } }
+    // The ringtone repeats as long as the call's popup is shown.
+    Timer {
+        interval: 3000; repeat: true; running: popup.visible && popup.ringing
+        onTriggered: {
+            for(let i=0; i<messages.rowCount(); i++) {
+                const idx=messages.index(i,0);
+                if(String(messages.data(idx,N.Notifications.IdRole))===host.toastIdentity) { messages.playSoundHint(idx); return; }
+            }
+        }
+    }
+    Timer { interval: popup.visible && popup.ringing ? 1000 : host.panelOpen || fullWindow.visible ? 2000 : 5000; repeat: true; running: true; triggeredOnStart: true; onTriggered: { host.now=new Date(); host.refresh(); } }
     onPanelOpenChanged: if(panelOpen) {messages.lastRead=new Date();refresh();rebuild();}
     Component.onCompleted: { checkLock(); rebuild(); }
     P5Support.DataSource {
@@ -239,7 +254,13 @@ Item {
                     if(host.primary) N.Server.inhibited=host.inhibited;
                     if(!host.ownsPopups) popup.dismiss();
                 }
-                const next=result.items.map(row=>Object.assign({},row,{system:false,icon:"lumen",actions:row.target?[{key:"open",label:host.tr(({question:"Antworten",decision:"Anfrage prüfen",problem:"Ursache prüfen",result:"Ergebnis ansehen",suggestion:"Vorschlag ansehen"})[row.kind]||"Öffnen")}]:[]}));
+                const next=result.items.map(row=>{
+                    // `ring` is the end of a call's ringing; it rings while the notice is open.
+                    const ringing=row.ring*1000>Date.now() && !row.read && !row.archived && !row.resolved && row.snoozed*1000<=Date.now();
+                    const actions=ringing ? [{key:"open",label:host.tr("Annehmen")},{key:"read",label:host.tr("Später")}]
+                        : row.target ? [{key:"open",label:host.tr(({question:"Antworten",decision:"Anfrage prüfen",problem:"Ursache prüfen",result:"Ergebnis ansehen",suggestion:"Vorschlag ansehen"})[row.kind]||"Öffnen")}] : [];
+                    return Object.assign({},row,{system:false,icon:"lumen",ringing:ringing,actions:actions});
+                });
                 if(JSON.stringify(host.localItems)!==JSON.stringify(next)) host.localItems=next;
                 host.error="";
                 if(source.endsWith(" --notification-read-all")){host.rebuild();host.publishPreview();}

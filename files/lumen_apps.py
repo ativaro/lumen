@@ -10,7 +10,7 @@ from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
 from lumen_app_catalogue import catalogue
 
 
-COMPANIONS = ('translate', 'wissen', 'inbox', 'photos', 'vault', 'reader', 'meetings', 'household', 'workbench', 'radio', 'code')
+COMPANIONS = ('translate', 'wissen', 'chat', 'inbox', 'photos', 'vault', 'reader', 'meetings', 'household', 'workbench', 'radio', 'code')
 from server_app_session import APP_NAMES
 SERVER_APPS = {desktop.removeprefix('lumen-'): kind for kind, (_, desktop) in APP_NAMES.items()}
 

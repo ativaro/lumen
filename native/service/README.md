@@ -35,9 +35,9 @@ the program when the installer fingerprint is unchanged. Existing V1-only profil
 
 One JSON request per connection, ended by a newline or by the client closing its sending side; one
 JSON answer (ended by a newline), then the service closes the connection. `notes.attach` sends the
-bytes it names in `size` after its request's newline. `engine.turn` and
-`bridge.receive` instead answer with one JSON line per event until their last; the client keeps its
-side open (and may send lines of its own to a turn, below). Requests and answers carry `"v": 1`. A request without it or in
+bytes it names in `size` after its request's newline. `engine.turn`,
+`bridge.receive` and `bridge.events` instead answer with one JSON line per event until their last; the client
+keeps its side open (and may send lines of its own to a turn, below). Requests and answers carry `"v": 1`. A request without it or in
 another version gets `{"v":1,"error":"unsupported_version"}` and nothing is done. Other errors:
 `invalid_request` (no JSON object, or an `engine.*` request the service cannot read) and
 `unknown_op`. A refusal the view shows is `{"v":1,"failed":"<text in the window's language>",
@@ -207,6 +207,7 @@ answered on the engines' thread, so a slow server never holds up a search or a t
 |---|---|
 | `bridge.request` with `path` (with its query), `body` (the JSON text to POST, or `null` for a GET) and `timeout` (seconds) | `{"status":200,"reason":"OK","headers":[["content-type","…"],…],"body":"<base64>"}` for every status, a redirect too (it is not followed) |
 | `bridge.receive` with `path`, `file` (absolute, must not exist yet), `limit` (bytes) and `timeout` | `{"received":<bytes so far>}` after every part, then `{"status":200,…,"size":n,"sha256":"<hex>"}`; a refusal answers like `bridge.request` |
+| `bridge.events` | Holds `GET /bridge/events/stream` (server-sent events): `{"changed":true}` when notices may have changed (an `invalidate` of the area `notifications` or `chat`, or a `reset`, as at the channel's begin; events of 300 ms make one line). No event content is passed on and nothing is resumed. The last line says why the channel ended: the server's status (`404` from a server without it), a `failure` (nothing for 45 s is a `timeout`, the server sends every 15 s) or `closed`. The client opens it again; closing its side ends the channel |
 | `bridge.request` as above, with `seat: true` and `proof` (the content of `$XDG_RUNTIME_DIR/lumen/seat-proof`) | Only for `POST /bridge/tasks`, `POST /bridge/apps/session-ticket`, `POST /bridge/tasks/<id>/approvals/proposal\|call\|tool/<id>`; any other method and path answers `{"error":"invalid_request"}`. The request chooses neither token, file nor target: the service takes server, token and CA from its own `connection.json` and the key from `seat.json` beside it. As above, plus `"seat":"used"` (sent with the key as the bearer), `"missing"` (nothing to lend: no usable key, or a `server` that is not the service's own pairing, or no pairing in its folder; sent as any other request, with the pairing's token, or with the request's own where the service has none) or `"rejected"` (the Server answered the key with 401, as a replaced key does and as a Server that knows no keys does: sent once more with the token, whose answer is the answer; a revoked device is refused twice). Any other answer, an error too, is the key's answer and is not repeated. Only a key that would be lent needs the proof: with a missing or wrong one the answer is `{"seat":"stale"}` and nothing is sent, so that the caller reads the proof again (the service it read it from has been replaced) and asks once more |
 | `bridge.seat` with `server` | `{"seat":true}` or `{"seat":false}` (whether the service holds a usable key for that server); never the key |
 | `bridge.trust` with `ca_file` | `{"pem":"<certificates>","only":true}` (the CA file alone) or `{"pem":"<the NSS store's Lumen CAs>","only":false}` (besides the system's) |

@@ -17,11 +17,12 @@ import lumen_connect
 
 APPS = {'notes': ('note', 'notes'), 'projects': ('projects', 'projects'),
         'code': ('code', 'code'), 'compose': ('translate', 'translate'), 'audio': ('media', 'media'),
-        'vault': ('vault', 'vault_sync'), 'inbox': ('inbox', 'inbox'), 'photos': ('photos', 'photos')}
+        'vault': ('vault', 'vault_sync'), 'inbox': ('inbox', 'inbox'), 'photos': ('photos', 'photos'),
+        'chat': ('chat', 'chat')}
 APP_NAMES = {'notes': ('Lumen Notes', 'lumen-wissen'), 'projects': ('Lumen Projekte', 'lumen-workbench'),
              'code': ('Lumen Code', 'lumen-code'), 'audio': ('Lumen Audio Studio', 'lumen-meetings'),
              'vault': ('Lumen Vault', 'lumen-vault'), 'inbox': ('Lumen Inbox', 'lumen-inbox'),
-             'photos': ('Lumen Photos', 'lumen-photos')}
+             'photos': ('Lumen Photos', 'lumen-photos'), 'chat': ('Lumen Chat & Meet', 'lumen-chat')}
 
 
 class SessionError(ValueError):
@@ -43,6 +44,30 @@ def origin(value):
     except ValueError:
         raise SessionError('identity') from None
     return value
+
+
+def meeting_service(value):
+    """(host, port) of a `wss:` address, else None."""
+    try:
+        url = urlsplit(value)
+        if url.scheme != 'wss' or not url.hostname or '*' in url.hostname or url.username is not None:return None
+        return url.hostname, url.port or 443
+    except ValueError:
+        return None
+
+
+def meeting_services(headers):
+    """The services the Server's own page names beside itself: the `wss:` sources of `connect-src` in the policy sent
+    with it, which is how it names the meeting service. `headers` maps a name to the raw values, both as bytes
+    (Qt hands them over as QByteArray)."""
+    found = set()
+    for name, values in headers.items():
+        if bytes(name).lower() != b'content-security-policy':continue
+        for value in values:
+            for directive in bytes(value).decode('latin-1').split(';'):
+                words = directive.split()
+                if words[:1] == ['connect-src']:found.update(filter(None, map(meeting_service, words[1:])))
+    return found
 
 
 @dataclass(frozen=True)
@@ -70,7 +95,7 @@ class Binding:
             if not isinstance(value, str) or any(ord(c)<32 or ord(c)==127 or c=='\\' for c in value):return False
             u = urlsplit(value)
             query=parse_qs(u.query, keep_blank_values=True, strict_parsing=True)
-            key={'notes':'note','projects':'project','code':'entry','audio':'record','inbox':'mail','photos':'photo'}.get(self.app)
+            key={'notes':'note','projects':'project','code':'entry','audio':'record','inbox':'mail','photos':'photo','chat':'chat'}.get(self.app)
             calendar=self.app=='inbox' and 'calendar' in query
             if calendar:key='calendar'
             selected=None
@@ -79,6 +104,13 @@ class Binding:
                 if len(selected)!=1 or str(UUID(selected[0]))!=selected[0]:return False
             if calendar:
                 item=query.pop('event',[])
+                if not selected or len(item)!=1 or str(UUID(item[0]))!=item[0]:return False
+            if self.app=='chat' and 'message' in query:
+                from server_app_links import CHAT_MESSAGE
+                item=query.pop('message')
+                if not selected or len(item)!=1 or not CHAT_MESSAGE.fullmatch(item[0]):return False
+            if self.app=='chat' and 'meeting' in query:
+                item=query.pop('meeting')
                 if not selected or len(item)!=1 or str(UUID(item[0]))!=item[0]:return False
             if self.app=='projects' and 'project_task' in query:
                 item=query.pop('project_task')
@@ -103,6 +135,14 @@ class Binding:
         if self.app != 'inbox' or not self.resource(value):return False
         url = urlsplit(value)
         return bool(not url.query and not url.fragment and re.fullmatch(r'/api/inbox/oauth/launch/[A-Za-z0-9_-]{43}', url.path))
+
+    def attachment(self, value):
+        """The address that downloads a file of a chat message (a picture links to its preview), else None."""
+        if self.app != 'chat' or not self.resource(value):return None
+        url = urlsplit(value)
+        if (url.fragment or url.query not in ('', 'preview=1')
+                or not re.fullmatch(r'/api/chats/[0-9a-f-]{36}/messages/[0-9a-f-]{36}/file', url.path)):return None
+        return self.origin + url.path
 
     def resource(self, value):
         try:
@@ -146,6 +186,7 @@ class AppSession:
         self._draft = ''
         self._write_seen = False
         self._generation = 0
+        self.missed = 0  # failed reads of the session since the last good one
         self.uncertain = False
         self.state = 'disconnected'
         # What the service did with the ticket: "used" (the person's own key), "missing" or "rejected" (issued
@@ -216,7 +257,7 @@ class AppSession:
                 error.close()
                 if writing:self.uncertain=True
                 raise SessionError(self.state) from None
-            if error.code in (401,403):self.close('revoked')
+            if error.code in (401,403):self.close(self._refused())
             if 400<=error.code<500 and error.code!=408:
                 if error.code not in (401,403) and not self.check():
                     error.close()
@@ -280,10 +321,14 @@ class AppSession:
             if not self.check():raise SessionError(self.state)
         except SessionError as e:
             self.close(e.kind); raise
+        except urllib.error.HTTPError as e:
+            e.close(); self.close(self._refused() if e.code == 401 else 'unavailable')
+            raise SessionError(self.state) from None
         except Exception:
             self.close('unavailable'); raise SessionError() from None
 
-    def check(self, *, display_role=None):
+    def check(self, *, display_role=None, patient=False):
+        """`patient`, for a window in a meeting: a ready session outlives two failed reads in a row."""
         if not self._cookie:
             self.close('expired'); return False
         try:
@@ -305,32 +350,52 @@ class AppSession:
                     or user.get('csrf') != self._csrf):
                 self.close('identity'); return False
             self.state = 'uncertain' if self.uncertain else 'ready'
+            self.missed = 0
             if display_role is not None and self.usable:
                 from lumen_service import account_role
                 display_role(account_role(user, self.seat))
             return generation == self._generation and self.usable
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 410):self.close('revoked')
-            else:self.suspend('offline')
+            if e.code in (401, 403, 410):self.close(self._refused())
+            else:self._miss(patient)
             e.close()
         except SessionError as e:
             self.close(e.kind)
         except Exception:
-            self.suspend('offline')
+            self._miss(patient)
         return False
+
+    def _miss(self, patient):
+        self.missed += 1
+        if not (patient and self.state=='ready' and self.missed<3):self.suspend('offline')
+
+    def _refused(self):
+        """What a refused session means. Only a 401 on the device key says that the Server no longer knows this
+        device; anything else, changed device rights above all, ends just this session."""
+        try:lumen_connect.request(self._config, '/bridge/me', timeout=10)
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code == 401:return 'revoked'
+        except Exception:pass
+        return 'expired'
 
     def web_cookie(self):
         if not self.usable:raise SessionError(self.state)
         return b'lumen_session=' + self._cookie + b'; Path=/; Secure; HttpOnly; SameSite=Strict'
 
     def observe_write(self):
+        # Chat & Meet sends every message under a key the Server knows again (`client_key`): what its page sends
+        # once more after a broken connection arrives once, so the window need not stay locked.
+        if self.binding.app=='chat':return
         self._write_seen = True
         if self.state != 'ready':self.uncertain = True;self.state = 'uncertain'
 
     def suspend(self, reason='offline'):
         self._generation += 1
         self.uncertain = self.uncertain or self._write_seen
-        self.state = reason if reason == 'identity' else 'uncertain' if self.uncertain else reason
+        # A withdrawn device stays one: neither a later event nor an unconfirmed write hides it.
+        if self.state == 'revoked':reason = 'revoked'
+        self.state = reason if reason in ('identity','revoked') else 'uncertain' if self.uncertain else reason
 
     def remember_draft(self, text):
         if not isinstance(text, str) or self.binding.app!='code' and len(text.encode('utf-8')) > 1024*1024:

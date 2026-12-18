@@ -12,7 +12,8 @@
 //! It listens on `$XDG_RUNTIME_DIR/lumen/service.sock` (folder 0700, socket 0600, both the user's)
 //! and answers only processes of the same user. A lock file beside the socket keeps one service
 //! per user. Each connection carries one JSON request, ended by a newline or by the client closing
-//! its side, and gets one JSON answer, or for `engine.turn` and `bridge.receive` a line per event;
+//! its side, and gets one JSON answer, or for `engine.turn`, `bridge.receive` and `bridge.events` a
+//! line per event;
 //! all carry the protocol version `"v": 1`. Requests name an operation in `"op"`: `hello` (the build
 //! identity, the SHA-256 of the running program), `quit`, `memory.search` and the `engine.*`,
 //! `persona.*`, `bridge.*`, `notes.*` and the memory's `memory.*` operations (`recall.rs`,

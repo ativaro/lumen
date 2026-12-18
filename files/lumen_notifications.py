@@ -51,7 +51,8 @@ def database(path=None):
                     "ALTER TABLE notifications ADD COLUMN wake_notified REAL NOT NULL DEFAULT 0"
                 )
             columns={row[1] for row in db.execute("PRAGMA table_info(notifications)")}
-            for name,sql in {"kind":"TEXT NOT NULL DEFAULT 'message'","resolved":"INTEGER NOT NULL DEFAULT 0","completion_supported":"INTEGER NOT NULL DEFAULT 1"}.items():
+            for name,sql in {"kind":"TEXT NOT NULL DEFAULT 'message'","resolved":"INTEGER NOT NULL DEFAULT 0","completion_supported":"INTEGER NOT NULL DEFAULT 1",
+                             "ring":"REAL NOT NULL DEFAULT 0"}.items():
                 if name not in columns:db.execute("ALTER TABLE notifications ADD COLUMN "+name+" "+sql)
             db.execute(
                 "CREATE TABLE IF NOT EXISTS status_events(source TEXT,key TEXT,bad INTEGER,revision INTEGER,PRIMARY KEY(source,key))"
@@ -61,6 +62,11 @@ def database(path=None):
                 cursor INTEGER NOT NULL DEFAULT 0)""")
             db.execute("""CREATE TABLE IF NOT EXISTS outbox (
                 id TEXT PRIMARY KEY, changes TEXT NOT NULL, revision INTEGER NOT NULL, version TEXT NOT NULL)""")
+            # `seen`: the highest number the Server has sent, also of a notice that is not kept here.
+            if "seen" not in {row[1] for row in db.execute("PRAGMA table_info(bindings)")}:
+                db.execute("ALTER TABLE bindings ADD COLUMN seen INTEGER NOT NULL DEFAULT 0")
+                # Once: what could not be synchronized until now is taken over without popups, as at pairing.
+                db.execute("UPDATE bindings SET cursor=-1")
             db.execute(
                 "DELETE FROM notifications WHERE scope='local' AND archived=1 AND updated<?",
                 (time.time() - 30 * 86400,),
@@ -139,7 +145,11 @@ def publish(
     return identity
 
 
-def toast(source, identity):
+def toast(source, identity, ring=0):
+    # A call rings until `ring`: the popup stays that long, with a ringtone (NotificationToast.qml).
+    left = int((ring - time.time()) * 1000)
+    call = ["-t", str(left), "-h", "string:category:call.incoming",
+            "-h", "string:sound-name:phone-incoming-call"] if left > 0 else []
     source = "Lumen Notes" if source == "Lumen Wissen" else source
     # KDE remains the only popup owner and applies its own DND/lock-screen rules.
     # Keep private task titles/bodies out of the lock-screen toast.
@@ -153,6 +163,7 @@ def toast(source, identity):
                 source,
                 "-h",
                 "string:x-lumen-id:" + identity,
+                *call,
                 source,
                 tr("Eine neue Meldung ist in Lumen Notification bereit."),
             ],
@@ -218,7 +229,12 @@ def snapshot(path=None, wake=True):
 
 def change(identity, action, path=None):
     with database(path) as db:
+        row = db.execute("SELECT ring FROM notifications WHERE id=?", (identity,)).fetchone()
         _change(db, identity, action)
+    if row and row["ring"] > time.time():
+        from notification_sync import push
+
+        push(identity, path)
 
 
 def mark_visible_read(path=None):
@@ -243,7 +259,19 @@ def _change(db, identity, action):
         raise ValueError("Local discussions use the native selected-message action")
     if action in ("open","discuss"):
         target = row["target"]
-        if row["scope"] != "local":
+        if action == "open" and row["scope"] != "local" and target.startswith("chat:"):
+            from interop_data import Registry
+            from interop_open import open_url
+
+            binding = db.execute(
+                "SELECT server FROM bindings WHERE scope=?", (row["scope"],)
+            ).fetchone()
+            account, chat, place = target.removeprefix("chat:").split("/")
+            # A message, or `m:<meeting>`: the entrance of that meeting.
+            place = dict(meeting=place[2:]) if place.startswith("m:") else dict(item_id=place)
+            open_url(Registry().register(dict(version=2, app="chat", id=chat, title="Lumen Chat & Meet",
+                                              locator=dict(server=binding["server"], account=account), **place)))
+        elif row["scope"] != "local":
             from urllib.parse import urlencode
             from uuid import UUID
 

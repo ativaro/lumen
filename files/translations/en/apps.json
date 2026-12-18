@@ -53,7 +53,13 @@
   "Der Bereich ist nur für Lumen Notes verfügbar.": "Areas are only available for Lumen Notes.",
   "Unbekannter Bereich.": "Unknown knowledge area.",
   "Deine Fotos, Sammlungen und Entdecken": "Your photos, collections and discovery",
+  "Nachrichten an Menschen auf deinem Server": "Messages to people on your server",
+  "Lumen Chat & Meet · Anhänge auswählen": "Lumen Chat & Meet · Select attachments",
+  "Lumen Chat & Meet · Anhang auswählen": "Lumen Chat & Meet · Select attachment",
   "Lumen Photos · Fotos oder Videos auswählen": "Lumen Photos · Select photos or videos",
   "Lumen Photos · Foto oder Video auswählen": "Lumen Photos · Select a photo or video",
-  "Bitte reguläre Dateien auswählen.": "Please select regular files."
+  "Bitte reguläre Dateien auswählen.": "Please select regular files.",
+  "Was sollen die anderen sehen?": "What should the others see?",
+  "Teilen": "Share",
+  "Dieses Gerät wurde vom Server getrennt. Eingaben werden nicht erneut gesendet. Verbinde es neu und öffne die App noch einmal.": "The server has disconnected this device. Entries are not sent again. Connect it again and reopen the app."
 }

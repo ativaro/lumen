@@ -12,6 +12,7 @@ import time
 import unittest
 from html import escape
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -85,6 +86,7 @@ class PrivateHostFixture(unittest.TestCase):
                 body=raw_body if self.command=='PUT' else json.loads(raw_body or b'{}')
                 status=200;cookie=False
                 if self.path=='/bridge/me':
+                    status=cls.device_status or 200
                     data=dict(id=cls.native_user,device_id=cls.native_device,capabilities=cls.native_areas,
                               permissions_revision=cls.native_revision)
                 elif self.path.startswith('/bridge/drive/'):
@@ -137,8 +139,9 @@ class PrivateHostFixture(unittest.TestCase):
                     if cls.hold_check:
                         cls.check_started.set();cls.release_check.wait(timeout=10)
                     status=403 if cls.revoked or 'lumen_session='+'c'*43 not in self.headers.get('Cookie','') else 200
+                    status=cls.me_status or status
                     data=dict(user=dict(id=USER,device_id=DEVICE,desktop_app=cls.app_kind,device_kind='desktop',
-                                        capabilities=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos'}[cls.app_kind]],admin=False,csrf='fixture'))
+                                        capabilities=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos','chat':'chat'}[cls.app_kind]],admin=False,csrf='fixture'))
                     data['user'].update(profile)
                 elif self.path=='/api/note-drafts/tags':data=dict(body=body['body'],tags=[])
                 elif self.path=='/api/translate':
@@ -146,6 +149,16 @@ class PrivateHostFixture(unittest.TestCase):
                         cls.write_started.set();cls.release_write.wait(timeout=10)
                     status=403;data={'detail':'App jobs remain gated.'}
                 elif self.path=='/api/ping':data={'cookie':'lumen_session='+'c'*43 in self.headers.get('Cookie','')}
+                elif self.path.startswith('/api/chats/'):
+                    self.send_response(200);self.send_header('Content-Type','image/png')
+                    self.send_header('Content-Disposition','attachment; filename="picture.png"')
+                    self.send_header('Content-Length','9');self.end_headers();self.wfile.write(b'synthetic');return
+                elif self.path=='/bridge/events/stream?after=0' and cls.events is not None:
+                    self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
+                    for event,value in (('ready',dict(cursor=0,areas=['chat'])),('invalidate',dict(id=1,kind='chat.changed',area='chat'))):
+                        self.wfile.write(('event: '+event+'\ndata: '+json.dumps(value)+'\nid: 1\n\n').encode())
+                    self.wfile.flush();cls.events.wait(timeout=15);return
+                elif self.path=='/bridge/events/stream?after=0':status=404;data={}
                 elif self.path=='/inbox-message.html':
                     data='<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src blob:; base-uri \'none\'; form-action \'none\'"><title>Mail</title><body></body>'
                 elif cls.preview_document is not None and urlsplit(self.path).path=='/api/code-library/'+FILE+'/code-document':
@@ -159,6 +172,8 @@ class PrivateHostFixture(unittest.TestCase):
                 raw=data.encode() if isinstance(data,str) else json.dumps(data).encode()
                 self.send_response(status);self.send_header('Content-Type','text/html' if isinstance(data,str) else 'application/json')
                 self.send_header('Content-Length',str(len(raw)))
+                if cls.page_policy and self.path.startswith('/?app='):
+                    self.send_header('Content-Security-Policy',cls.page_policy)
                 if cls.preview_document is not None and urlsplit(self.path).path=='/api/code-library/'+FILE+'/code-document':
                     self.send_header('Content-Security-Policy',"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'")
                     self.send_header('X-Frame-Options','SAMEORIGIN')
@@ -179,9 +194,10 @@ class PrivateHostFixture(unittest.TestCase):
         type(self).profile_fields={}
         type(self).app_kind='compose';type(self).hold_check=False
         type(self).preview_document=None;type(self).ticket_bearers=[]
+        type(self).events=None;type(self).page_policy=None
         self.pair();self.addCleanup(shutil.rmtree,lumen_connect.CONFIG.parent,True)
         type(self).renewal_unavailable=False
-        type(self).revoked=False;type(self).hold_write=False
+        type(self).revoked=False;type(self).hold_write=False;type(self).me_status=None;type(self).device_status=None
         type(self).native_user=USER;type(self).native_areas=['translate'];type(self).native_revision=7
         type(self).native_device=DEVICE;type(self).hold_upload=False
         type(self).drive_files=[];type(self).uploads={};type(self).upload_requests=[];type(self).upload_metadata=[]
@@ -220,19 +236,19 @@ class PrivateHostFixture(unittest.TestCase):
         result=[];window.page.runJavaScript(source,world,lambda value:result.append(value))
         self.wait(lambda:bool(result));return result[0]
 
-    def window(self,*,pilot=False,app='compose'):
+    def window(self,*,pilot=False,app='compose',start=None):
         type(self).app_kind=app
         binding=Binding(self.origin,USER,DEVICE,app)
         session=AppSession(dict(server=self.origin,device_id=DEVICE,token='native-only-fixture',ca_file=str(self.cert)),binding)
         from server_app_window import _connection
         window=ServerAppWindow(session,self.root,pilot_connection=_connection()[1] if pilot else None)
-        self.windows.append(window);window.show()
+        window.start_url=start;self.windows.append(window);window.show()
         self.wait(lambda:window._loaded or window.session.state not in ('disconnected','ready'))
         self.wait(lambda:window._loaded)
         return window
 
     def import_window(self,drive=True,*,pilot=False,app='compose'):
-        type(self).native_areas=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos'}[app]]+(['drive'] if drive else [])
+        type(self).native_areas=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos','chat':'chat'}[app]]+(['drive'] if drive else [])
         temp=tempfile.TemporaryDirectory(dir=self.root);self.addCleanup(temp.cleanup)
         self.import_root=Path(temp.name)
         env=patch.dict(os.environ,{'LUMEN_TOOLS_DATA':str(self.import_root/'tools')})
@@ -245,6 +261,29 @@ class PrivateHostFixture(unittest.TestCase):
                        "field.dispatchEvent(new Event('input',{bubbles:true}))")
         captured=[];window._capture(lambda:captured.append(True));self.wait(lambda:bool(captured))
         self.assertIn('Own unsaved Notes text',window.session.draft(window._binding))
+
+
+class EventChannelTest(PrivateHostFixture):
+    """`bridge.events` of the built service as the server connection follows it."""
+    def follow(self):
+        seen=[]
+        sync=SimpleNamespace(changed=lambda config,request:seen.append(config))
+        thread=threading.Thread(target=lumen_connect.follow_events,args=(sync,),daemon=True);thread.start()
+        return thread,seen
+
+    def test_a_change_arrives_at_once_and_a_changed_pairing_ends_the_channel(self):
+        type(self).events=release=threading.Event();self.addCleanup(release.set)
+        thread,seen=self.follow()
+        end=time.monotonic()+10
+        while not seen and time.monotonic()<end:time.sleep(.02)
+        self.assertEqual(seen,[lumen_connect.read_config()])
+        self.assertTrue(thread.is_alive())
+        self.pair(seat=False);thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+
+    def test_a_server_without_the_channel_ends_it_at_once(self):
+        thread,seen=self.follow();thread.join(timeout=10)
+        self.assertEqual((thread.is_alive(),seen),(False,[]))
 
 
 class AccountRoleTest(PrivateHostFixture):
@@ -1016,6 +1055,7 @@ class WindowTest(PrivateHostFixture):
                     window.block('offline')
                     self.wait(lambda:window.page.lifecycleState()==QWebEnginePage.LifecycleState.Discarded)
                     self.assertFalse(window._loaded)
+                    window.verify(reconnect=True);self.wait(lambda:window._live and window._loaded)
                 with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Discard):
                     window.close();self.wait(lambda:window._disposed)
 
@@ -1170,7 +1210,7 @@ class WindowTest(PrivateHostFixture):
     def test_revoked_session_cannot_resume_with_its_old_profile_cookie(self):
         window=self.window();self.pause(window);type(self).revoked=True
         window.verify();self.wait(lambda:window._worker is None)
-        self.assertFalse(window._live);self.assertEqual(window.session.state,'revoked')
+        self.assertFalse(window._live);self.assertEqual(window.session.state,'expired')
 
     def test_different_profile_cannot_supply_resume_cookie_proof(self):
         window=self.window();other=self.window();original=window.profile

@@ -11,6 +11,7 @@ def catalogue(*, include_utilities=False):
         ('translate', 'Lumen Compose', tr('Übersetzen, umformulieren und korrigieren'), 'preferences-desktop-locale'),
         ('wissen', tr('Lumen Notes'), tr('Deine Notizen, Sammlungen und Quellen'), 'accessories-text-editor'),
         ('photos', 'Lumen Photos', tr('Deine Fotos, Sammlungen und Entdecken'), 'lumen-photos'),
+        ('chat', 'Lumen Chat & Meet', tr('Nachrichten an Menschen auf deinem Server'), 'lumen-chat'),
         ('inbox', 'Lumen Inbox', tr('Nachrichten und Kalender an einem Ort'), 'mail-unread'),
         ('notification', 'Lumen Notification', tr('Meldungen, Ergebnisse und Erinnerungen'), 'notifications'),
         ('vault', 'Lumen Vault', tr('Passwörter und geschützte Einträge'), 'document-encrypt'),

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-TOOLS = ('meetings', 'household', 'workbench', 'radio', 'vault', 'inbox', 'reader', 'sound', 'wissen', 'translate')
+TOOLS = ('meetings', 'household', 'workbench', 'radio', 'vault', 'inbox', 'chat', 'reader', 'sound', 'wissen', 'translate')
 MARKER = 'LumenStandaloneToolsInstaller'
 
 

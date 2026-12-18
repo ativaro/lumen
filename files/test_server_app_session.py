@@ -34,6 +34,28 @@ class SessionTest(unittest.TestCase):
             self.assertFalse(photo.navigation(value))
         self.assertFalse(photo.preview_navigation(ORIGIN + '/inbox-message.html'))
 
+    def test_chat_is_one_scoped_server_app_that_opens_at_a_message(self):
+        chat = host.Binding(ORIGIN, USER, DEVICE, 'chat')
+        self.assertEqual((host.APPS['chat'], host.APP_NAMES['chat']), (('chat', 'chat'), ('Lumen Chat & Meet', 'lumen-chat')))
+        self.assertEqual(chat.url, ORIGIN + '/?app=chat&presentation=desktop')
+        for message in ('7', USER):
+            self.assertTrue(chat.navigation(chat.url + '&chat=' + USER + '&message=' + message))
+        for value in (chat.url + '&message=7', chat.url + '&chat=' + USER + '&message=0',
+                      chat.url + '&chat=' + USER + '&message=7&message=8', chat.url + '&chat=nobody',
+                      chat.url + '&token=secret', chat.url.replace(ORIGIN, 'https://other.test')):
+            self.assertFalse(chat.navigation(value), value)
+        photos = host.Binding(ORIGIN, USER, DEVICE, 'photos')
+        self.assertFalse(photos.navigation(photos.url + '&message=7'))
+        from server_app_links import clicked_reference
+        ref = dict(version=2, app='chat', id=DEVICE, title='Lumen Chat & Meet', item_id='7',
+                   locator=dict(server=ORIGIN, account=USER))
+        address = chat.reference_url(ref)
+        self.assertEqual(address, ORIGIN + '/?app=chat&chat=' + DEVICE + '&message=7&presentation=desktop')
+        self.assertEqual(clicked_reference(address, chat), ref)
+        for wrong in ('0', '../x', None):
+            with self.assertRaises(host.SessionError):
+                chat.reference_url(dict(ref, item_id=wrong))
+
     def test_inbox_browser_handoff_only_allows_own_exact_authorization_launch(self):
         inbox = host.Binding(ORIGIN, USER, DEVICE, 'inbox')
         path = ORIGIN + '/api/inbox/oauth/launch/' + 'a' * 43
@@ -315,7 +337,7 @@ class SessionTest(unittest.TestCase):
         session=self.session();self.clock=10;session.connect()
         self.opener.open.side_effect=host.urllib.error.HTTPError(ORIGIN+'/api/me',403,'fixture',{},None)
         self.assertFalse(session.check())
-        self.assertEqual(session.state,'revoked')
+        self.assertEqual(session.state,'expired')
         self.assertFalse(session.usable)
 
     def test_near_expiry_renews_only_auth_without_rotating_cookie_or_losing_draft(self):
@@ -400,6 +422,63 @@ class SessionTest(unittest.TestCase):
                 with self.subTest(value=invalid):self.assertFalse(binding.navigation(invalid))
             for foreign in (dict(ref,locator=dict(server=ORIGIN,account=DEVICE)),dict(ref,app='note' if page!='note' else 'projects')):
                 with self.assertRaises(ValueError):binding.reference_url(foreign)
+
+    def test_only_wss_sources_of_connect_src_name_a_meeting_service(self):
+        policy = (b"default-src 'self' wss://default.test; connect-src 'self' wss://Meet.test ws://plain.test "
+                  b"https://web.test wss: wss://*.wild.test wss://who@user.test wss://other.test:7443/rtc; "
+                  b"media-src wss://media.test")
+        self.assertEqual(host.meeting_services({b'content-security-policy': [policy], b'X-Other': [b'wss://x.test']}),
+                         {('meet.test', 443), ('other.test', 7443)})
+        self.assertEqual(host.meeting_services({b'Content-Security-Policy': [b"connect-src 'self'"]}), set())
+        for address in ('https://meet.test/rtc', 'ws://meet.test', 'wss://meet.test:99999', 'wss:///rtc'):
+            self.assertIsNone(host.meeting_service(address), address)
+
+    def test_a_device_the_server_no_longer_knows_is_revoked_not_unavailable(self):
+        session=self.session()
+        refused=host.urllib.error.HTTPError(ORIGIN,401,'unknown',Message(),None)
+        with patch.object(host.lumen_connect,'request',side_effect=refused):
+            with self.assertRaises(host.SessionError):session.connect()
+        self.assertEqual(session.state,'revoked')
+        # An unconfirmed write does not hide it either.
+        session=self.session();session.connect();session.observe_write()
+        session.close('revoked');session.suspend('revoked');session.suspend('offline')
+        self.assertEqual(session.state,'revoked')
+
+    def test_a_refused_session_is_revoked_only_when_the_device_key_gets_a_401(self):
+        refuse=lambda code:host.urllib.error.HTTPError(ORIGIN,code,'fixture',Message(),None)
+        for device,state in ((None,'expired'),(403,'expired'),(401,'revoked')):
+            def native(config,path,body=None,**kwargs):
+                if device and path=='/bridge/me':raise refuse(device)
+                return self.native_request(config,path,body,**kwargs)
+            for code,call in ((401,'check'),(403,'request'),(410,'check'),(403,'renew')):
+                with self.subTest(device=device,code=code,call=call):
+                    self.opener.open.side_effect=self.web_request;self.clock=10
+                    session=self.session();session.connect()
+                    def web(request,**kwargs):
+                        if request.full_url.endswith('/documents' if call=='request' else '/api/me'):raise refuse(code)
+                        return Response(self.me)
+                    self.opener.open.side_effect=web
+                    with patch.object(host.lumen_connect,'request',side_effect=native):
+                        if call=='request':
+                            with self.assertRaises(host.urllib.error.HTTPError):session.request('/api/documents')
+                        elif call=='renew':
+                            self.clock=860
+                            with patch.object(host.lumen_connect,'request',side_effect=lambda c,path,body=None,**k:
+                                    (_ for _ in ()).throw(refuse(code)) if path.endswith('/session-renew') else native(c,path,body,**k)):
+                                self.assertFalse(session.check())
+                        else:self.assertFalse(session.check())
+                    self.assertEqual(session.state,state)
+
+    def test_only_a_patient_check_outlives_two_failed_reads(self):
+        session=self.session();session.connect()
+        self.opener.open.side_effect=OSError('timeout')
+        for usable in (True,True,False):
+            self.assertFalse(session.check(patient=True))
+            self.assertEqual(session.usable,usable)
+        session=self.session()
+        self.opener.open.side_effect=self.web_request;session.connect()
+        self.opener.open.side_effect=OSError('timeout')
+        self.assertFalse(session.check());self.assertFalse(session.usable)
 
     def test_close_during_ticket_creation_prevents_exchange(self):
         session=self.session();original=self.native_request

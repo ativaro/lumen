@@ -15,6 +15,7 @@ PlasmaCore.Dialog {
     property rect targetGeometry: Qt.rect(0,0,0,0)
     signal action(string identity, string operation)
     signal centerRequested()
+    readonly property bool ringing: !!(notice && notice.ringing)
     function tr(text) { return I18n.tr(text,uiLanguage); }
     function present(row) {
         notice=row
@@ -75,5 +76,5 @@ PlasmaCore.Dialog {
             }
         }
     }
-    property Timer expiryTimer: Timer { id: lifetime; interval: 8000; running: toast.visible && !hover.hovered; onTriggered: toast.dismiss() }
+    property Timer expiryTimer: Timer { id: lifetime; interval: toast.ringing ? Math.max(1,toast.notice.ring*1000-Date.now()) : 8000; running: toast.visible && (toast.ringing || !hover.hovered); onTriggered: toast.dismiss() }
 }

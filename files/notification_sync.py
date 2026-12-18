@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+import threading
 import time
 from datetime import datetime
 from urllib.error import HTTPError
@@ -16,17 +18,55 @@ def timestamp(value):
     )
 
 
-def synchronize(config, profile, request, path=None):
-    if profile.get("notification_protocol") != 1:
-        return False
-    scope = hashlib.sha256(
+# The full synchronization and a change the service reports must not show one notice twice.
+_lock = threading.Lock()
+_profile = None  # (server, device) and who it is, as the last full synchronization saw them
+
+
+def _scope(config, profile):
+    return hashlib.sha256(
         json.dumps([config["server"], str(UUID(profile["user_id"]))]).encode()
     ).hexdigest()
+
+
+def _chat_account(profile):
+    """The account whose chat notices open Chat & Meet; None keeps them in the browser."""
+    return str(UUID(profile["user_id"])) if "chat" in profile.get("capabilities", []) else None
+
+
+def synchronize(config, profile, request, path=None):
+    global _profile
+    if profile.get("notification_protocol") != 1:
+        return False
+    _profile = ((config["server"], config["device_id"]),
+                {key: profile[key] for key in ("user_id", "capabilities", "notification_protocol") if key in profile})
+    with _lock:
+        return _synchronize(config, profile, request, path)
+
+
+def live():
+    """Whether the account of the last full synchronization sees notices: then the Server's event channel is worth
+    holding (lumen_connect.watch_notices)."""
+    return bool(_profile and "notifications" in _profile[1].get("capabilities", []))
+
+
+def changed(config, request, path=None):
+    """The event channel reported a change: the synchronization runs at once, for the account last seen."""
+    known = _profile
+    if known and known[0] == (config["server"], config["device_id"]):
+        synchronize(config, known[1], request, path)
+
+
+def _synchronize(config, profile, request, path=None):
+    scope = _scope(config, profile)
+    account = _chat_account(profile)
     allowed = "notifications" in profile.get("capabilities", [])
     with database(path) as db:
         db.execute(
-            """INSERT INTO bindings(scope,server,device,allowed) VALUES (?,?,?,?)
-            ON CONFLICT(scope) DO UPDATE SET server=excluded.server,device=excluded.device,allowed=excluded.allowed""",
+            # A `cursor` below zero: nothing was taken over for this pairing yet.
+            """INSERT INTO bindings(scope,server,device,allowed,cursor) VALUES (?,?,?,?,-1)
+            ON CONFLICT(scope) DO UPDATE SET server=excluded.server,allowed=excluded.allowed,device=excluded.device,
+            cursor=CASE WHEN bindings.device=excluded.device THEN bindings.cursor ELSE -1 END""",
             (scope, config["server"], config["device_id"], allowed),
         )
         pending = (
@@ -41,11 +81,26 @@ def synchronize(config, profile, request, path=None):
             if allowed
             else []
         )
-        cursor = db.execute(
-            "SELECT cursor FROM bindings WHERE scope=?", (scope,)
-        ).fetchone()["cursor"]
+        cursor, seen = db.execute("SELECT cursor,seen FROM bindings WHERE scope=?", (scope,)).fetchone()
+        newest = max(seen, db.execute(
+            "SELECT max(CAST(external_id AS INTEGER)) FROM notifications WHERE scope=? AND source='Lumen Server'",
+            (scope,),
+        ).fetchone()[0] or 0)
+        ringing = db.execute(
+            "SELECT min(CAST(external_id AS INTEGER)) FROM notifications WHERE scope=? AND source='Lumen Server'"
+            " AND ring>? AND NOT read AND NOT resolved",
+            (scope, time.time()),
+        ).fetchone()[0]
     if not allowed:
         return True
+
+    def take(row):
+        # One notice that cannot be read must not end the synchronization, and with it the event channel.
+        try:
+            ingest(scope, row, path, account, quiet=cursor < 0)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError) as error:
+            logging.getLogger(__name__).warning("Lumen notification skipped: %s", error)
+
     for op in pending:
         try:
             remote = request(
@@ -60,14 +115,18 @@ def synchronize(config, profile, request, path=None):
                     if removed:db.execute('UPDATE notifications SET resolved=0,completion_supported=0 WHERE id=?',(op['id'],))
                 publish('Lumen Notification','completion-protocol:'+scope,'Server unterstützt Erledigen noch nicht','Bitte den Lumen Server aktualisieren. Die Meldung bleibt offen.',kind='problem',popup=False,path=path)
                 continue
-            if error.code not in (404, 409):
+            if error.code in (401, 403):
                 raise
+            if error.code in (408, 429) or error.code >= 500:
+                continue  # this answer waits for the next run; the other notices do not
+            # Any other refusal stays one: the answer is dropped and the Server's state holds.
             with database(path) as db:
-                db.execute(
+                removed = db.execute(
                     "DELETE FROM outbox WHERE id=? AND version=?",
                     (op["id"], op["version"]),
-                )
-            if error.code == 409:
+                ).rowcount
+            # Gone already: `push` got this answer through while we asked, which is no other device's change.
+            if error.code == 409 and removed:
                 from lumen_i18n import tr
 
                 publish(
@@ -92,16 +151,39 @@ def synchronize(config, profile, request, path=None):
                 "UPDATE outbox SET revision=? WHERE id=? AND revision=?",
                 (remote["state_revision"], op["id"], op["revision"]),
             )
-        ingest(scope, remote, path)
-    # Two pages per heartbeat bound work on small machines; subsequent polls continue.
-    for _ in range(2):
-        result = request(config, "/bridge/notifications?after=" + str(cursor))
+        take(remote)
+    def page(after):
+        result = request(config, "/bridge/notifications?after=" + str(after))
         rows = result["items"]
         if not isinstance(rows, list) or len(rows) > 100:
             raise ValueError("Invalid notification page")
         for row in rows:
-            ingest(scope, row, path)
-        cursor = int(result["next"] or 0)
+            take(row)
+        numbers = [row["id"] for row in rows if isinstance(row, dict) and type(row.get("id")) is int]
+        if numbers:
+            with database(path) as db:
+                db.execute("UPDATE bindings SET seen=max(seen,?) WHERE scope=?", (max(numbers), scope))
+        return int(result["next"] or 0)
+
+    # The first run after pairing takes over everything that is there, at once and without popups; only a call
+    # that still rings is shown.
+    if cursor < 0:
+        after = 0
+        while (following := page(after)) > after:
+            after = following
+        with database(path) as db:
+            db.execute("UPDATE bindings SET cursor=0 WHERE scope=?", (scope,))
+        return True
+    # First what came after the newest notice known here (the Server adds those it renewed under their old number),
+    # so that a change shows at once, however long the list.
+    if newest:
+        page(newest)
+    # A call answered elsewhere is read on the Server and so not among the renewed: asked for by its own number.
+    if ringing:
+        page(ringing - 1)
+    # Two pages per heartbeat bound work on small machines; subsequent polls continue.
+    for _ in range(2):
+        cursor = page(cursor)
         with database(path) as db:
             db.execute("UPDATE bindings SET cursor=? WHERE scope=?", (cursor, scope))
         if not cursor:
@@ -109,21 +191,106 @@ def synchronize(config, profile, request, path=None):
     return True
 
 
-def ingest(scope, row, path=None):
+def push(identity, path=None):
+    """The answer to a ringing call goes to the Server at once, not with the next synchronization: it ends the
+    ringing on the person's other devices. What does not get there stays in the outbox."""
+    import lumen_connect  # late: the connector loads this module
+
+    with database(path) as db:
+        op = db.execute(
+            "SELECT o.*,n.external_id FROM outbox o JOIN notifications n ON n.id=o.id WHERE o.id=?", (identity,)
+        ).fetchone()
+    if not op:
+        return
+    try:
+        lumen_connect.request(
+            lumen_connect.read_config(),
+            "/bridge/notifications/" + str(int(op["external_id"])),
+            {"revision": op["revision"], **json.loads(op["changes"])},
+            timeout=5,
+        )
+    except (OSError, ValueError, KeyError):
+        return  # the next synchronization sends it, and settles a conflict
+    with database(path) as db:
+        db.execute("DELETE FROM outbox WHERE id=? AND version=?", (op["id"], op["version"]))
+
+
+def _chat_target(account, row):
+    """`chat:<account>/<chat>/<message>` for a notice about a chat message, `chat:<account>/<chat>/m:<meeting>` for
+    one about a meeting (it opens the entrance), else None."""
+    origin = row.get("origin")
+    if not account or not isinstance(origin, dict) or origin.get("kind") != "chat":
+        return None
+    try:
+        chat = str(UUID(origin["id"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+    if origin.get("meeting"):
+        try:
+            return f"chat:{account}/{chat}/m:{UUID(origin['meeting'])}"
+        except (ValueError, TypeError, AttributeError):
+            return None
+    from server_app_links import CHAT_MESSAGE  # late: the connector loads this module without the app hosts
+
+    # The message by its id (`item_id`) or its running number in the chat (`item_ref`).
+    message = str(origin.get("item_id") or origin.get("item_ref") or "")
+    return f"chat:{account}/{chat}/{message}" if CHAT_MESSAGE.fullmatch(message) else None
+
+
+def ingest(scope, row, path=None, account=None, quiet=False):
     nid = int(row["id"])
     version = int(row["state_revision"])
     if nid < 1 or version < 1:
         raise ValueError("Invalid notification state")
     with database(path) as db:
         previous=db.execute("SELECT * FROM notifications WHERE scope=? AND source='Lumen Server' AND external_id=?",(scope,str(nid))).fetchone()
+        # The Server sends a task's notice to a device without the right to its tasks empty and resolved: nothing
+        # to show, and what was shown before is done.
+        if row.get("title") == "":
+            if previous:
+                db.execute("UPDATE notifications SET resolved=1,state_revision=? WHERE id=? AND state_revision<=?",
+                           (version, previous["id"], version))
+            return
+    chat = _chat_target(account, row)
+    ring = 0
+    if chat and "/m:" in chat:
+        # The end of a call's ringing, by this device's clock: from the seconds the Server still counts
+        # (`ring_left`), else from its time `ring`, then at most 45 s from the first reading. One that cannot be
+        # read rings nobody and ends no synchronization.
+        try:
+            left = row["origin"].get("ring_left")
+            if left is not None:
+                ring = time.time() + left if left > 0 else 0
+            else:
+                stored = previous["ring"] if previous else 0
+                ring = min(timestamp(row["origin"].get("ring")), stored or time.time() + 45)
+        except (ValueError, TypeError, AttributeError):
+            pass
+    target = chat or ("server-task:" + str(UUID(row["task_id"])) if row.get("task_id") else "server")
+    # What the Server says of this notice, as it is kept here: a row that says it already is not written again.
+    state = dict(
+        read=bool(row["read"]),
+        archived=bool(row["archived"]),
+        snoozed=timestamp(row.get("snoozed_until")),
+        state_revision=version,
+        created=timestamp(row["created"]),
+        updated=timestamp(row.get("updated", row["created"])),
+        title=row["title"][:300],
+        body=row.get("body", "")[:2000],
+        kind=row.get("kind", "message"),
+        resolved=bool(row.get("resolved")),
+        completion_supported="resolved" in row,
+        target=target,
+        ring=ring,
+    )
+    if previous and all(previous[name] == value for name, value in state.items()):
+        return
     identity = publish(
         "Lumen Server",
         str(nid),
         row["title"],
         row.get("body", ""),
-        target="server-task:" + str(UUID(row["task_id"]))
-        if row.get("task_id")
-        else "server",
+        target=target,
         scope=scope,
         attention=bool(row.get("attention")),
         kind=row.get("kind","message"),
@@ -132,23 +299,17 @@ def ingest(scope, row, path=None):
     )
     with database(path) as db:
         # An in-flight response must not erase a newer local click or server version.
-        changed=db.execute(
-            """UPDATE notifications SET read=?,archived=?,snoozed=?,state_revision=?,created=?,updated=?,title=?,body=?,kind=?,resolved=?,completion_supported=?
-            WHERE id=? AND state_revision<=? AND NOT EXISTS(SELECT 1 FROM outbox WHERE id=?)""",
-            (
-                bool(row["read"]),
-                bool(row["archived"]),
-                timestamp(row.get("snoozed_until")),
-                version,
-                timestamp(row["created"]),
-                timestamp(row.get("updated",row["created"])),
-                row["title"][:300],row.get("body","")[:2000],row.get("kind","message"),bool(row.get("resolved")),"resolved" in row,
-                identity,
-                version,
-                identity,
-            ),
+        written=db.execute(
+            "UPDATE notifications SET " + ",".join(name + "=?" for name in state)
+            + " WHERE id=? AND state_revision<=? AND NOT EXISTS(SELECT 1 FROM outbox WHERE id=?)",
+            (*state.values(), identity, version, identity),
         )
-    if changed.rowcount and (previous is None or timestamp(row.get("updated",row["created"]))>previous["updated"]) and not (row["read"] or row["archived"] or row.get("resolved") or timestamp(row.get("snoozed_until"))>time.time()):
+    # What the Server does not send to the phone at once is collected in the center here too; a call that still
+    # rings is shown whatever that choice is, as in the browser.
+    ringing = ring > time.time()
+    if (quiet or chat and row.get("push_mode", "immediate") != "immediate") and not ringing:
+        return
+    if written.rowcount and (previous is None or state["updated"]>previous["updated"]) and not (row["read"] or row["archived"] or row.get("resolved") or state["snoozed"]>time.time()):
         with database(path) as db:
             preference=db.execute("SELECT mode FROM preferences WHERE source='Lumen Server'").fetchone()
-        if not preference or preference["mode"]=="popup":toast("Lumen Server",identity)
+        if not preference or preference["mode"]=="popup":toast("Lumen Server",identity,ring)

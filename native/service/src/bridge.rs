@@ -1,7 +1,8 @@
 //! The connection to the user's Lumen Server, the bridge: the desktop's one HTTPS client.
 //!
 //! `bridge.request` sends one request and answers with the server's status, headers and body;
-//! `bridge.receive` streams one download into a new file; `bridge.trust` names the certificates a
+//! `bridge.receive` streams one download into a new file; `bridge.events` holds the server's event
+//! channel and says when notices may have changed; `bridge.trust` names the certificates a
 //! connection trusts, for the TLS connections the Qt side still makes itself. The rules are those of
 //! the earlier Python client: HTTPS only, the device token as bearer, no redirects (a 3xx is answered
 //! like any other status), 4 MiB per answer, and every step (connect, TLS, answer, each read) within
@@ -27,6 +28,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// The largest answer `bridge.request` reads, and the most of a refusal's body it keeps.
 const LIMIT: usize = 4 * 1024 * 1024;
 const BASE64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+/// The server says something on its event channel every 15 s: after this long without, it is dead.
+const SILENCE: Duration = Duration::from_secs(45);
+/// What one change brings (a notice and its chat) comes as several events: one line for all of them.
+const GATHER: Duration = Duration::from_millis(300);
 
 /// Why a request failed. The binding raises for each the exception the earlier client raised.
 #[derive(Debug, PartialEq)]
@@ -751,6 +756,78 @@ async fn download(
     Some(answer)
 }
 
+/// Whether one server-sent event says that notices may have changed: something of the notices or of
+/// a chat, or a `reset` (the channel has just begun, or events were left out).
+fn changes(event: &str, data: &str) -> bool {
+    event == "reset"
+        || event == "invalidate"
+            && serde_json::from_str::<Value>(data)
+                .is_ok_and(|v| matches!(v["area"].as_str(), Some("notifications" | "chat")))
+}
+
+/// The server's event channel (`GET /bridge/events/stream`, server-sent events), held for as long as
+/// it lasts: `{"changed": true}` whenever notices may have changed. No event's content is passed on,
+/// and nothing is resumed: the channel begins with a `reset`, so a caller that opens it again reads
+/// what it missed. Answers why it ended (a refusal, as of an older server without the channel, a
+/// failure, or the server's end of the stream); `None` when the client has left.
+async fn events(
+    connection: &Connection,
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+) -> Option<Value> {
+    let t = Duration::from_secs(15);
+    let (response, _task) = match open(connection, "/bridge/events/stream?after=0", None, t).await {
+        Ok(opened) => opened,
+        Err(failure) => return Some(failure.answer()),
+    };
+    if !response.status().is_success() {
+        return Some(match collect(response, LIMIT, true, t).await {
+            Ok(reply) => reply.answer(),
+            Err(failure) => failure.answer(),
+        });
+    }
+    let mut body = response.into_body();
+    let (mut pending, mut event, mut due) = (Vec::new(), String::new(), None);
+    loop {
+        tokio::select! {
+            data = chunk(&mut body, SILENCE) => {
+                match data {
+                    Ok(Some(data)) => pending.extend_from_slice(&data),
+                    Ok(None) => return Some(Failure::Closed.answer()),
+                    Err(failure) => return Some(failure.answer()),
+                }
+                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                    let text = String::from_utf8_lossy(&pending[..end]);
+                    let text = text.trim_end_matches('\r');
+                    if let Some(name) = text.strip_prefix("event:") {
+                        event = name.trim().to_owned();
+                    } else if let Some(data) = text.strip_prefix("data:") && changes(&event, data) {
+                        due.get_or_insert_with(|| tokio::time::Instant::now() + GATHER);
+                    } else if text.is_empty() {
+                        event.clear();
+                    }
+                    pending.drain(..=end);
+                }
+                // An event names a kind, an area and two ids: a longer line is not this channel.
+                if pending.len() > 64 * 1024 {
+                    return Some(Failure::TooLarge.answer());
+                }
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                due = None;
+                if !line(write, json!({"changed": true})).await {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Ends when the client closes its side of the connection; a streaming request is cancelled by it.
+async fn left(read: &mut tokio::net::unix::OwnedReadHalf) {
+    let mut buffer = [0u8; 64];
+    while matches!(read.read(&mut buffer).await, Ok(n) if n > 0) {}
+}
+
 fn seconds(request: &Value) -> Duration {
     Duration::from_secs_f64(
         request["timeout"]
@@ -900,16 +977,21 @@ async fn serve_as(stream: tokio::net::UnixStream, request: Value, own: &crate::s
             let file = Path::new(file);
             let t = seconds(&request);
             // The client keeps its side open; closing it cancels the download.
-            let mut buffer = [0u8; 64];
-            let left = async { while matches!(read.read(&mut buffer).await, Ok(n) if n > 0) {} };
             tokio::select! {
                 answer = download(&connection, path, file, limit, t, &mut write) => match answer {
                     Some(answer) => answer,
                     None => return,
                 },
-                () = left => return,
+                () = left(&mut read) => return,
             }
         }
+        "bridge.events" => tokio::select! {
+            answer = events(&connection, &mut write) => match answer {
+                Some(answer) => answer,
+                None => return,
+            },
+            () = left(&mut read) => return,
+        },
         _ => json!({"error": "unknown_op"}),
     };
     let _ = line(&mut write, answer).await;
@@ -1985,5 +2067,105 @@ mod tests {
         let lines = receive(left, Some(1)).await;
         assert!(lines[0]["received"].is_u64());
         assert!(!file.exists());
+    }
+
+    /// Runs `bridge.events` against a server answering with `answer`; returns the lines the client
+    /// read until the service ended or nothing came for a second, and the request the server got.
+    async fn follow(
+        certificates: &Certificates,
+        answer: Vec<u8>,
+        hold: bool,
+    ) -> (Vec<Value>, String) {
+        let (server, mut heads) = fake(
+            certificates,
+            Script {
+                answer,
+                hold,
+                to_key: None,
+            },
+        )
+        .await;
+        let request = json!({"op": "bridge.events", "server": server, "token": "fixture-token",
+            "ca_file": certificates.path("ca.pem")});
+        let (client, service) = tokio::net::UnixStream::pair().unwrap();
+        let work = tokio::spawn(serve(service, request));
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let mut seen = Vec::new();
+        while let Ok(Ok(Some(text))) =
+            tokio::time::timeout(Duration::from_secs(1), lines.next_line()).await
+        {
+            seen.push(serde_json::from_str(&text).unwrap());
+        }
+        // Closing its side ends the channel, however long the server holds it.
+        drop(lines);
+        tokio::time::timeout(Duration::from_secs(2), work)
+            .await
+            .unwrap()
+            .unwrap();
+        (seen, heads.recv().await.unwrap())
+    }
+
+    /// The head of an event stream and its frames, as the Server writes them.
+    fn sse(frames: &[(&str, &str)]) -> Vec<u8> {
+        let mut raw = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n".to_owned();
+        for (event, data) in frames {
+            raw += &format!("event: {event}\ndata: {data}\nid: 7\n\n: keepalive\n\n");
+        }
+        raw.into_bytes()
+    }
+
+    #[tokio::test]
+    async fn the_event_channel_says_once_that_notices_may_have_changed() {
+        let certificates = Certificates::new("events");
+        let others = [
+            ("ready", r#"{"cursor":0,"areas":["chat","notifications"]}"#),
+            ("cursor", r#"{"id":3}"#),
+            (
+                "invalidate",
+                r#"{"id":4,"kind":"task.changed","area":"tasks"}"#,
+            ),
+            ("permissions", r#"{"reason":"changed"}"#),
+        ];
+        let (lines, _head) = follow(&certificates, sse(&others), true).await;
+        assert_eq!(lines, Vec::<Value>::new());
+        // What one message brings, and the start of a channel: one line.
+        let notices = [
+            ("reset", r#"{"id":3,"reason":"initial","areas":["chat"]}"#),
+            (
+                "invalidate",
+                r#"{"id":4,"kind":"chat.changed","area":"chat"}"#,
+            ),
+            (
+                "invalidate",
+                r#"{"id":5,"kind":"notification.created","area":"notifications"}"#,
+            ),
+        ];
+        for frames in [&notices[..], &notices[1..2], &notices[2..]] {
+            let (lines, head) = follow(&certificates, sse(frames), true).await;
+            assert_eq!(lines, [json!({"changed": true, "v": 1})], "{frames:?}");
+            assert!(
+                head.starts_with("GET /bridge/events/stream?after=0 HTTP/1.1\r\n")
+                    && head.contains("authorization: Bearer fixture-token\r\n"),
+                "{head}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_event_channel_ends_with_why_it_ended() {
+        let certificates = Certificates::new("events-end");
+        // A server without the channel.
+        let (lines, _head) = follow(&certificates, reply("404 Not Found", "", b"{}"), false).await;
+        assert_eq!((lines.len(), &lines[0]["status"]), (1, &json!(404)));
+        // The server ends the stream, or writes something that is no event stream.
+        let (lines, _head) = follow(&certificates, sse(&[]), false).await;
+        assert_eq!((lines.len(), &lines[0]["failure"]), (1, &json!("closed")));
+        let mut endless = sse(&[]);
+        endless.extend_from_slice(&vec![b'x'; 100_000]);
+        let (lines, _head) = follow(&certificates, endless, true).await;
+        assert_eq!(
+            (lines.len(), &lines[0]["failure"]),
+            (1, &json!("too_large"))
+        );
     }
 }

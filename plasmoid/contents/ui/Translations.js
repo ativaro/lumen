@@ -23,6 +23,7 @@ var english = {
     "Alle": "All",
     "Braucht dich": "Needs you",
     "Später": "Later",
+    "Annehmen": "Accept",
     "Verlauf": "History",
     "Ungelesen": "Unread",
     "Wiederherstellen": "Restore",

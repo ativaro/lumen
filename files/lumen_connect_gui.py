@@ -274,6 +274,7 @@ class PairingDialog(QDialog):
             "vault_sync": t("Lumen Vault verwenden", "Use Lumen Vault"),
             "services": t("Freigegebene Dienstzugänge", "Delegated service access"),
             "inbox": t("Mailkonten lesen und Entwürfe vorschlagen", "Read mail and propose drafts"),
+            "chat": t("Lumen Chat & Meet verwenden", "Use Lumen Chat & Meet"),
             "household": t("Haushaltseinträge lesen und bearbeiten", "Read and edit household entries"),
         }
         selected = data.get(
@@ -298,12 +299,12 @@ class PairingDialog(QDialog):
             ],
         )
         self.permissions.setText(t(
-            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich ein. Notes, Projekte, Code, Audio Studio, Vault und Inbox verwendest du direkt auf dem Server. Die Kopplung lädt keine lokalen Erinnerungen hoch. KI-Freigaben bleiben getrennt.",
-            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Connections and devices → Local data sync. Notes, Projects, Code, Audio Studio, Vault and Inbox run directly on the server. Pairing does not upload local memories. AI permissions remain separate."))
+            "Wähle die erlaubten Serverfunktionen. Deine lokalen Daten bleiben erhalten. Den Datenabgleich richtest du danach ausdrücklich unter Einstellungen → Verbindungen und Geräte → Lokaler Datenabgleich ein. Chat & Meet, Notes, Projekte, Code, Audio Studio, Vault und Inbox verwendest du direkt auf dem Server. Die Kopplung lädt keine lokalen Erinnerungen hoch. KI-Freigaben bleiben getrennt.",
+            "Choose the allowed server features. Your local data is preserved. Set up data sync explicitly afterwards under Settings → Connections and devices → Local data sync. Chat & Meet, Notes, Projects, Code, Audio Studio, Vault and Inbox run directly on the server. Pairing does not upload local memories. AI permissions remain separate."))
         for key in selected:
             if key not in rights:
                 continue
-            check = QCheckBox(rights[key])
+            check = QCheckBox(rights[key].replace("&", "&&"))
             check.setChecked(key != "preferences_sync")
             check.setEnabled(self.can_choose_rights)
             self.rights_checks[key] = check
@@ -313,6 +314,9 @@ class PairingDialog(QDialog):
             self.status.setText(t("Dieser Server unterstützt die Auswahl nur im Browser. Zum Abwählen dort eine neue Anfrage erstellen.", "This server supports selection only in the browser. Create a new request there to deselect features."))
         self.approve.setEnabled(data.get("protocol", 1) == 1)
         self.decline.setFocus()
+        # The choices are taller than the first view: grow to them, as far as the screen allows, or texts are cut off.
+        self.resize(self.width(), min(max(self.height(), self.layout().totalHeightForWidth(self.width())),
+                                      self.screen().availableGeometry().height() - 40))
 
     def confirm(self):
         self.status.setText(t("Verbindung wird eingerichtet …", "Setting up the connection …"))
@@ -1265,7 +1269,7 @@ class ConnectionPanel(ConnectionIdentity):
             return
         capabilities = set(self.worker.result.get("capabilities", []))
         groups = [
-            ({"code", "media", "inbox"}, t("Server-Apps Code, Audio Studio und Inbox", "Code, Audio Studio and Inbox server apps")),
+            ({"chat", "code", "media", "inbox"}, t("Server-Apps Chat & Meet, Code, Audio Studio und Inbox", "Chat & Meet, Code, Audio Studio and Inbox server apps")),
             ({"notes", "memory", "memory_sync", "preferences_sync", "projects", "drive", "vault_sync"},
              t("Abgleich und Zugriff auf freigegebene Notizen, Gedächtnis, Projekte, Drive, Einstellungen und Lumen Vault", "Synchronization and access to shared notes, memory, projects, Drive, preferences and Lumen Vault")),
             ({"backup"}, t("Neue Sicherungen und Zugriff auf bisherige Serversicherungen über diese Verbindung", "New backups and access to previous server backups through this connection")),

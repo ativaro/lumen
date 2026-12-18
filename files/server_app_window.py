@@ -17,7 +17,9 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, Q
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
 from studio_design import font
 from lumen_qt import is_deleted
-from server_app_session import AppSession, SessionError, APPS, APP_NAMES, Binding, origin
+from lumen_i18n import tr
+from server_app_session import (AppSession, SessionError, APPS, APP_NAMES, Binding, origin, meeting_service,
+                                meeting_services)
 import lumen_connect
 
 DEFAULT_SIZES = {'code': (1531, 1410), 'audio': (1400, 1399),
@@ -83,6 +85,8 @@ NOTES_DRAFT_SCRIPT = '''(() => {
  capture();
 })()'''
 NOTES_DRAFT_READ = "window.__lumenCaptureNotesDraft?.(); window.__lumenNotesDraft ?? ''"
+# The page of Chat & Meet says that no meeting is open, or that this one was left.
+MEETING_OVER = "!!document.querySelector('.ch-page:not([data-meeting]), .mt-after')"
 
 
 def _desktop_theme():
@@ -221,8 +225,12 @@ if WEBENGINE:
 
         def interceptRequest(self, info):
             w = self.window
-            if not w._live or not w.session.usable or not w.session.binding.resource(info.requestUrl().toString()):
+            url = info.requestUrl().toString()
+            # The service a meeting runs on, in Chat & Meet alone and only where the Server's own page says it is.
+            meeting = meeting_service(url) in w._meeting_services
+            if not w._live or not w.session.usable or not (meeting or w.session.binding.resource(url)):
                 info.block(True); return
+            if meeting:w._meeting = True
             info.setHttpHeader(b'Authorization', b'')
             method=bytes(info.requestMethod())
             # This endpoint only transforms draft strings; it persists no note.
@@ -234,6 +242,21 @@ if WEBENGINE:
     class BoundPage(QWebEnginePage):
         def __init__(self, profile, window):
             super().__init__(profile, window); self.window = window
+            self.newWindowRequested.connect(self._new_window)
+
+        def _new_window(self, request):
+            """A `target="_blank"` link of Chat & Meet after a real click: a file of the chat is saved, every other
+            https address, one of the own Server too (a note, file or project), goes to the person's browser. No
+            window opens here; everything else stays closed."""
+            window=self.window
+            if not (window._binding.app=='chat' and request.isUserInitiated()
+                    and window._live and window.session.usable):return
+            url=request.requestedUrl()
+            file=window._binding.attachment(url.toString())
+            if file:self.download(QUrl(file))
+            elif url.scheme()=='https' and url.host() and not url.userInfo():
+                from PySide6.QtGui import QDesktopServices
+                QDesktopServices.openUrl(url)
 
         def acceptNavigationRequest(self, url, kind, main):
             window=self.window
@@ -260,7 +283,7 @@ if WEBENGINE:
 
         def createWindow(self, kind):return None
         def chooseFiles(self, mode, old, types):
-            if self.window._binding.app not in ('audio','vault','inbox','photos'):return []
+            if self.window._binding.app not in ('audio','vault','inbox','photos','chat'):return []
             from server_audio_permissions import choose
             return choose(self.window,mode)
 
@@ -275,8 +298,12 @@ class ServerAppWindow(QMainWindow):
         self._app_title = APP_NAMES.get(session.binding.app,('Lumen Compose',None))[0]
         self._binding=session.binding;self._bound_profile=None;self._profile_cookie=None
         self._live = self._loaded = self._disposed = self._closing = False
+        self._granted = []  # what Chat & Meet was granted (microphone, camera, screen), taken back in block()
+        self._meeting = False  # camera, screen or a meeting's service were used by the loaded page
+        self._meeting_services = set()  # the `wss:` addresses the loaded page of Chat & Meet names
         self._generation = 0; self._worker = None; self._temporary = None
         self._opening_link=False
+        self.start_url=None  # an object to open with the first load, instead of the app's start
         self._role_dialog = None
         self._role_pending = False
         self._cancelled_link=None
@@ -371,7 +398,6 @@ class ServerAppWindow(QMainWindow):
         if self._binding.app=='code':
             from server_code_host import install
             install(self, root)
-        from lumen_i18n import tr
         self.connection_action = QAction(tr('Serververbindung'), self)
         self.connection_action.setShortcut('Ctrl+,')
         self.connection_action.triggered.connect(self._show_connection)
@@ -383,11 +409,15 @@ class ServerAppWindow(QMainWindow):
                      'JavascriptCanAccessClipboard','JavascriptCanPaste','PluginsEnabled','HyperlinkAuditingEnabled',
                      'DnsPrefetchEnabled','ScreenCaptureEnabled'):
             settings.setAttribute(getattr(QWebEngineSettings.WebAttribute,name),False)
+        if self._binding.app=='chat':
+            from server_audio_permissions import share
+            settings.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled,True)
+            self.page.desktopMediaRequested.connect(lambda request:share(self,request))
         settings.setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.DisallowUnknownUrlSchemes)
         # Only user-initiated sanitized writes; clipboard reading remains denied.
         if self._binding.app=='vault':
             settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard,True)
-        if self._binding.app=='audio':
+        if self._binding.app in ('audio','chat'):
             from server_audio_permissions import permission
             self.page.permissionRequested.connect(lambda request:permission(self,request))
         else:self.page.permissionRequested.connect(lambda permission:permission.deny())
@@ -478,7 +508,8 @@ class ServerAppWindow(QMainWindow):
         def ready():
             if not current():completed(None);return
             target=dict(app=reference['app'],id=reference['id'])
-            if 'item_id' in reference:target['item_id']=reference['item_id']
+            for key in ('item_id','meeting'):
+                if key in reference:target[key]=reference[key]
             value=json.dumps(target)
             script="typeof window.__lumenOpenReference==='function' ? window.__lumenOpenReference("+value+") : null"
             self.page.runJavaScript(script,QWebEngineScript.ScriptWorldId.MainWorld,
@@ -582,7 +613,7 @@ class ServerAppWindow(QMainWindow):
         if self.session.state=='identity':self.retry.setEnabled(False);unavailable();return
         if reconnect and self._loaded and not self.session.has_cookie and not self.session.can_renew:
             self.block(self.session.state)
-            self.status.setText('Sitzung beendet. Entwurf kopieren und die App erneut öffnen.')
+            if not self._disconnected():self.status.setText('Sitzung beendet. Entwurf kopieren und die App erneut öffnen.')
             self.retry.setEnabled(False);unavailable();return
         generation = self._generation
         self.retry.setEnabled(False)
@@ -591,6 +622,7 @@ class ServerAppWindow(QMainWindow):
         session = self.session
         session_generation = session._generation
         role = None
+        patient = self._meeting
 
         def display_role(value):
             nonlocal role
@@ -601,7 +633,7 @@ class ServerAppWindow(QMainWindow):
             if reconnect and not session.has_cookie and not session.can_renew:
                 session.connect()
             else:
-                session.check(display_role=display_role if dialog is not None else None)
+                session.check(display_role=display_role if dialog is not None else None, patient=patient)
             if connection is not None and _connection()[1]!=connection:raise SessionError('connection')
         worker = Call(check,self);self._worker = worker
         def finished():
@@ -628,6 +660,8 @@ class ServerAppWindow(QMainWindow):
         if not self._pilot_current():self._invalidate_pilot();return
         self.retry.setEnabled(True)
         if not worker.ok or not self.session.usable:self.block(self.session.state);return
+        if self._meeting and self._loaded:self._ask_meeting_over()
+        if self.session.missed:return  # tolerated in a meeting: the page stays, and nothing counts as proven
         self._show_seat_hint()
         if self._loaded:
             if not self._cookie_valid():self.block('cookie');return
@@ -640,10 +674,21 @@ class ServerAppWindow(QMainWindow):
         cookies = QNetworkCookie.parseCookies(self.session.web_cookie())
         if len(cookies)!=1 or cookies[0].sameSitePolicy()!=QNetworkCookie.SameSite.Strict:self.block('cookie');return
         self._live = True
+        # A discarded page keeps its profile and cookie. Set again, the cookie would first be removed, which blocks
+        # the window for good: load the app directly.
+        if self._cookie_valid():
+            self.view.load(QUrl(self.start_url or self.session.url));return
         # Initialize Chromium's blank page before waiting for its cookie signal.
         self.page.runJavaScript('void 0',QWebEngineScript.ScriptWorldId.ApplicationWorld)
         self.profile.cookieStore().loadAllCookies()
         self.profile.cookieStore().setCookie(cookies[0],QUrl(self.session.binding.origin))
+
+    def _ask_meeting_over(self):
+        # Only the page's word ends a meeting here: one that hangs or says nothing of it is still dropped at once.
+        generation=self._generation
+        def answered(over):
+            if over is True and not self._disposed and generation==self._generation:self._meeting=False
+        self.page.runJavaScript(MEETING_OVER,QWebEngineScript.ScriptWorldId.ApplicationWorld,answered)
 
     def _show_seat_hint(self):
         import seat_notice
@@ -668,7 +713,7 @@ class ServerAppWindow(QMainWindow):
             self._profile_cookie=None;profile.cookieStore().deleteCookie(cookie)
             self.session.close('identity');self.block('identity');return
         if not self._live or not self.session.usable:return
-        if not self._loaded:self.view.load(QUrl(self.session.url))
+        if not self._loaded:self.view.load(QUrl(self.start_url or self.session.url))
         else:
             self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
             self._queue_theme(reveal=True)
@@ -682,6 +727,10 @@ class ServerAppWindow(QMainWindow):
         status=info.status()
         if status==QWebEngineLoadingInfo.LoadStatus.LoadStartedStatus:return
         cancelled=self._cancelled_link;self._cancelled_link=None
+        if (self._binding.app=='chat' and status==QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus
+                and self._binding.resource(info.url().toString())):
+            headers=info.responseHeaders()
+            if headers:self._meeting_services=meeting_services(headers)
         if (status==QWebEngineLoadingInfo.LoadStatus.LoadStoppedStatus and info.errorCode()==-3
                 and self._loaded and cancelled==(info.url().toString(),self._generation,
                     self.session._generation,self.page,self.view.url().toString())):
@@ -691,7 +740,7 @@ class ServerAppWindow(QMainWindow):
     def _loaded_page(self, ok):
         if self._disposed or not self._live or not self.session.usable:return
         if not ok:self.block('load');return
-        self._loaded = True;self._queue_theme(reveal=True)
+        self._loaded = True;self.start_url=None;self._queue_theme(reveal=True)
 
     def _certificate(self, error):
         error.rejectCertificate();self.block('tls')
@@ -825,6 +874,10 @@ class ServerAppWindow(QMainWindow):
         self.page.runJavaScript(PRIVATE_DRAFT_READ if self._binding.app=='vault' else NOTES_DRAFT_READ if self.session.binding.app=='notes' else DRAFT_READ if self.session.binding.app=='compose' else APP_DRAFT_READ,
             QWebEngineScript.ScriptWorldId.ApplicationWorld,captured)
 
+    def _disconnected(self):
+        # A revoked device loses its pairing file through the connector, or the Server refuses it first.
+        return self.session.state=='revoked' or not lumen_connect.CONFIG.exists()
+
     def block(self, reason='offline'):
         if self._role_dialog is not None:
             self._role_pending = False
@@ -833,21 +886,32 @@ class ServerAppWindow(QMainWindow):
         self._cancel_theme()
         self._invalidate_import('session')
         self._generation += 1;self._live = False;self.timer.stop();self.session.suspend(reason)
+        # A blocked chat window keeps no microphone or camera. A frozen page would go on recording; taking the
+        # permission back ends that, without waiting for the renderer, and the next recording asks again.
+        for granted in self._granted:granted.reset()
+        self._granted=[]
         self.stack.setCurrentWidget(self.status_page);self.retry.setEnabled(True)
-        self.status.setText('Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.'
-                            if self.session.uncertain else 'App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.')
-        if self._binding.app=='vault':
-            # A hung renderer must never keep an unlocked Vault alive after revocation.
-            self.session.remember_draft('')
+        if self._disconnected():
+            text=tr('Dieses Gerät wurde vom Server getrennt. Eingaben werden nicht erneut gesendet. '
+                    'Verbinde es neu und öffne die App noch einmal.')
+        elif self.session.uncertain:
+            text='Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.'
+        else:text='App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.'
+        self.status.setText(text)
+        if self._binding.app=='vault' or self._meeting:
+            # A hung renderer must never keep an unlocked Vault alive after revocation, nor share a screen: a shared
+            # screen survives the withdrawn permission, and a frozen page stays in the meeting. No draft read first.
+            if self._binding.app=='vault':self.session.remember_draft('')
             if self.page is not None:self.page.setLifecycleState(QWebEnginePage.LifecycleState.Discarded)
-            self._loaded=False
+            self._loaded=False;self._meeting=False
             return
         def freeze():
             if self.page is not None:
                 # Discarding Audio stops capture even if its renderer ignores JavaScript.
-                state=QWebEnginePage.LifecycleState.Discarded if self._binding.app=='audio' else QWebEnginePage.LifecycleState.Frozen
-                self.page.setLifecycleState(state)
-                if self._binding.app=='audio':self._loaded=False
+                discard=self._binding.app=='audio'
+                self.page.setLifecycleState(QWebEnginePage.LifecycleState.Discarded if discard
+                                            else QWebEnginePage.LifecycleState.Frozen)
+                if discard:self._loaded=False
         self._capture(freeze)
 
     def _copy_allowed(self):

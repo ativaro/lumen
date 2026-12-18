@@ -84,7 +84,7 @@ rm -f "$DATA_HOME/applications/lumen-server-connect.desktop"
 rm -f "$DATA_HOME/applications/lumen-notification.desktop"
 rm -f "$DATA_HOME/applications/lumen-search.desktop" "$DATA_HOME/applications/lumen-search-preview.desktop"
 rm -f "$DATA_HOME/applications/org.lumen.Desktop.desktop"
-for tool in meetings household workbench radio vault inbox photos reader sound wissen translate; do
+for tool in meetings household workbench radio vault inbox photos chat reader sound wissen translate; do
     rm -f "$DATA_HOME/applications/lumen-$tool.desktop" "$DATA_HOME/icons/hicolor/scalable/apps/lumen-$tool.svg"
 done
 rm -f "$DATA_HOME/applications/lumen-ask.desktop"

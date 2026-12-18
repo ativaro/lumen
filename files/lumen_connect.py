@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import platform
 import re
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -146,6 +148,14 @@ def _connection(config):
     return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "")
 
 
+class Incomplete(ConnectionResetError, http.client.IncompleteRead):
+    """An answer that broke off: urllib's IncompleteRead and, like its RemoteDisconnected, an OSError too, so
+    that no thread or loop which waits out a broken network ends by it."""
+
+    def __init__(self):
+        http.client.IncompleteRead.__init__(self, b"")
+
+
 def _failure(answer, url):
     """The exception urllib raised for the same outcome of a `bridge.*` request."""
     if "status" in answer:
@@ -167,7 +177,7 @@ def _failure(answer, url):
     if kind == "closed":
         return http.client.RemoteDisconnected(reason)
     if kind == "incomplete":
-        return http.client.IncompleteRead(b"")
+        return Incomplete()
     return cause if kind in ("ca", "file") else ValueError(reason)
 
 
@@ -1064,6 +1074,43 @@ def sync_memory():
     )
 
 
+def watch_notices():
+    """Notices the moment the Server has them, between the full synchronizations: a thread for the event channel
+    that lumen-service holds. None where notification_sync has not run or the account sees no notices."""
+    sync = sys.modules.get("notification_sync")
+    if sync is None or not sync.live():
+        return None
+    thread = threading.Thread(target=follow_events, args=(sync,), daemon=True)
+    thread.start()
+    return thread
+
+
+def follow_events(sync):
+    """Runs the notification synchronization for every change `bridge.events` reports. Returns when the channel
+    ends (the network, a Server without it, a changed or removed pairing); the caller starts the next one after a
+    full synchronization."""
+    try:
+        opened = CONFIG.stat().st_mtime_ns
+        config = read_config()
+
+        def same():
+            if CONFIG.stat().st_mtime_ns != opened:
+                raise ConnectionAbortedError("The server connection changed")
+
+        with closing(lumen_service.stream(dict(op="bridge.events", **_connection(config)), math.inf, same)) as lines:
+            for line in lines:
+                if not line.get("changed"):
+                    return
+                same()
+                try:
+                    sync.changed(config, request)
+                # The channel stays; the next change or full synchronization brings it.
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, http.client.HTTPException):
+                    pass
+    except (OSError, ValueError):
+        pass
+
+
 def serve_programs(running):
     """The programs the person entered for Lumen: the service's own command passes the Server's requests to them
     (native/service/src/programs.rs). It ends when its input closes, so with this watcher; one that ended is
@@ -1154,7 +1201,7 @@ def main():
     elif args.command == "sync":
         print(json.dumps(synchronize(cfg)))
     elif args.command == "watch":
-        programs = None
+        programs = notices = None
         while True:
             # Custom connector profiles must never sync the default personal data, nor offer the programs
             # entered for it.
@@ -1165,6 +1212,8 @@ def main():
                 cfg = read_config()
                 report_inventory(cfg)
                 synchronize(cfg)
+                if not (notices and notices.is_alive()):
+                    notices = watch_notices()
             except urllib.error.HTTPError as error:
                 if error.code in (401, 403):
                     if CONFIG == DEFAULT_CONFIG:

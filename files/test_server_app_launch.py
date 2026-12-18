@@ -51,6 +51,25 @@ class LaunchTest(unittest.TestCase):
                 self.assertEqual(checked[1].app, kind)
                 self.assertEqual(checked[3], 2)
 
+    def test_new_chat_window_reaches_its_message_by_address(self):
+        import os
+        from interop_data import Registry
+        binding = launch.Binding('https://synthetic.invalid', self.me['id'], self.me['device_id'], 'chat')
+        chat = str(uuid4())
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'LUMEN_TOOLS_DATA': root}):
+            url = Registry().register(dict(version=2, app='chat', id=chat, title='Lumen Chat & Meet', item_id='7',
+                                           locator=dict(server=binding.origin, account=binding.account)))
+            app = SimpleNamespace(exec=lambda: 0, **{name: lambda *a: None for name in
+                ('setApplicationName', 'setDesktopFileName', 'setApplicationDisplayName', 'setQuitOnLastWindowClosed')})
+            with patch.object(launch, 'verify_context', return_value=(self.config, binding, self.stamp, 2)), \
+                    patch.object(launch, 'runtime_root', return_value=Path(root)), patch.object(launch, 'AppSession'), \
+                    patch.object(launch, 'ServerAppWindow') as window, patch('tools_app.forward_window', return_value=False), \
+                    patch('tools_app.listen_window'), patch('server_notes_handoffs.Requests') as requests:
+                self.assertEqual(launch.run(app, {'reference': url}, kind='chat'), 0)
+        self.assertEqual(window.return_value.start_url,
+                         binding.origin + '/?app=chat&chat=' + chat + '&message=7&presentation=desktop')
+        requests.return_value.activate.assert_not_called()
+
     def timer(self, function):
         timer = QTimer()
         timer.setInterval(5)

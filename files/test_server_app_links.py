@@ -85,6 +85,23 @@ class ServerAppLinksTest(unittest.TestCase):
         self.assertEqual(links.validate_ref(self.drive), self.drive)
         self.assertNotEqual(links.identity(self.drive), links.identity(dict(self.drive, kind='drive_folder')))
 
+    def test_a_meeting_reference_opens_the_entrance_of_that_meeting(self):
+        from server_app_session import Binding
+        binding=Binding(self.binding['server'],self.binding['account'],str(uuid4()),'chat')
+        meeting=str(uuid4());ref=dict(self.ref,app='chat',meeting=meeting)
+        self.assertEqual(links.validate_ref(ref),ref)
+        self.assertNotEqual(links.identity(ref),links.identity(dict(ref,meeting=str(uuid4()))))
+        self.assertEqual(parse_qs(urlsplit(links.navigation(ref,self.binding)['route']).query),
+                         {'app':['chat'],'chat':[ref['id']],'meeting':[meeting]})
+        url=binding.reference_url(ref)
+        self.assertTrue(binding.navigation(url))
+        self.assertEqual(links.clicked_reference(url,binding),dict(ref,title='Lumen Chat & Meet'))
+        for wrong in (url+'&meeting='+meeting,url.replace(meeting,'../x'),url+'&message=7',url.replace('chat='+ref['id']+'&','')):
+            with self.subTest(url=wrong):
+                self.assertFalse(binding.navigation(wrong) and links.clicked_reference(wrong,binding))
+        for wrong in (dict(ref,app='projects'),dict(ref,item_id='7'),dict(ref,meeting='7'),dict(ref,meeting=None)):
+            with self.subTest(ref=wrong),self.assertRaises(ValueError):links.validate_ref(wrong)
+
     def test_inbox_mail_and_calendar_event_references_are_exact_and_account_bound(self):
         from server_app_session import Binding
         binding=Binding(self.binding['server'],self.binding['account'],str(uuid4()),'inbox')

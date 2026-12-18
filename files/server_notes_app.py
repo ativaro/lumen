@@ -9,6 +9,7 @@ from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QUrl
 from PySide6.QtWidgets import QMessageBox
 from lumen_i18n import tr
 from lumen_activation import present
+from interop_data import Registry
 from server_app_session import AppSession, Binding, SessionError, APPS, APP_NAMES, origin
 from server_app_window import ServerAppWindow, _connection
 import lumen_connect
@@ -142,8 +143,14 @@ def run(app, activation=None, *, kind='notes'):
                 try:requests.activate(value)
                 except (ValueError,OSError) as error:QMessageBox.warning(window,title,str(error))
             server = listen_window(window, activate, root=root, request_keys=('reference','save_task') if kind=='code' else ('reference','mode','handoff') if kind=='audio' else ('reference','handoff'))
+            pending = activation
+            if kind == 'chat' and pending and 'reference' in pending:
+                # A new Chat window reaches its message by the address alone; a running one is told by the page's hook.
+                try:window.start_url = binding.reference_url(Registry().resolve(pending['reference']))
+                except (ValueError,OSError) as error:QMessageBox.warning(window,title,str(error))
+                pending = None
             window.show()
-            if activation:activate(activation)
+            if pending:activate(pending)
             app.setQuitOnLastWindowClosed(True)
             return app.exec()
         except (OSError, ValueError, RuntimeError) as error:

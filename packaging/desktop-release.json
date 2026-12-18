@@ -1,6 +1,8 @@
 {
-  "version": "1.2.0-263",
+  "version": "1.2.0-264",
   "changes": [
+    "Neu: das Fenster Lumen Chat & Meet für deinen eigenen Lumen Server. Du schreibst mit anderen und nimmst an Besprechungen teil; Mitteilungen zu Nachrichten und Anrufen führen direkt dorthin. Kamera, Anruf, Bildschirmteilen und Klingelton sind an keinem echten Gerät geprüft. Mikrofon und Kamera gibt der Desktop dem Fenster ohne Rückfrage frei, nur für die Chat-Seite deines eigenen Servers; den Bildschirm teilst du nur nach deiner Auswahl.",
+    "New: the Lumen Chat & Meet window for your own Lumen Server. You write with others and join meetings; notifications for messages and calls lead straight there. Camera, calls, screen sharing and the ringtone have not been tested on a real device. The desktop gives the window the microphone and camera without asking, for the Chat side of your own server only; you share the screen only after your choice.",
     "Auf Linux x86_64 installiert der Lumen-Updater OpenCode 2.4.6 über „KI-Engine“. Alte Gespräche bleiben lesbar. Verbinde deinen Anbieter in „Lumen einrichten“ und beginne ein neues Gespräch.",
     "On Linux x86_64, Lumen Updater installs OpenCode 2.4.6 through AI engine. Older chats remain readable. Connect your provider in Lumen Setup and start a new conversation.",
     "Im Verbindungsdialog zeigt der Desktop jetzt deine Rolle auf dem verbundenen Server an. Das ist nur eine Anzeige: Rechte ändern sich dadurch nicht. Ist die Rolle nicht bekannt, steht dort ein Hinweis mit Link zum Konto im Browser.",
