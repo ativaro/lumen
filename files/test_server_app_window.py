@@ -273,7 +273,7 @@ class EventChannelTest(PrivateHostFixture):
     """`bridge.events` of the built service as the server connection follows it."""
     def follow(self):
         seen=[]
-        sync=SimpleNamespace(changed=lambda config,request:seen.append(config))
+        sync=SimpleNamespace(changed=lambda config,request,announce:seen.append(config))
         thread=threading.Thread(target=lumen_connect.follow_events,args=(sync,),daemon=True);thread.start()
         return thread,seen
 

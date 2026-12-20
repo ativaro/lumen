@@ -16,6 +16,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from PySide6.QtCore import QCoreApplication, QObject, SLOT, Slot
+from PySide6.QtDBus import QDBusConnection, QDBusMessage
+
 import lumen_service
 
 try:
@@ -35,6 +38,21 @@ def ended(pid):
             return True
         time.sleep(.02)
     return False
+
+
+LAUNCHER = 'com.canonical.Unity.LauncherEntry'
+
+
+class Updates(QObject):
+    """What a task manager hears of the launcher entries: every `Update` signal on the bus."""
+
+    def __init__(self):
+        super().__init__()
+        self.heard = []
+
+    @Slot(str, 'QVariantMap')
+    def update(self, entry, properties):
+        self.heard.append((entry, dict(properties)))
 
 
 @unittest.skipUnless(PROGRAM, 'lumen-service is not built (LUMEN_BIN_DIR)')
@@ -166,6 +184,78 @@ class ServiceTest(unittest.TestCase):
         self.assertIn('XDG_RUNTIME_DIR', refused.stderr)
         with patch.dict(os.environ, clear=True, **without), self.assertRaises(OSError):
             lumen_service.ask({'op': 'hello'})
+
+
+    def session_bus(self):
+        """A session bus of this test alone, with the test gate's configuration (no service of the host starts on it): what
+        the service sends goes nowhere else, whichever bus the run itself sits on. Returns its address."""
+        configuration = Path(__file__).resolve().parent.parent / 'tests/session-bus.conf'
+        daemon = subprocess.Popen(['dbus-daemon', f'--config-file={configuration}', '--nofork', '--print-address'],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(daemon.wait, 5)
+        self.addCleanup(daemon.terminate)
+        address = daemon.stdout.readline().strip()
+        self.assertTrue(address)
+        self.enterContext(patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address))
+        return address
+
+    def listen(self, address):
+        QCoreApplication.instance() or QCoreApplication([])
+        name = 'lumen-launcher-test'
+        bus = QDBusConnection.connectToBus(address, name)
+        self.addCleanup(QDBusConnection.disconnectFromBus, name)
+        self.assertTrue(bus.isConnected())
+        updates = Updates()
+        self.addCleanup(updates.deleteLater)
+        self.assertTrue(bus.connect('', '', LAUNCHER, 'Update', updates, SLOT('update(QString,QVariantMap)')))
+        return bus, updates
+
+    def heard(self, updates, count, wait=5):
+        """The updates heard so far, once at least `count` came (or the time ran out)."""
+        deadline = time.monotonic() + wait
+        while len(updates.heard) < count and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+            time.sleep(.01)
+        QCoreApplication.processEvents()
+        return updates.heard
+
+    def bus_processes(self, bus):
+        """The process ids of every connection to the bus, as the bus itself names them."""
+        pids = []
+        for name in bus.interface().registeredServiceNames().value():
+            if name.startswith(':'):
+                message = QDBusMessage.createMethodCall('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                                        'GetConnectionUnixProcessID')
+                message.setArguments([name])
+                pids.append(bus.call(message).arguments()[0])
+        return pids
+
+    @unittest.skipUnless(shutil.which('dbus-daemon'), 'no dbus-daemon to give the test a bus of its own')
+    def test_a_count_goes_to_the_bus_as_the_update_of_a_launcher_entry(self):
+        bus, updates = self.listen(self.session_bus())
+        self.assertEqual(lumen_service.ask({'op': 'launcher.count', 'app': 'lumen-chat', 'count': 3}), {'sent': True})
+        self.assertEqual(self.heard(updates, 1), [('application://lumen-chat.desktop', {'count': 3, 'count-visible': True})])
+        # Nothing waits any more: the number goes away.
+        self.assertEqual(lumen_service.ask({'op': 'launcher.count', 'app': 'lumen-chat', 'count': 0}), {'sent': True})
+        self.assertEqual(self.heard(updates, 2)[1], ('application://lumen-chat.desktop', {'count': 0, 'count-visible': False}))
+        # The task manager keeps a count only while the program that sent it stays on the bus: the service does.
+        self.assertIn(self.pid(), self.bus_processes(bus))
+
+    @unittest.skipUnless(shutil.which('dbus-daemon'), 'no dbus-daemon to give the test a bus of its own')
+    def test_only_the_entry_of_a_lumen_app_and_a_count_are_sent(self):
+        _, updates = self.listen(self.session_bus())
+        for request in ({'app': 'firefox', 'count': 1}, {'app': 'lumen-chat'}, {'app': 'lumen-chat', 'count': -1},
+                        {'app': 'lumen-chat/../x', 'count': 1}, {'count': 1}):
+            self.assertEqual(lumen_service.ask({'op': 'launcher.count', **request}), {'failed': 'unusable'}, request)
+        self.assertEqual(self.heard(updates, 1, wait=.3), [])
+
+    def test_without_a_session_bus_nothing_is_sent_and_the_service_goes_on(self):
+        self.enterContext(patch.dict(os.environ, DBUS_SESSION_BUS_ADDRESS=f'unix:path={self.root}/no-bus'))
+        for _ in range(2):
+            self.assertEqual(lumen_service.ask({'op': 'launcher.count', 'app': 'lumen-chat', 'count': 3}), {'sent': False})
+        pid = self.pid()
+        lumen_service.ask({'op': 'hello'})
+        self.assertEqual(self.pid(), pid)
 
 
 if __name__ == '__main__':

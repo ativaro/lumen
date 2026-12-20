@@ -68,11 +68,22 @@ def forget_seat():
     seat_path().unlink(missing_ok=True)
 
 
+def announce_chat(count):
+    """The number of chats with something new, on the icon of Lumen Chat & Meet in the task manager (the service sends it
+    to the session). No service, no session bus: no number, and the connector goes on."""
+    try:
+        lumen_service.ask({"op": "launcher.count", "app": "lumen-chat", "count": count}, timeout=2)
+    except (OSError, ValueError, OverflowError):
+        pass
+
+
 def forget_kept():
     """What Chat & Meet kept for this pairing (the words of its drafts and its unsent messages, in a folder beside the
-    pairing that the service writes) goes with it. Another profile's pairing (`--config-dir`) has none of its own."""
+    pairing that the service writes) goes with it, and so does the number on its icon. Another profile's pairing
+    (`--config-dir`) has none of its own."""
     if CONFIG != DEFAULT_CONFIG:
         return
+    announce_chat(0)
     try:
         if lumen_service.ask(dict(op="kept.forget")).get("ok") is True:
             return
@@ -555,7 +566,7 @@ def synchronize(config):
         if files is not None:
             if str(files) not in sys.path: sys.path.insert(0,str(files))
             from notification_sync import synchronize as synchronize_notifications
-            unified_notifications = synchronize_notifications(config,data,request)
+            unified_notifications = synchronize_notifications(config,data,request,announce=announce_chat)
     notify = False
     with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -1124,7 +1135,7 @@ def follow_events(sync):
                     return
                 same()
                 try:
-                    sync.changed(config, request)
+                    sync.changed(config, request, announce=announce_chat)
                 # The channel stays; the next change or full synchronization brings it.
                 except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, http.client.HTTPException):
                     pass

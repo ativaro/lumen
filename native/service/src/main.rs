@@ -25,6 +25,7 @@ mod bridge;
 mod computer;
 mod engine;
 mod kept;
+mod launcher;
 mod learning;
 mod memory;
 mod notebook;
@@ -501,6 +502,11 @@ fn respond(memory: &mut memory::Memory, build: &str, request: Option<Value>) -> 
         }
         Some(op @ ("kept.read" | "kept.write" | "kept.forget")) => {
             let mut answer = kept::serve(op, &request, &seat::Own::process());
+            answer["v"] = json!(VERSION);
+            (answer, false)
+        }
+        Some("launcher.count") => {
+            let mut answer = launcher::serve(&request);
             answer["v"] = json!(VERSION);
             (answer, false)
         }

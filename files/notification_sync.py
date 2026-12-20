@@ -9,7 +9,7 @@ from datetime import datetime
 from urllib.error import HTTPError
 from uuid import UUID
 
-from lumen_notifications import database, publish, toast
+from lumen_notifications import database, publish, snapshot, toast
 
 
 def timestamp(value):
@@ -34,14 +34,18 @@ def _chat_account(profile):
     return str(UUID(profile["user_id"])) if "chat" in profile.get("capabilities", []) else None
 
 
-def synchronize(config, profile, request, path=None):
+def synchronize(config, profile, request, path=None, announce=None):
+    """`announce` is told, after each run, the number of chats with something new (the number on the icon of Chat & Meet)."""
     global _profile
     if profile.get("notification_protocol") != 1:
         return False
     _profile = ((config["server"], config["device_id"]),
                 {key: profile[key] for key in ("user_id", "capabilities", "notification_protocol") if key in profile})
     with _lock:
-        return _synchronize(config, profile, request, path)
+        done = _synchronize(config, profile, request, path)
+    if announce:
+        announce(snapshot(path, wake=False)["chat_unread"])
+    return done
 
 
 def live():
@@ -50,11 +54,11 @@ def live():
     return bool(_profile and "notifications" in _profile[1].get("capabilities", []))
 
 
-def changed(config, request, path=None):
+def changed(config, request, path=None, announce=None):
     """The event channel reported a change: the synchronization runs at once, for the account last seen."""
     known = _profile
     if known and known[0] == (config["server"], config["device_id"]):
-        synchronize(config, known[1], request, path)
+        synchronize(config, known[1], request, path, announce)
 
 
 def _synchronize(config, profile, request, path=None):

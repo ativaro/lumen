@@ -565,7 +565,7 @@ class NotificationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             pairing = Path(directory) / "connection.json"
             pairing.write_text("{}")
-            seen, asked = [], []
+            seen, asked, announcers = [], [], []
 
             def stream(request, idle, check):
                 asked.append(request)
@@ -575,8 +575,9 @@ class NotificationTest(unittest.TestCase):
                 check()
                 yield dict(changed=True)
 
-            def changed(config, request):
+            def changed(config, request, announce):
                 seen.append(config)
+                announcers.append(announce)
                 raise http.client.IncompleteRead(b"")
 
             with (patch.object(lumen_connect, "CONFIG", pairing),
@@ -584,6 +585,8 @@ class NotificationTest(unittest.TestCase):
                   patch("lumen_connect.lumen_service.stream", stream)):
                 lumen_connect.follow_events(SimpleNamespace(changed=changed))
         self.assertEqual(seen, [config, config])
+        # Every run the channel starts tells the service the number of chats with something new.
+        self.assertEqual(announcers, [lumen_connect.announce_chat] * 2)
         from lumen_i18n import language
         self.assertEqual(asked, [dict(op="bridge.events", server=config["server"], token="t", ca_file="",
                                       language=language())])

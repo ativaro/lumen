@@ -218,13 +218,11 @@ def snapshot(path=None, wake=True):
     for row in rows:
         if row["source"] == "Lumen Wissen":
             row["source"] = "Lumen Notes"
-    return {
-        "items": rows,
-        "unread": sum(
-            not row["read"] and not row["archived"] and not row["resolved"] and row["snoozed"] <= time.time()
-            for row in rows
-        ),
-    }
+    new = [row for row in rows if not row["read"] and not row["archived"] and not row["resolved"] and row["snoozed"] <= time.time()]
+    # A chat can have several notices (what is new in it, being named in it, each call of it): `chat_unread` is the number
+    # of chats they belong to, the number on the icon of Lumen Chat & Meet. A target is `chat:<account>/<chat>/<place>`.
+    chats = {row["target"].rsplit("/", 1)[0] for row in new if row["target"].startswith("chat:")}
+    return {"items": rows, "unread": len(new), "chat_unread": len(chats)}
 
 
 def change(identity, action, path=None):
