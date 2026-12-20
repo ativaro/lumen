@@ -28,9 +28,28 @@ def held(title='Websuche', query=QUERY, recipient='Exa (mcp.exa.ai)', country=No
                 origin=(recipient or '') + (', Land ' + country if country else ''))
 
 
+COMMAND_NOTE = ('Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und '
+                'Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.')
+MESSAGE_NOTE = 'Mit deiner Erlaubnis steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.'
+MARK_NOTE = 'Die Nachrichten bleiben, wo sie sind. Alle Mitglieder des Chats „Team“ sehen die Markierung.'
+INVITE_NOTE = 'Der Link gilt ohne Konto. Er steht danach im Chat unter Info.'
+
+
+def plan(title, body, lines=(), note=None, **more):
+    """A request as the Server lists it for a paired desktop (tool_approval::pending): what the plan itself says (title, body,
+    lines, note) and the keys it keeps for others."""
+    return dict(dict(kind='tool', id=str(uuid4()), tool='lumen_example', title=title, body=body,
+                     lines=[dict(label=label, text=text) for label, text in lines], note=note, together=False,
+                     code=False, device=None, device_name=None, chat=None), **more)
+
+
 def computer(command='cd /tmp\nrm -rf alt', name='Werkstatt'):
-    return dict(kind='tool', id=str(uuid4()), title='Befehl auf „' + name + '“ ausführen.', body=command,
-                device=str(uuid4()), device_name=name)
+    return plan('Befehl auf deinem Rechner erlauben?', command, [('Rechner', name)], COMMAND_NOTE, code=True,
+                tool='lumen_computer_run', device=str(uuid4()), device_name=name)
+
+
+def transfer(files='Bericht.pdf', name='Werkstatt'):
+    return dict(computer(files, name), title='Dateiübertragung auf deinem Rechner erlauben?', tool='lumen_files_transfer')
 
 
 def places():
@@ -99,25 +118,68 @@ class CardTest(unittest.TestCase):
                 self.assertEqual(said[-1], words)
         self.assertNotIn('Server · Freigabe im Server erforderlich', lumen_i18n.catalog())
 
-    def test_a_command_on_her_computer_is_allowed_for_the_task_in_the_words_of_the_web_card(self):
+    def test_a_request_with_no_card_here_says_where_it_is_allowed(self):
+        """What can be answered on this desktop is the Server's word: its list holds nothing for a device without the right to
+        allow changes. The line then says where, not just that it waits; a new wait starts unknown again."""
+        import lumen_i18n
+        for language, plain, words in (
+                ('de', 'Server · Wartet auf Erlaubnis', 'Server · Wartet auf deine Erlaubnis im Browser oder am Handy'),
+                ('en', 'Server · Waiting for permission', 'Server · Waiting for your permission in the browser or on your phone')):
+            with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
+                backend, said = self.backend(), []
+                backend.statusChanged.connect(said.append)
+                task = dict(id=str(uuid4()), state='waiting_approval')
+                poll = lambda: backend._apply_response((backend.generation, 'poll', (task, []), False))
+                with patch.object(backend, '_run'):
+                    poll()
+                    self.assertEqual(said[-1], plain)  # until the list was read, nothing is known
+                    backend._apply_response((backend.generation, 'approvals', [], False))
+                    poll()
+                    self.assertEqual(said[-1], words)
+                    backend._apply_response((backend.generation, 'poll', (dict(task, state='running'), []), False))
+                    poll()
+                    self.assertEqual(said[-1], plain)  # the run went on; this wait is not read yet
+                    backend._apply_response((backend.generation, 'approvals', [held()], False))
+                    poll()
+                    self.assertEqual(said[-1], plain)  # a request with its card here keeps the plain line
+
+    def test_a_finished_run_with_changes_held_for_her_yes_says_how_many_and_where(self):
+        """A change Lumen holds leaves its run completed; the Server counts the held steps in the task (`waiting`). A Server
+        that does not send the field, or sends nothing a count could be, shows the line it always did."""
+        import lumen_i18n
+        for language, done, waiting in (
+                ('de', 'Server · Abgeschlossen', 'Server · Wartet auf deine Erlaubnis ({0}) im Browser oder am Handy'),
+                ('en', 'Server · Completed', 'Server · Waiting for your permission ({0}) in the browser or on your phone')):
+            with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
+                backend, said = self.backend(), []
+                backend.statusChanged.connect(said.append)
+                task = str(uuid4())
+                def poll(state='completed', **row):
+                    backend._apply_response((backend.generation, 'poll', (dict(id=task, state=state, result='Fertig.', **row), []), False))
+                    return said[-1]
+                with patch.object(backend, '_run'):
+                    self.assertEqual(poll(), done)  # an older Server: no field
+                    for junk in (0, None, '2', True, -1, 1.5, [], {}):
+                        self.assertEqual(poll(waiting=junk), done, junk)
+                    self.assertEqual(poll(waiting=1), waiting.format(1))
+                    self.assertEqual(poll(waiting=2), waiting.format(2))
+                    self.assertEqual(poll(waiting=0), done)
+                    self.assertEqual(poll(waiting=2), waiting.format(2))
+                    self.assertEqual(poll(), done)
+                    # What did not finish says so, whatever is held behind it.
+                    self.assertNotIn(waiting.format(2), poll('failed', waiting=2))
+
+    def test_a_command_on_her_computer_is_shown_as_its_plan_says_it(self):
         import lumen_i18n
         from assistant import ChatPanel
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QPushButton
-        words = dict(
-            de=('Befehl auf deinem Rechner erlauben?', 'Rechner', 'Befehl', 'Niemand schaut zu, und Lumen hat Fremdes '
-                'gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, '
-                'auch auf anderen deiner Rechner.',
-                'Für diesen Auftrag erlauben'),
-            en=('Allow a command on your computer?', 'Computer', 'Command', 'Nobody is watching, and Lumen has read '
-                'foreign content. Your permission covers every further command and file transfer of this task, '
-                'on your other computers too.',
-                'Allow for this task'))
-        for language, (heading, device, command, explains, allow) in words.items():
+        for language, allow in (('de', 'Erlauben'), ('en', 'Allow')):
             with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
                 card, empty = self.listed(self.backend(), computer(), computer(command=''))
-                self.assertEqual((card['heading'], card['allow']), (heading, allow))
-                self.assertEqual(card['patterns'], [device, 'Werkstatt', command, 'cd /tmp\nrm -rf alt', explains])
+                self.assertEqual((card['heading'], card['allow']), ('Befehl auf deinem Rechner erlauben?', allow))
+                self.assertEqual(card['patterns'], ['Rechner', 'Werkstatt', 'cd /tmp\nrm -rf alt', COMMAND_NOTE])
+                self.assertEqual((card['meta'], card['field']), ([0, 3], 2))
                 self.assertEqual((card['incomplete'], empty['incomplete']), (False, True))
         with tempfile.TemporaryDirectory() as tmp:
             panel = ChatPanel(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
@@ -125,30 +187,72 @@ class CardTest(unittest.TestCase):
                 card, = self.listed(self.backend(), computer())
                 panel.show_requests([card], [])
                 self.assertEqual([b.text() for b in panel.requests.widget().findChildren(QPushButton)],
-                                 ['Ablehnen', 'Für diesen Auftrag erlauben'])
+                                 ['Ablehnen', 'Erlauben'])
             finally:
                 panel.backend.shutdown()
                 panel.close()
 
-    def test_only_the_message_is_allowed_once_but_a_file_transfer_is_allowed_for_the_task(self):
+    def test_a_plan_is_shown_as_it_says_itself_with_or_without_the_key_the_installed_desktop_read(self):
+        """The card is what the plan says: its question, what it adds, the words and what her yes means. Marking and
+        inviting are no commands on her computer, and the Server no longer sends `chat`."""
+        message = plan('Nachricht in „Team“ senden?', 'Hallo\nWelt', [('Datei', 'Bericht.pdf'), ('Ohne Konto liest mit', 'Gast')],
+                       MESSAGE_NOTE, together=True, tool='lumen_chat_write', device_name='Team')
+        mark = plan('Als „Wichtig“ markieren?', 'Ana: Hallo\nBen: Hi', note=MARK_NOTE, together=True,
+                    tool='lumen_chat_write', device_name='Team')
+        invite = plan('Gast als Gast in „Team“ einladen?', 'Ana: Hallo', note=INVITE_NOTE, tool='lumen_chat_write', device_name='Team')
+        for row, patterns, meta, field in (
+                (message, ['Datei', 'Bericht.pdf', 'Ohne Konto liest mit', 'Gast', 'Hallo\nWelt', MESSAGE_NOTE], [0, 2, 5], 4),
+                (mark, ['Ana: Hallo\nBen: Hi', MARK_NOTE], [1], 0), (invite, ['Ana: Hallo', INVITE_NOTE], [1], 0),
+                (computer(), ['Rechner', 'Werkstatt', 'cd /tmp\nrm -rf alt', COMMAND_NOTE], [0, 3], 2),
+                (transfer(), ['Rechner', 'Werkstatt', 'Bericht.pdf', COMMAND_NOTE], [0, 3], 2)):
+            today = dict(row, chat=str(uuid4()) if row is message else None)
+            future = {key: value for key, value in row.items() if key != 'chat'}
+            for shape, listed in (('today', today), ('future', future)):
+                with self.subTest(row['title'], shape=shape):
+                    card, = self.listed(self.backend(), listed)
+                    self.assertEqual((card['heading'], card['patterns'], card['meta'], card['field']),
+                                     (row['title'], patterns, meta, field))
+                    self.assertFalse(card['incomplete'])
+        # The Server says it in the language of the person's account: the card keeps its words.
         import lumen_i18n
-        message = dict(kind='tool', id=str(uuid4()), tool='lumen_chat_write', chat=str(uuid4()),
-                       device_name='Team', body='Hallo\nWelt')
-        transfer = dict(computer('Bericht.pdf'), tool='lumen_files_transfer')
-        for lang, heading, once, file_heading, label, task in (
-                ('de', 'Nachricht in „Team“ senden?', 'Einmal erlauben',
-                 'Dateiübertragung auf deinem Rechner erlauben?', 'Datei', 'Für diesen Auftrag erlauben'),
-                ('en', 'Send this message to “Team”?', 'Allow once',
-                 'Allow a file transfer on your computer?', 'File', 'Allow for this task')):
-            with self.subTest(lang=lang), patch.object(lumen_i18n, 'language', return_value=lang):
-                chat, file, empty = self.listed(self.backend(), message, transfer, dict(message, body=''))
-                self.assertEqual((chat['heading'], chat['allow']), (heading, once))
-                self.assertEqual(chat['patterns'][chat['field']], message['body'])
-                self.assertFalse(chat['incomplete'])
-                self.assertIn('Erlaubnis' if lang == 'de' else 'permission', chat['patterns'][-1])
-                self.assertTrue(empty['incomplete'])
-                self.assertEqual((file['heading'], file['allow']), (file_heading, task))
-                self.assertEqual(file['patterns'][2:4], [label, transfer['body']])
+        with patch.object(lumen_i18n, 'language', return_value='de'):
+            card, = self.listed(self.backend(), dict(message, title='Send this message to “Team”?'))
+            self.assertEqual(card['heading'], 'Send this message to “Team”?')
+        # A plan that says nothing of its own beyond the words (older than the card's lines and note) still shows them.
+        bare, = self.listed(self.backend(), dict(plan(None, 'Hallo'), lines=None, note=None))
+        self.assertEqual((bare.get('heading'), bare['patterns'], bare['meta'], bare['field']), (None, ['Hallo'], [], 0))
+        odd, = self.listed(self.backend(), dict(plan('Frage?', 'Wort'), lines=['x', dict(label='A'), dict(text='B'), 3]))
+        self.assertEqual(odd['patterns'], ['A', '', '', 'B', 'Wort'])
+
+    def answered(self, row, allow):
+        """What goes to the Server when she answers the card of `row` (its request, not the card)."""
+        from desktop_backend import PREFIX, _workers
+        backend, sent = self.backend(), []
+        backend.binding, backend.session = 'bound', PREFIX + 'bound/' + str(uuid4())
+        card, = self.listed(backend, row)
+        def decide(config, path, body, **_):
+            sent.append((path.rsplit('/', 1)[0].rsplit('/', 1)[1], body))
+            return dict(state='queued' if body['allow'] else 'declined'), 'used'
+        with patch('desktop_backend.connection', return_value=(dict(server='https://synthetic.invalid'), 'bound')), \
+                patch('lumen_connect.request_seated', side_effect=decide), patch.object(backend, 'poll'):
+            backend.permission_reply(card['id'], allow)
+            until = time.monotonic() + 5
+            while _workers and time.monotonic() < until:
+                self.app.processEvents()
+                time.sleep(.01)
+        return sent
+
+    def test_a_card_that_was_asked_again_comes_back_with_her_yes_as_on_the_web(self):
+        """Who reads along changed since she looked: the Server asks again and names that card (`renewed`); her yes says which
+        card she saw. Without it the same card would come back forever."""
+        again = plan('Nachricht in „Team“ senden?', 'Hallo', renewed='gast-1,gast-2')
+        repeat = plan('Wiederholen?', '{}', repeat=str(uuid4()))
+        for row, allow, body in ((again, True, dict(allow=True, renewed='gast-1,gast-2')), (again, False, dict(allow=False)),
+                                 (plan('Nachricht in „Team“ senden?', 'Hallo'), True, dict(allow=True)),
+                                 (repeat, True, dict(allow=True, repeat=repeat['repeat'])),
+                                 (repeat, False, dict(allow=False, repeat=repeat['repeat']))):
+            with self.subTest(allow=allow, keys=sorted(body)):
+                self.assertEqual(self.answered(row, allow), [('tool', body)])
 
     def test_file_transfer_buttons_fit_in_a_narrow_files_panel(self):
         from PySide6.QtCore import QSettings
@@ -164,7 +268,7 @@ class CardTest(unittest.TestCase):
                 host.resize(470, 730)
                 host.show()
                 spacing = panel.layout().spacing()
-                card, = self.listed(self.backend(), dict(computer('Bericht.pdf'), tool='lumen_files_transfer'))
+                card, = self.listed(self.backend(), transfer())
                 panel.show_requests([card], [])
                 QTest.qWait(100)
                 self.assertEqual(panel.requests.verticalScrollBar().maximum(), 0)
@@ -370,7 +474,7 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
         c.backend._apply_response((c.backend.generation, 'approvals', [held(query='')], False)); QTest.qWait(200)
         assert 'Allow once' not in texts(root) and button(root, 'Deny')
         c.backend._apply_response((c.backend.generation, 'approvals', [computer()], False)); QTest.qWait(200)
-        assert 'Allow once' not in texts(root) and button(root, 'Allow for this task'), texts(root)
+        assert 'Allow once' not in texts(root) and button(root, 'Allow'), texts(root)
     finally:
         c.shutdown(); window.hide()
 ''', timeout=60)
@@ -420,7 +524,7 @@ assert [entry for entry in log if str(entry[0]).startswith('tool:')] == [['tool:
 window.setProperty('snapshot', dict(permissions=[dict(search_card(held(query='')), label='')])); QTest.qWait(200)
 assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Ablehnen')
 window.setProperty('snapshot', dict(permissions=[dict(tool_card(computer()), label='')])); QTest.qWait(200)
-assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Allow for this task'), texts(surface)
+assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Allow'), texts(surface)
 ''' % host, timeout=60)
 
     def test_the_compiled_top_bar_carries_every_search_component_its_pane_draws(self):

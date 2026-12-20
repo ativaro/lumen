@@ -12,7 +12,7 @@ from lumen_file_picker import choose_local_path
 from PySide6.QtCore import QProcess, QSettings, QSize, Qt, QTimer, QTime, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFormLayout,
-    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 from assistant_backend import OpenCodeBackend
 from desktop_design import NAV_WIDTH, PAGE_MARGIN, PAGE_SPACING
@@ -41,6 +41,41 @@ def combo(items, value):
     return item
 
 
+def entry(control):
+    """What a control of a settings page holds right now."""
+    if isinstance(control, QCheckBox): return control.isChecked()
+    if isinstance(control, QComboBox): return control.currentText() if control.isEditable() else control.currentData()
+    if isinstance(control, QLineEdit): return control.text()
+    if isinstance(control, QButtonGroup):
+        chosen = control.checkedButton()
+        return chosen and chosen.property('design')
+    if isinstance(control, QListWidget):
+        return [(control.item(row).text(), control.item(row).data(Qt.UserRole)) for row in range(control.count())]
+    return control.value()
+
+
+class Draft:
+    """What one page writes with its Übernehmen button. Closing the window asks before it is lost.
+
+    Entries are compared with what they held when the page last wrote them: `watch` names the preference keys
+    a control belongs to, `settled` tells that a write of these keys happened. Pages that know their own state
+    (a service, an editor) give a `probe` instead."""
+    def __init__(self, page, save, probe=None):
+        self.page, self.save, self.probe, self.fields = page, save, probe, []
+
+    def watch(self, control, *keys):
+        self.fields.append([control, set(keys), entry(control)])
+        return self
+
+    def dirty(self):
+        if self.probe: return bool(self.probe())
+        return any(entry(control) != saved for control, _, saved in self.fields)
+
+    def settled(self, keys):
+        for field in self.fields:
+            if field[1] & keys: field[2] = entry(field[0])
+
+
 class SettingsDialog(QDialog):
     preferencesChanged = Signal(str, list)
 
@@ -58,6 +93,7 @@ class SettingsDialog(QDialog):
         self.engine = None
         self.desktop = {}
         self.original = {}
+        self.drafts = []
         root = QVBoxLayout(self)
         root.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         self.stack = QStackedWidget()
@@ -133,6 +169,8 @@ class SettingsDialog(QDialog):
                 try: self.save(self.assistant, {f'apps/{app}/{pref}': control.isChecked() for pref, control in fields.items()})
                 except (OSError, ValueError) as error: self.status.setText(str(error))
             hardware.addWidget(button(tr('App-Einstellungen übernehmen'), save_startup))
+            draft = self.draft(save_startup, page=self.hardware_page)
+            for pref, control in controls.items(): draft.watch(control, f'apps/{app_key}/{pref}')
         self.build_speech_settings()
         from persona_settings import PersonaSettingsPage
         self.persona_page = self.stack.count()
@@ -142,6 +180,7 @@ class SettingsDialog(QDialog):
             self.preferencesChanged.emit(self.assistant.fileName(), ['personaProfile','personaLocalOverride']),
             self.status.setText(tr('Persönlichkeit gespeichert. Gilt ab der nächsten Nachricht.'))))
         personality.addWidget(self.persona_editor); personality.addStretch()
+        self.draft(self.persona_editor.commit, self.persona_editor.dirty)
         from troubleshooter_ui import Troubleshooter
         self.troubleshooter_page = self.stack.count()
         troubleshooting = self.page(tr('Hilfe und Diagnose'), tr('Probleme erkennen und passende Lösungen finden'))
@@ -163,6 +202,7 @@ class SettingsDialog(QDialog):
         self.resource_pages = ModelPolicyPage(self)
         self.models_page = self.stack.count()
         self.page(tr('Modelle & Ressourcen'), tr('Modelle, Datenschutz und Grenzen für Hintergrundaufträge')).addWidget(self.resource_pages.models_page)
+        self.draft(self.save_models, self.resource_pages.dirty)
         from settings_default_apps import DefaultApps
         self.default_apps_page = self.stack.count()
         defaults = self.page(tr('Standardprogramme'), tr('Wähle, welche Programme Links, Ordner und Dateien öffnen.'))
@@ -335,6 +375,18 @@ class SettingsDialog(QDialog):
         sync = self.page(tr('Lokaler Datenabgleich'), tr('Gedächtnis, persönliche Einstellungen und Drive-Ordner'))
         sync.addWidget(SyncOverview(self, heading=False))
         sync.addStretch()
+        self.build_desktop_design()
+        for widget in (self.keyboard, self.night_light, self.day_night, self.proxy, self.fonts, self.font_rendering,
+                       self.toolbars, self.frames, self.colors, self.cursor, self.wallpaper, self.sound_theme,
+                       self.icons, self.plasma_style, self.app_style, self.gtk_style, self.keyboard_layouts, self.pointer):
+            self.draft_system_page(widget)
+        self.forms = self.stack.findChildren(QFormLayout)
+        for form in self.forms:  # In a narrow window every label sits above its field.
+            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+            for row in range(form.rowCount()):
+                caption = form.itemAt(row, QFormLayout.LabelRole)
+                if caption and isinstance(caption.widget(), QLabel) and not caption.widget().text():
+                    caption.widget().hide()
         from settings_navigation import SettingsNavigation, categories
         self.navigation = SettingsNavigation(self.stack, self.page_info, categories(self), self)
         self.nav = self.navigation.nav; self.nav_search = self.navigation.search
@@ -344,7 +396,7 @@ class SettingsDialog(QDialog):
         from window_geometry import restore
         restore(self,self.assistant,self._geometry_key,(1120,820))
         if load_system:
-            snapshot_pages = (self.appearance_page, panels_index, services_index)
+            snapshot_pages = (self.desktop_design_page, panels_index, services_index)
             def load_page(index):
                 if index in snapshot_pages and not self.desktop:
                     self.reload()
@@ -353,7 +405,14 @@ class SettingsDialog(QDialog):
                 load_page(self.stack.currentIndex())
 
     def open_page(self, index, target=None):
-        self.navigation.open_page(index, target)
+        if hasattr(self, 'navigation'):  # the Files window has a single page
+            self.navigation.open_page(index, target)
+
+    def save_models(self):
+        try:
+            self.resource_pages.save_models()
+        except ValueError as error:
+            self.status.setText(str(error))
 
     def open_destination(self, arguments):
         from settings_destinations import requested_page
@@ -455,6 +514,8 @@ class SettingsDialog(QDialog):
                         self.status.setText(tr('Compose-Vorgaben gespeichert. Gilt für neue Texte nach dem nächsten Start.'))
                     except (OSError, ValueError) as error: self.status.setText(str(error))
                 panel.addWidget(button(tr('Compose-Vorgaben übernehmen'), save_translate))
+                draft = self.draft(save_translate)
+                for pref, control in defaults.items(): draft.watch(control, pref)
             if key == 'wissen':
                 panel.addWidget(button(tr('Gedächtnis und Lernen öffnen'), lambda: open_app('wissen', 'lumen')))
             if key in COMPANIONS:
@@ -473,6 +534,8 @@ class SettingsDialog(QDialog):
                             self.status.setText(tr('App-Einstellungen gespeichert. Gilt beim nächsten Start.'))
                         except (OSError, ValueError) as error: self.status.setText(str(error))
                     panel.addWidget(button(tr('App-Einstellungen übernehmen'), save_app))
+                    draft = self.draft(save_app)
+                    for pref, control in controls.items(): draft.watch(control, f'apps/{app_key}/{pref}')
             panel.addWidget(text(tr('Auf diesem Desktop')))
             if key not in SERVER_APPS:panel.addWidget(button(tr('Vorgaben für Gespräche'), lambda: self.open_page(0)))
             panel.addWidget(button(tr('Sprache und Darstellung'), lambda: self.open_page(3)))
@@ -516,9 +579,13 @@ class SettingsDialog(QDialog):
             save_recognition()
             self.assistant.setValue('voiceThreshold', threshold.value()); self.assistant.setValue('voiceSilence', silence.value())
             self.assistant.sync()
+            self.settled('speechLanguage', 'speechVocabulary', 'speechUseGPU', 'voiceThreshold', 'voiceSilence')
             self.preferencesChanged.emit(self.assistant.fileName(), ['speechLanguage', 'speechVocabulary', 'speechUseGPU', 'voiceThreshold', 'voiceSilence'])
             self.status.setText(tr('Spracheingabe gespeichert. Gilt ab der nächsten Aufnahme.'))
         page.addWidget(button(tr('Spracheingabe übernehmen'), save_input))
+        recognition = [self.recognition_form.itemAt(row, QFormLayout.FieldRole).widget() for row in range(3)]
+        self.draft(save_input).watch(recognition[0], 'speechLanguage').watch(recognition[1], 'speechVocabulary') \
+            .watch(recognition[2], 'speechUseGPU').watch(threshold, 'voiceThreshold').watch(silence, 'voiceSilence')
         self.speech_setup_link(page)
         page.addStretch()
         self.speech_output_page = self.stack.count()
@@ -528,9 +595,14 @@ class SettingsDialog(QDialog):
         self.voice_form = form
         def save_output():
             save_voice()
+            self.settled('speechEngine', 'speechSpeaker')
             self.preferencesChanged.emit(self.assistant.fileName(), ['speechEngine', 'speechSpeaker'])
             self.status.setText(tr('Stimme gespeichert. Gilt ab der nächsten Sprachausgabe.'))
         page.addWidget(button(tr('Stimme übernehmen'), save_output))
+        voice = [self.voice_form.itemAt(row, QFormLayout.FieldRole).widget() for row in range(2)]
+        for choice in voice:  # Long voice names must not make the page wider than a narrow window.
+            choice.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon); choice.setMinimumContentsLength(12)
+        self.draft(save_output).watch(voice[0], 'speechEngine').watch(voice[1], 'speechSpeaker')
         self.speech_setup_link(page)
         page.addStretch()
 
@@ -555,6 +627,7 @@ class SettingsDialog(QDialog):
         voice_choice = self.voice_form.itemAt(0, QFormLayout.FieldRole).widget()
         voice_choice.setCurrentIndex(max(0, voice_choice.findData(engine(self.assistant))))
         self.voice_form.itemAt(1, QFormLayout.FieldRole).widget().setCurrentText(speaker(self.assistant))
+        self.settled('model', 'speechLanguage', 'speechVocabulary', 'speechUseGPU', 'speechEngine', 'speechSpeaker')
         self.preferencesChanged.emit(self.assistant.fileName(), ['model', 'speechModel', 'speechEngine', 'speechSpeaker'])
 
     def build_setup(self):
@@ -593,6 +666,7 @@ class SettingsDialog(QDialog):
             except (OSError, ValueError) as error: self.status.setText(str(error))
         page.addWidget(button(tr('Lokale Fehlerberichte öffnen'), open_reports))
         page.addWidget(button(tr('Stabilität übernehmen'), save))
+        self.draft(save).watch(self.crash_detection, 'crashDetection')
         page.addStretch()
 
     def page(self, title, subtitle, *, show_subtitle=True):
@@ -630,10 +704,36 @@ class SettingsDialog(QDialog):
             selected = values['model']
             if self.model.findData(selected) < 0: self.model.addItem(selected, selected)
             self.model.setCurrentIndex(max(0, self.model.findData(selected)))
-            self.resource_pages.model_controls['model'].setCurrentText(selected)
-            policy = self.resource_pages.store.setting('modelPolicy', {})
-            self.resource_pages.store.set_setting('modelPolicy', dict(policy, model=selected))
+            self.resource_pages.adopt_model(selected)
+        self.settled(*values)
         self.preferencesChanged.emit(settings.fileName(), list(changes))
+
+    def draft(self, save, probe=None, page=None):
+        """Register what a page writes (see `Draft`); `page` is the page just built unless given."""
+        item = Draft(self.stack.count() - 1 if page is None else page, save, probe)
+        self.drafts.append(item)
+        return item
+
+    def draft_system_page(self, widget):
+        """System pages enable their apply button exactly while they hold a change that was not written."""
+        actions = getattr(widget, 'actions', None)
+        apply = actions['save'] if isinstance(actions, dict) else getattr(widget, 'apply', None) or widget.apply_speed
+        def waiting():
+            if not apply.isEnabled(): return False
+            state, theme = getattr(widget, 'state', None), getattr(widget, 'theme', None)
+            if isinstance(state, dict) and state.get('outOfSync') and isinstance(theme, QComboBox):
+                return theme.currentData() != state.get('theme')  # the picker also offers to repair a mismatch
+            return True
+        page = next(index for index in range(self.stack.count()) if self.stack.widget(index).isAncestorOf(widget))
+        self.draft(apply.click, waiting, page=page)
+
+    def settled(self, *keys):
+        for item in self.drafts:
+            item.settled(set(keys))
+
+    def unsaved(self):
+        """The titles of the pages whose entries no Übernehmen button has written yet."""
+        return [self.page_info[item.page]['title'] for item in self.drafts if item.dirty()]
 
     def folder_field(self, form, title, settings, key, default):
         edit = QLineEdit(self.field(settings, key, default))
@@ -652,11 +752,6 @@ class SettingsDialog(QDialog):
         page = self.page(tr('Vorgaben für Gespräche'), tr('Vorgaben für neue Gespräche und Fenster'))
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.ui_language = combo([(tr('Systemsprache'), 'system'), ('Deutsch', 'de'), ('English', 'en')],
-                                 self.field(self.assistant, 'uiLanguage', 'system'))
-        self.ui_language.setAccessibleName(tr('Oberflächensprache'))
-        form.addRow(tr('Oberflächensprache'), self.ui_language)
-        form.addRow('', text(tr('Die Sprache gilt ab dem nächsten Start von Lumen und Files. Die Leisten übernehmen sie nach der nächsten Plasma-Anmeldung.')))
         self.workdir = self.folder_field(form, tr('Arbeitsordner'), self.assistant, 'workdir', str(Path.home() / 'Documents/work'))
         self.mode = combo([(tr('Aufgaben erledigen'), 'build'), (tr('Lesen & prüfen'), 'plan')], self.field(self.assistant, 'defaultMode', 'build'))
         form.addRow(tr('Arbeitsweise'), self.mode)
@@ -682,6 +777,8 @@ class SettingsDialog(QDialog):
         page.addWidget(text(tr('Die Modellwahl gilt für Lumen und die intelligenten Dateiaktionen. Provider und Zugangsdaten werden aus deiner bestehenden Engine-Konfiguration geladen.\n'
                             '„Nicht mehr nachfragen“ erlaubt auch Befehle und Dateiänderungen. Vorschläge zum Umbenennen und Sortieren bleiben ausdrücklich bestätigungspflichtig.')))
         page.addWidget(button(tr('Lumen-Einstellungen übernehmen'), self.save_lumen))
+        self.draft(self.save_lumen).watch(self.workdir, 'workdir').watch(self.mode, 'defaultMode') \
+            .watch(self.language, 'translationLanguage').watch(self.model, 'model').watch(self.auto, 'autoApproveTools')
         page.addStretch()
 
     def save_lumen(self):
@@ -693,9 +790,8 @@ class SettingsDialog(QDialog):
             if not language or len(language) > 80:
                 raise ValueError(tr('Bitte eine Übersetzungssprache eingeben (maximal 80 Zeichen).'))
             self.save(self.assistant, {'workdir': str(directory.resolve()), 'defaultMode': self.mode.currentData(),
-                'translationLanguage': language, 'model': self.model.currentData(), 'autoApproveTools': self.auto.isChecked(),
-                'uiLanguage': self.ui_language.currentData()})
-            self.status.setText(tr('Lumen-Einstellungen gespeichert. Sprache, Startordner und Arbeitsweise gelten beim nächsten Start.'))
+                'translationLanguage': language, 'model': self.model.currentData(), 'autoApproveTools': self.auto.isChecked()})
+            self.status.setText(tr('Lumen-Einstellungen gespeichert. Startordner und Arbeitsweise gelten beim nächsten Start.'))
         except (OSError, ValueError) as error:
             self.status.setText(str(error))
 
@@ -791,6 +887,10 @@ class SettingsDialog(QDialog):
             'Bilder bearbeiten: Leertaste auf einem Bild. Originale werden vor dem Speichern gesichert.\n'
             'Speicheranalyse: Menü ••• → Speicher analysieren. Umbenennen/Sortieren: Auswahl → Kontextmenü.')))
         main_page.addWidget(button(tr('Files-Einstellungen übernehmen'), self.save_files))
+        self.draft(self.save_files, page=self.stack.count() - 1).watch(self.resume, 'restoreLastFolder') \
+            .watch(self.startdir, 'startFolder').watch(self.hidden, 'hidden').watch(self.preview, 'previewVisible') \
+            .watch(self.document_workshop, 'documentWorkshopEnabled').watch(self.reader_display, 'readerXWayland') \
+            .watch(self.delay, 'searchDelay').watch(self.limit, 'searchLimit').watch(self.places, 'favorites', 'network_servers')
         main_page.addStretch()
 
     def manage_libraries(self):
@@ -840,6 +940,8 @@ class SettingsDialog(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not hasattr(self, 'choices'): return
+        for form in getattr(self, 'forms', ()):
+            form.setRowWrapPolicy(QFormLayout.WrapAllRows if self.width() < 520 else QFormLayout.WrapLongRows)
         available = self.width() - 2 * PAGE_MARGIN
         if available >= 710:
             available -= NAV_WIDTH + PAGE_SPACING
@@ -852,8 +954,17 @@ class SettingsDialog(QDialog):
 
     def build_appearance(self):
         self.appearance_page = self.stack.count()
-        page = self.page(tr('Sprache und Darstellung'), tr('Lumen und dein KDE-Desktop'))
-        page.addWidget(button(tr('Oberflächensprache'), lambda: self.open_page(0, self.ui_language)), 0, Qt.AlignLeft)
+        page = self.page(tr('Sprache und Darstellung'), tr('Sprache, Design, Schrift und Dichte auf diesem Desktop'))
+        language = QFormLayout()
+        language.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        self.ui_language = combo([(tr('Systemsprache'), 'system'), ('Deutsch', 'de'), ('English', 'en')],
+                                 self.field(self.assistant, 'uiLanguage', 'system'))
+        self.ui_language.setAccessibleName(tr('Oberflächensprache'))
+        language.addRow(tr('Oberflächensprache'), self.ui_language)
+        page.addLayout(language)
+        page.addWidget(text(tr('Die Sprache gilt ab dem nächsten Start von Lumen und Files. Die Leisten übernehmen sie nach der nächsten Plasma-Anmeldung.')))
+        page.addWidget(button(tr('Oberflächensprache übernehmen'), self.save_ui_language), 0, Qt.AlignLeft)
+        self.draft(self.save_ui_language).watch(self.ui_language, 'uiLanguage')
         from appearance import DEFAULT_DESIGN, DESIGNS, DESCRIPTIONS, apply_design, normalize_design, theme_icon
         page.addWidget(text(tr('Ein Design für Lumen, Files, Leisten, Panels und Fensterdekorationen.')))
         value = normalize_design(self.field(self.assistant, 'appearance', DEFAULT_DESIGN))
@@ -912,19 +1023,7 @@ class SettingsDialog(QDialog):
                 self.status.setText(str(error))
         self.apply_appearance = button(tr('Design übernehmen'), save); self.apply_appearance.setObjectName('primary')
         page.addWidget(self.apply_appearance, 0, Qt.AlignLeft)
-        page.addWidget(text(tr('Topbar')))
-        topbar = QFormLayout()
-        self.topbar_layout = combo([('Panorama', 'classic'), (tr('Tastenband'), 'band'),
-            (tr('Doppeldeck'), 'deck'), (tr('Kontextdock'), 'context')], self.field(self.assistant, 'topbar/layout', 'classic'))
-        self.topbar_layout.setAccessibleName(tr('Topbar-Layout'))
-        topbar.addRow(tr('Layout'), self.topbar_layout); page.addLayout(topbar)
-        page.addWidget(text(tr('Das Layout wechselt sofort. Design und geöffnete Apps bleiben erhalten.')))
-        def save_topbar():
-            try:
-                self.save(self.assistant, {'topbar/layout': self.topbar_layout.currentData()})
-                self.status.setText(tr('Topbar-Layout übernommen.'))
-            except (OSError, ValueError) as error: self.status.setText(str(error))
-        self.topbar_layout.currentIndexChanged.connect(save_topbar)
+        self.draft(save).watch(self.appearance, 'appearance')
         reading = QFormLayout()
         self.text_size = QSpinBox(); self.text_size.setRange(14, 22); self.text_size.setSuffix(' px')
         self.text_size.setValue(self.field(self.assistant, 'textSize', 17, int))
@@ -938,15 +1037,40 @@ class SettingsDialog(QDialog):
                 self.status.setText(tr('Textdarstellung übernommen.'))
             except (OSError, ValueError) as error: self.status.setText(str(error))
         page.addWidget(button(tr('Textdarstellung übernehmen'), save_reading), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('KDE und Plasma'), lambda: self.navigation.show_group(self.kde_group)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Bildschirme …'), lambda: self.open_page(self.displays_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Hintergrundbild …'), lambda: self.open_page(self.wallpaper_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Systemfarben …'), lambda: self.open_page(self.colors_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Systemschriften …'), lambda: self.open_page(self.fonts_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Anwendungsstil …'), lambda: self.open_page(self.app_style_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Plasma-Stil …'), lambda: self.open_page(self.plasma_style_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Symbole …'), lambda: self.open_page(self.icons_page)), 0, Qt.AlignLeft)
-        page.addWidget(button(tr('Mauszeiger …'), lambda: self.open_page(self.cursor_page)), 0, Qt.AlignLeft)
+        self.draft(save_reading).watch(self.text_size, 'textSize').watch(self.content_density, 'contentDensity')
+        page.addWidget(button(tr('Desktop-Design und Topbar') + ' …', lambda: self.open_page(self.desktop_design_page)), 0, Qt.AlignLeft)
+        page.addStretch()
+
+    def save_ui_language(self):
+        try:
+            self.save(self.assistant, {'uiLanguage': self.ui_language.currentData()})
+            self.status.setText(tr('Oberflächensprache gespeichert. Sie gilt ab dem nächsten Start von Lumen und Files.'))
+        except (OSError, ValueError) as error:
+            self.status.setText(str(error))
+
+    def build_desktop_design(self):
+        self.desktop_design_page = self.stack.count()
+        page = self.page(tr('Desktop-Design und Topbar'), tr('Layout der Topbar und das Design deines KDE-Desktops'))
+        page.addWidget(text(tr('Topbar')))
+        topbar = QFormLayout()
+        self.topbar_layout = combo([('Panorama', 'classic'), (tr('Tastenband'), 'band'),
+            (tr('Doppeldeck'), 'deck'), (tr('Kontextdock'), 'context')], self.field(self.assistant, 'topbar/layout', 'classic'))
+        self.topbar_layout.setAccessibleName(tr('Topbar-Layout'))
+        topbar.addRow(tr('Layout'), self.topbar_layout); page.addLayout(topbar)
+        page.addWidget(text(tr('Das Layout wechselt sofort. Design und geöffnete Apps bleiben erhalten.')))
+        def save_topbar():
+            try:
+                self.save(self.assistant, {'topbar/layout': self.topbar_layout.currentData()})
+                self.status.setText(tr('Topbar-Layout übernommen.'))
+            except (OSError, ValueError) as error: self.status.setText(str(error))
+        self.topbar_layout.currentIndexChanged.connect(save_topbar)
+        from settings_navigation import SectionButton
+        for target in (self.displays_page, self.wallpaper_page, self.colors_page, self.fonts_page,
+                       self.app_style_page, self.plasma_style_page, self.icons_page, self.cursor_page):
+            info = self.page_info[target]  # The same rows the navigation shows below Aussehen.
+            row = SectionButton(info['title'], info['subtitle'])
+            row.clicked.connect(lambda _checked=False, target=target: self.open_page(target))
+            page.addWidget(row)
         desktop = QWidget(); desktop.hide(); desktop_layout = QVBoxLayout(desktop)
         desktop_layout.setContentsMargins(0, 0, 0, 0)
         advanced = QPushButton(tr('KDE-Desktop anpassen …')); advanced.setObjectName('quiet'); advanced.setCheckable(True)
@@ -986,6 +1110,7 @@ class SettingsDialog(QDialog):
         self.panel_apply = button(tr('Diese Leiste übernehmen'), self.save_panel)
         self.panel_apply.setEnabled(False)
         page.addWidget(self.panel_apply)
+        self.draft(self.save_panel, self.panel_edited)
         self.widgets = QComboBox()
         self.widgets.setAccessibleName(tr('Element der ausgewählten Leiste'))
         page.addWidget(self.widgets)
@@ -1014,11 +1139,19 @@ class SettingsDialog(QDialog):
             kind = widget['type'].split('.')[-1]
             self.widgets.addItem(f'{names.get(kind, kind)} · {widget["id"]}', widget['id'])
 
+    def panel_values(self):
+        return {'location': self.position.currentData(), 'height': self.height.value(),
+                'floating': self.floating.isChecked(), 'hiding': self.hiding.currentData()}
+
+    def panel_edited(self):
+        panel = self.panel_list.currentData()
+        # A value the list does not offer (None) is not an edit.
+        return bool(panel) and any(value is not None and value != panel[key] for key, value in self.panel_values().items())
+
     def save_panel(self):
         panel = self.panel_list.currentData()
         if panel:
-            values = {'location': self.position.currentData(), 'height': self.height.value(),
-                      'floating': self.floating.isChecked(), 'hiding': self.hiding.currentData()}
+            values = self.panel_values()
             self.perform('panel', {'id': panel['id'], 'before': panel,
                 'changes': {key: value for key, value in values.items() if value != panel[key]}}, self.reload)
 
@@ -1217,15 +1350,51 @@ class SettingsDialog(QDialog):
         job.closeWriteChannel()
         timer.start(100000 if action == 'service' and data.get('scope') == 'system' else 60000)
 
+    def writing_now(self):
+        return bool((self.job and not self.job.property('snapshot')) or any(getattr(getattr(self, name, None), 'writing', False)
+                    for name in ('default_apps', 'startup_apps', 'session_scripts', 'plasma_style', 'icons', 'colors', 'notice_rules', 'event_sounds', 'sound_theme', 'night_light', 'day_night', 'effects', 'keyboard', 'keyboard_layouts', 'pointer')))
+
+    def keep_entries(self, result):
+        """Ask before entries that no Übernehmen button has written are lost. True: closing may go on."""
+        pending = [item for item in self.drafts if item.dirty()]
+        if not pending:
+            return True
+        names = ', '.join(dict.fromkeys(self.page_info[item.page]['title'] for item in pending))
+        answer = QMessageBox.question(self, tr('Änderungen speichern?'),
+            tr('Änderungen vor dem Schließen speichern?') + '\n\n' + tr('Nicht gespeichert: {0}', names),
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+        if answer == QMessageBox.Discard:
+            return True
+        if answer == QMessageBox.Save:
+            for item in pending:
+                item.save()
+            self.close_after_saving(pending, result)
+        else:
+            self.open_page(pending[0].page)
+        return False
+
+    def close_after_saving(self, pending, result):
+        if not self.isVisible():
+            return
+        if self.job or self.writing_now():
+            QTimer.singleShot(100, self, lambda: self.close_after_saving(pending, result))
+            return
+        unsaved = [item for item in pending if item.dirty()]
+        if unsaved:
+            self.open_page(unsaved[0].page)  # the page shows why its entries were not written
+        else:
+            self.done(result)
+
     def done(self, result):
         if hasattr(self, 'connection') and self.connection.busy():
             self.status.setText(tr('Bitte die laufende Systemaktion abwarten.'))
             return
         pages=getattr(self,'resource_pages',None)
         if pages is not None and not pages.can_close(): return
-        if (self.job and not self.job.property('snapshot')) or any(getattr(getattr(self, name, None), 'writing', False)
-                           for name in ('default_apps', 'startup_apps', 'session_scripts', 'plasma_style', 'icons', 'colors', 'notice_rules', 'event_sounds', 'sound_theme', 'night_light', 'day_night', 'effects', 'keyboard', 'keyboard_layouts', 'pointer')):
+        if self.writing_now():
             self.status.setText(tr('Bitte die laufende Systemaktion abwarten.'))
+            return
+        if not self.keep_entries(result):
             return
         self.cancel_snapshot()
         if self.engine:

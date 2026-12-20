@@ -3,11 +3,12 @@ command keeps the switch and ends commands (native/service/src/computer.rs), ove
 import json
 import sys
 
-from PySide6.QtCore import QDateTime, QLocale, QSettings, Qt, QTimer
-from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout
+from PySide6.QtCore import QDateTime, QLocale, QSettings, QSize, Qt, QTimer
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+                               QScrollArea, QVBoxLayout, QWidget)
 
 from appearance import DEFAULT_DESIGN, apply_design
-from desktop_design import PAGE_MARGIN, PAGE_SPACING, AppHeader
+from desktop_design import LIST_ROWS, PAGE_MARGIN, PAGE_SPACING, AppHeader
 from lumen_connect_gui import t
 from window_geometry import fit
 
@@ -33,21 +34,38 @@ def entry(command):
     return "\n".join(shown)
 
 
+class Commands(QListWidget):
+    """A list that asks for three lines, so the explanation above it is not pushed out of a small window."""
+    def sizeHint(self):
+        return QSize(256, 120)
+
+
 class Computer(QDialog):
     def __init__(self, state):
         super().__init__()
         self.setWindowTitle(t("Befehle auf diesem Rechner", "Commands on this computer"))
-        fit(self, (640, 560))
+        fit(self, (640, 640))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         layout.setSpacing(PAGE_SPACING)
         layout.addWidget(AppHeader(self.windowTitle()))
+        # The long explanation scrolls with the list in a narrow window instead of being cut off; the buttons stay below.
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        page = QWidget()
+        body = QVBoxLayout(page)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(PAGE_SPACING)
+        area.setWidget(page)
+        layout.addWidget(area, 1)
         self.switch = QCheckBox(t("Lumen darf diesen Rechner benutzen", "Lumen may use this computer"))
         self.switch.clicked.connect(self.change)
         self.problem = QLabel()
         self.problem.setWordWrap(True)
         self.problem.hide()
-        layout.addWidget(self.problem)
+        body.addWidget(self.problem)
         notice = QLabel(t(
             "Eingeschaltet führt Lumen hier Befehle und Dateiübertragungen aus: mit deinen Rechten, ohne jedes Mal nachzufragen, auch zum Ändern und "
             "Löschen. Das tut es in deinem eigenen Gespräch, dem du zuschaust (auch vom Telefon mit dem Recht "
@@ -70,18 +88,18 @@ class Computer(QDialog):
             "once and ends running commands."))
         notice.setWordWrap(True)
         notice.setStyleSheet("color:palette(placeholder-text)")  # explanations are quiet, as in the Panorama settings
-        layout.addWidget(notice)
-        layout.addWidget(self.switch)
+        body.addWidget(notice)
+        body.addWidget(self.switch)
         self.heading = QLabel()
         self.heading.setStyleSheet("font-size:16px;font-weight:500")
-        layout.addWidget(self.heading)
-        self.list = QListWidget()
-        self.list.setStyleSheet("QListWidget::item { padding:8px; margin:2px 4px; border-radius:8px; }"
-                                " QListWidget::item:selected { background:palette(midlight); color:palette(text); }")
+        body.addWidget(self.heading)
+        self.list = Commands()
+        self.list.setStyleSheet(LIST_ROWS)
         self.list.setAccessibleName(t("Laufende Befehle", "Running commands"))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setWordWrap(True)
-        layout.addWidget(self.list, 1)
+        self.list.setMinimumHeight(120)
+        body.addWidget(self.list, 1)
         buttons = QHBoxLayout()
         self.stop_button = QPushButton(t("Befehl stoppen", "Stop command"))
         self.stop_button.clicked.connect(self.stop)

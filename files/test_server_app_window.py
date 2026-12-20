@@ -247,8 +247,8 @@ class PrivateHostFixture(unittest.TestCase):
         self.wait(lambda:window._loaded)
         return window
 
-    def import_window(self,drive=True,*,pilot=False,app='compose'):
-        type(self).native_areas=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos','chat':'chat'}[app]]+(['drive'] if drive else [])
+    def import_window(self,drive=True,*,pilot=False,app='compose',rights=()):
+        type(self).native_areas=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos','chat':'chat'}[app]]+(['drive'] if drive else [])+list(rights)
         temp=tempfile.TemporaryDirectory(dir=self.root);self.addCleanup(temp.cleanup)
         self.import_root=Path(temp.name)
         env=patch.dict(os.environ,{'LUMEN_TOOLS_DATA':str(self.import_root/'tools')})

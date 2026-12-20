@@ -1,5 +1,5 @@
 """Settings groups, direct setting search and expandable technical details."""
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPushButton, QScrollArea, QStackedWidget, QFormLayout,
@@ -42,17 +42,33 @@ class SectionButton(QPushButton):
         row.setContentsMargins(12, 10, 12, 10)
         copy = QVBoxLayout()
         copy.setSpacing(4)
-        for child in (label(title, 'settingsSectionTitle'), label(description.removesuffix(' ↗'), 'settingsDescription')):
+        self.lines = (label(title, 'settingsSectionTitle'), label(description.removesuffix(' ↗'), 'settingsDescription'))
+        for child in self.lines:
             child.setAttribute(Qt.WA_TransparentForMouseEvents)
             copy.addWidget(child)
         row.addLayout(copy, 1)
-        arrow = label('↗' if description.endswith(' ↗') else '›')
-        arrow.setAttribute(Qt.WA_TransparentForMouseEvents)
-        row.addWidget(arrow)
+        self.arrow = label('↗' if description.endswith(' ↗') else '›')
+        self.arrow.setAttribute(Qt.WA_TransparentForMouseEvents)
+        row.addWidget(self.arrow)
+
+    def fit(self):
+        # The box layout underestimates wrapped lines: add up what the two lines need at the text width.
+        row = self.layout(); margins = row.contentsMargins()
+        width = self.width() - margins.left() - margins.right() - row.spacing() - self.arrow.sizeHint().width()
+        needed = margins.top() + margins.bottom() + row.itemAt(0).layout().spacing() + sum(line.heightForWidth(width) for line in self.lines)
+        self.setMinimumHeight(max(self.row_height, needed))
+        row.invalidate()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.setMinimumHeight(max(self.row_height, self.layout().heightForWidth(self.width())))
+        self.fit()
+
+    def event(self, event):
+        # A new style or font (a theme switched while the page is open) changes how many lines fit.
+        result = super().event(event)
+        if event.type() in (QEvent.Polish, QEvent.Show, QEvent.FontChange, QEvent.StyleChange):
+            QTimer.singleShot(0, self, self.fit)
+        return result
 
 
 class SettingsNavigation(QWidget):
@@ -304,7 +320,7 @@ class SettingsNavigation(QWidget):
             tr('Orte und Server'): 'orte server nas smb sftp webdav locations',
             tr('Vorgaben für Gespräche'): 'modell arbeitsweise model behavior',
             tr('Integrationen'): 'systemintegration system integration',
-            tr('Desktop-Design und Topbar'): 'systemdesign blur unschärfe widgets',
+            tr('Desktop-Design und Topbar'): 'systemdesign topbar leiste widgets kde plasma',
             tr('KI und Modelle'): 'ki modelle ai models',
             tr('Fähigkeiten und Erweiterungen'): 'fähigkeiten erweiterungen capabilities extensions mcp',
         })
@@ -389,7 +405,7 @@ def categories(dialog):
         section(dialog.notice_rules_page), section(dialog.event_sounds_page), section(dialog.sound_theme_page))
     dialog.kde_group = group(tr('KDE und Plasma'), tr('Leisten, Anzeige, Netzwerk, Eingabe und Ton'),
         group(tr('Aussehen'), tr('Design, Fenster, Symbole und Schriften'),
-            section(3, tr('Desktop-Design und Topbar'), tr('Design, Unschärfe und Layout der Topbar')),
+            section(dialog.desktop_design_page),
             section(dialog.colors_page), section(dialog.icons_page), section(dialog.plasma_style_page),
             section(dialog.effects_page), section(dialog.frames_page), section(dialog.window_rules_page),
             section(dialog.app_style_page), section(dialog.gtk_style_page), section(dialog.toolbars_page),
@@ -410,7 +426,7 @@ def categories(dialog):
 
     return [
         group(tr('Ich'), tr('Sprache, Darstellung, Meldungen und Hilfe.'),
-            section(3, description=tr('Sprache, Design, Schrift und Dichte auf diesem Desktop')),
+            section(dialog.appearance_page, description=tr('Sprache, Design, Schrift und Dichte auf diesem Desktop')),
             section(dialog.app_pages['notification'], description=tr('Popups und Spielruhe hier, Zustellung im Web')),
             section(dialog.troubleshooter_page, description=tr('Probleme auf diesem Rechner prüfen'))),
         group('Lumen', tr('Wie Lumen arbeitet, zuhört und spricht.'),
@@ -424,6 +440,7 @@ def categories(dialog):
                 section(0, tr('Tokenverbrauch'), tr('Verbrauch im Browser öffnen ↗'), web('usage'))),
             group(tr('Spracheingabe und Stimme'), tr('Mikrofon, Diktat und Vorlesen'),
                 section(dialog.speech_input_page), section(dialog.speech_output_page)),
+            section(dialog.app_pages['translate'], description=tr('Zielsprache, Schreibstil und Startmodus für neue Texte')),
             section(9, description=tr('Lokale Werkzeuge und Verweis zum Server'), activate=dialog.extensions.refresh)),
         group(tr('Verbindungen und Geräte'), tr('Server, lokale Daten und verbundene Konten.'),
             section(dialog.server_page), section(dialog.sync_page), section(dialog.accounts_page),

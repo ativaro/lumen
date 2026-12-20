@@ -73,7 +73,6 @@
   "Aussehen": "Appearance",
   "Design, Fenster, Symbole und Schriften": "Theme, windows, icons and fonts",
   "Desktop-Design und Topbar": "Desktop theme and topbar",
-  "Design, Unschärfe und Layout der Topbar": "Theme, blur and topbar layout",
   "Tastatur, Kürzel, Maus und Touchpad": "Keyboard, shortcuts, mouse and touchpad",
   "Anzeige, Nachtlicht und Zeitpläne": "Displays, night light and schedules",
   "Standardprogramme und Autostart": "Default applications and autostart",
@@ -98,5 +97,6 @@
   "Fenster, Startverhalten und App-Einstellungen": "Windows, startup and app settings",
   "Einrichtung, Updates, Dienste und Stabilität": "Setup, updates, services and stability",
   "Anordnung und Skalierung": "Arrangement and scaling",
-  "Orte und Server": "Locations and servers"
+  "Orte und Server": "Locations and servers",
+  "Zielsprache, Schreibstil und Startmodus für neue Texte": "Target language, writing style and start mode for new texts"
 }

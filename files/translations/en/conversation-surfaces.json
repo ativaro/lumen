@@ -15,14 +15,9 @@
   "Suchfrage": "Search query",
   "Land": "Country",
   "Geht an": "Sent to",
-  "Befehl auf deinem Rechner erlauben?": "Allow a command on your computer?",
   "Befehl": "Command",
-  "Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.": "Nobody is watching, and Lumen has read foreign content. Your permission covers every further command and file transfer of this task, on your other computers too.",
   "Für diesen Auftrag erlauben": "Allow for this task",
   "Die Erlaubnis ist nicht mehr gültig.": "This permission is no longer valid.",
   "Erlauben": "Allow",
-  "Wartet auf deine Erlaubnis": "Waiting for your permission",
-  "Dateiübertragung auf deinem Rechner erlauben?": "Allow a file transfer on your computer?",
-  "Nachricht in „{0}“ senden?": "Send this message to “{0}”?",
-  "Mit deiner Erlaubnis steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.": "With your permission exactly this text appears in the chat in your name, marked as written by Lumen."
+  "Wartet auf deine Erlaubnis": "Waiting for your permission"
 }

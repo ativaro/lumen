@@ -42,7 +42,15 @@ class ModelPolicyPage(QObject):
         self.gpu = QSpinBox(); self.gpu.setRange(1,100); self.gpu.setValue(int(policy.get('gpu_limit',90))); self.gpu.setSuffix(' %'); form.addRow(tr('Hintergrundarbeit pausiert ab GPU-Auslastung'), self.gpu)
         self.pause_background = QCheckBox(tr('Alle Hintergrundaufträge pausieren')); self.pause_background.setChecked(policy.get('pause_background',False)); box.addWidget(self.pause_background)
         self.model_status = QLabel(tr('GPU-Prüfung verwendet NVIDIA-SMI, wenn verfügbar. 100 % deaktiviert die GPU-Grenze.')); self.model_status.setWordWrap(True); box.addWidget(self.model_status)
-        buttons(box, [(tr('Verfügbare Modelle laden'), self.load_models), (tr('Speichern'), self.guarded(self.save_models))]); box.addStretch(); return widget
+        buttons(box, [(tr('Verfügbare Modelle laden'), self.load_models), (tr('Speichern'), self.guarded(self.save_models))]); box.addStretch()
+        self.saved_entries = self.entries(); return widget
+
+    def entries(self):
+        return (self.privacy.currentData(), tuple(c.currentText().strip() for c in self.model_controls.values()),
+                self.timeout.value(), self.gpu.value(), self.pause_background.isChecked())
+
+    def dirty(self):
+        return self.entries() != self.saved_entries
 
     def load_models(self):
         if hasattr(self.window, 'chat'): backend = self.window.chat.backend
@@ -68,7 +76,16 @@ class ModelPolicyPage(QObject):
         if hasattr(self.window, 'preferencesChanged'): self.window.save(settings, {'model': policy['model']})
         else: settings.setValue('model', policy['model']); settings.sync()
         self.store.set_setting('modelPolicy',policy)
+        self.saved_entries = self.entries()
         self.model_status.setText(tr('Gespeichert. Die Richtlinie gilt ab dem nächsten Auftrag.'))
+
+    def adopt_model(self, selected):
+        """The dialog saved the default model elsewhere: show it here and count it as saved."""
+        self.model_controls['model'].setCurrentText(selected)
+        policy = self.store.setting('modelPolicy', {})
+        self.store.set_setting('modelPolicy', dict(policy, model=selected))
+        privacy, models, *rest = self.saved_entries
+        self.saved_entries = (privacy, (selected, *models[1:]), *rest)
 
     def can_close(self):
         return True

@@ -70,24 +70,31 @@ def search_card(row):
 
 
 def tool_card(row):
-    """Show the scope of the server's request. A chat message is allowed only once."""
-    body = row.get('body') or ''
-    text = '\n'.join(map(visible, body.split('\n')))
-    name = visible(row.get('device_name') or '')
-    if row.get('chat'):
-        return dict(id='tool:' + str(row['id']), permission='server',
-                    heading=tr('Nachricht in „{0}“ senden?', name), allow=tr('Einmal erlauben'),
-                    patterns=[tr('Nachricht'), text,
-                              tr('Mit deiner Erlaubnis steht genau dieser Text in deinem Namen im Chat, als von Lumen geschrieben.')],
-                    meta=[0, 2], field=1, incomplete=not (name and body))
-    transfer = row.get('tool') == 'lumen_files_transfer'
-    heading = tr('Dateiübertragung auf deinem Rechner erlauben?') if transfer else tr('Befehl auf deinem Rechner erlauben?')
-    lines = [tr('Rechner'), name, tr('Datei') if transfer else tr('Befehl'), text,
-             tr('Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und '
-                'Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.')]
-    return dict(id='tool:' + str(row['id']), permission='server', heading=heading,
-                allow=tr('Für diesen Auftrag erlauben'), patterns=lines, meta=[0, 2, 4], field=3,
-                incomplete=not body)
+    """What the Server asks, as its plan says it (web/src/tool-approval.tsx): the question, what it adds as lines (label and
+    text), the words themselves and what her yes means. A message, a mark, an invitation and a command on her computer are
+    this one card: no kind of plan is known here, and the card has to be complete before she can allow it."""
+    def shown(text):
+        return '\n'.join(map(visible, str(text).split('\n')))
+    body = str(row.get('body') or '')
+    patterns, meta = [], []
+    for line in row.get('lines') if isinstance(row.get('lines'), list) else []:
+        if isinstance(line, dict):
+            meta.append(len(patterns))
+            patterns += [shown(line.get('label') or ''), shown(line.get('text') or '')]
+    field = len(patterns)
+    patterns.append(shown(body))
+    if row.get('note'):
+        meta.append(len(patterns))
+        patterns.append(shown(row['note']))
+    card = dict(id='tool:' + str(row['id']), permission='server', allow=tr('Erlauben'), patterns=patterns, meta=meta,
+                field=field, incomplete=not body)
+    if row.get('title'):
+        card['heading'] = shown(row['title'])
+    # Which card she saw comes back with her answer (`renewed`: who reads along now; `repeat`), as on the web.
+    echo = {key: row[key] for key in ('renewed', 'repeat') if isinstance(row.get(key), str) and row[key]}
+    if echo:
+        card['echo'] = echo
+    return card
 
 
 def message_rows(rows):
@@ -124,6 +131,7 @@ class DesktopBackend(OpenCodeBackend):
         self.history_rows = []
         self.history_more = False
         self.waits_for_part = False
+        self.answered_elsewhere = False  # a wait for her permission whose request the Server lists no card of here
         self.task_parts = {}
         self.part_requests = {}
         self.previous_task = ''
@@ -360,6 +368,7 @@ class DesktopBackend(OpenCodeBackend):
                     self.permissions.append(tool_card(item))
                 else:
                     self.permissions.append(dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]))
+            self.answered_elsewhere = self.remote_active and not self.permissions
             self.permission_replies.intersection_update(item['id'] for item in self.permissions)
             self.requestsChanged.emit([item for item in self.permissions if item['id'] not in self.permission_replies],[])
             return
@@ -420,6 +429,7 @@ class DesktopBackend(OpenCodeBackend):
         self.messagesChanged.emit(self.messages)
         state = row['state']
         self.waits_for_part = state == 'waiting_approval' and row.get('waits_for_part') is True
+        if state != 'waiting_approval':self.answered_elsewhere = False
         if self.waits_for_part:
             self.permissions.clear()
             self.publish_requests()
@@ -431,7 +441,11 @@ class DesktopBackend(OpenCodeBackend):
             self.cancel_requested = False
             self.set_busy(False)
             self.timer.stop()
-            self.statusChanged.emit(tr('Server · Abgeschlossen') if state == 'completed' else tr('Server · Auftrag beendet'))
+            # A change Lumen holds for her yes leaves its run completed; the Server counts what is held (`waiting`, when it says).
+            held = row.get('waiting') if state == 'completed' else None
+            self.statusChanged.emit(tr('Server · Wartet auf deine Erlaubnis ({0}) im Browser oder am Handy', held)
+                                    if type(held) is int and held > 0 else
+                                    tr('Server · Abgeschlossen') if state == 'completed' else tr('Server · Auftrag beendet'))
             if was_active:
                 result = row.get('result', '') if state == 'completed' else ('Abgebrochen' if state == 'cancelled' else row.get('error') or tr('Serverauftrag fehlgeschlagen. Details im Server öffnen.'))
                 if state in ('failed', 'interrupted'):
@@ -445,7 +459,9 @@ class DesktopBackend(OpenCodeBackend):
             self.set_busy(True)
             status = tr('Server · Lumen arbeitet …')
             if state == 'waiting_approval':
-                status = tr('Server · Wartet auf Teilaufträge') if self.waits_for_part else tr('Server · Wartet auf Erlaubnis')
+                status = (tr('Server · Wartet auf Teilaufträge') if self.waits_for_part
+                          else tr('Server · Wartet auf deine Erlaubnis im Browser oder am Handy') if self.answered_elsewhere
+                          else tr('Server · Wartet auf Erlaubnis'))
             self.statusChanged.emit(status)
             self.timer.start(1200)
 
@@ -479,7 +495,7 @@ class DesktopBackend(OpenCodeBackend):
         self.remote_key = ''
         self.cancel_requested = False
         self.attempt = None
-        self.waits_for_part = False
+        self.waits_for_part = self.answered_elsewhere = False
         self.fell_back = False
         self.history_rows = []
         self.history_more = False
@@ -673,6 +689,8 @@ class DesktopBackend(OpenCodeBackend):
         kind, identity = request_id.split(':')
         identity = str(UUID(identity))
         answer = dict(allow=bool(allow))
+        for key, value in (item.get('echo') or {}).items():
+            if allow or key == 'repeat':answer[key] = value
         self.permission_replies.add(request_id)
         path='/bridge/tasks/'+self.identity()+'/approvals/'+kind+'/'+identity
         def decide(request):

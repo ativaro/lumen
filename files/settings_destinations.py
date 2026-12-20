@@ -9,7 +9,7 @@ from lumen_i18n import tr
 # The target is a SettingsDialog page index attribute or a key in its app_pages.
 # Aliases describe the controls people actually find after following the result.
 PAGES = (
-    ('--appearance', 'appearance_page', 'Sprache und Darstellung', 'erscheinungsbild darstellung design theme themes graphite frosted appearance'),
+    ('--appearance', 'appearance_page', 'Sprache und Darstellung', 'erscheinungsbild darstellung design theme themes graphite frosted appearance unschärfe blur sprache oberflächensprache language'),
     ('--system-settings', 'hardware_page', 'Lumen System', 'hardware ram cpu systemmonitor'),
     ('--models', 'models_page', 'Modelle & Ressourcen', 'modell models gpu zeitlimit timeout'),
     ('--personality', 'persona_page', 'Persönlichkeit', 'persona personality anrede antwortstil'),
@@ -17,6 +17,7 @@ PAGES = (
     ('--speech-output', 'speech_output_page', 'Stimme & Vorlesen', 'sprachausgabe vorlesen text to speech voice'),
     ('--server-connection', 'server_page', 'Serververbindung', 'server verbindung connection kopplung pairing'),
     ('--sync', 'sync_page', 'Lokaler Datenabgleich', 'abgleich sync synchronisierung synchronisation local data'),
+    ('--compose', 'translate', 'Lumen Compose', 'compose übersetzen umformulieren korrigieren schreibstil zielsprache startmodus translate rewrite style target language'),
     ('--notifications', 'notification', 'Meldungen und Ruhezeit', 'lumen notification quiet hours benachrichtigungen mitteilungen notifications'),
     ('--notice-rules', 'notice_rules_page', 'Mitteilungen pro App', 'benachrichtigungen popups absender notifications popup sender'),
     ('--event-sounds', 'event_sounds_page', 'Ereignistöne', 'ereigniston benachrichtigungston mitteilungston notification event sounds alerts'),
@@ -68,7 +69,7 @@ def requested_page(dialog, arguments):
     # Preserve the launcher's precedence if older callers supply multiple flags.
     for flag, target, _, _ in reversed(DESTINATIONS):
         if flag in flags:
-            return dialog.app_pages[target] if target in ('search', 'notification') else getattr(dialog, target)
+            return dialog.app_pages[target] if target in ('search', 'notification', 'translate') else getattr(dialog, target)
     return None
 
 

@@ -1039,6 +1039,7 @@ class ConnectionIdentity(QWidget):
         self.identity.setObjectName("settingsDescription")
         layout.addWidget(self.identity)
         self.status.setAccessibleName(t("Verbindungsstatus", "Connection status"))
+        layout.addSpacing(8)  # A group heading gets the page spacing above it, as in the Panorama reference.
         self.role_title = label(t("Rolle auf diesem Server", "Role on this server"))
         self.role_title.setObjectName("settingsSectionTitle")
         layout.addWidget(self.role_title)
@@ -1091,6 +1092,7 @@ class ConnectionPanel(ConnectionIdentity):
         self.account.clicked.connect(lambda: self.open_browser("account"))
         self.set_role(connected=False)
         layout = self.layout()
+        layout.addSpacing(8)
         heading = label(t("Auf diesem Rechner", "On this computer"))
         heading.setObjectName("settingsSectionTitle")
         layout.addWidget(heading)

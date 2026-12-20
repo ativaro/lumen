@@ -13,7 +13,7 @@ from settings_destinations import matching_pages, requested_page
 from settings_dialog import SettingsDialog
 from settings_navigation import help_paths
 from sync_overview import SyncOverview
-from test_settings_navigation import SettingsFixture
+from test_settings_navigation import SettingsFixture, clipped_texts
 
 
 PANORAMA_THEMES = ('glass', 'graphite', 'atelier', 'midnight')
@@ -265,6 +265,31 @@ class ConnectionPaths(SettingsFixture):
                     self.assertEqual(browser.call_count, 2)
                     self.assertIn('Browserziel nicht geöffnet', d.status.text())
 
+    def test_connection_shows_every_text_at_390px_in_every_theme_and_language(self):
+        previous = self.app.property('lumenDesign') or DEFAULT_DESIGN
+        self.addCleanup(apply_design, self.app, previous)
+        for language in ('de', 'en'):
+            with patch('lumen_i18n.language', return_value=language):
+                d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+                self.addCleanup(d.deleteLater)
+                self.addCleanup(d.close)
+                self.addCleanup(settle, d.connection)
+                d.resize(390, 760); d.show(); d.open_page(d.server_page)
+                settle(d.connection)
+                standalone = gui.ConnectionDialog()
+                self.addCleanup(standalone.close)
+                standalone.resize(390, 760); standalone.show()
+                settle(standalone.panel)
+                for theme in PANORAMA_THEMES:
+                    apply_design(self.app, theme)
+                    for _ in range(3):
+                        QTest.qWait(30); self.app.processEvents()
+                    with self.subTest(language=language, theme=theme, window='page'):
+                        self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+                        self.assertEqual(clipped_texts(d.connection), [])
+                    with self.subTest(language=language, theme=theme, window='dialog'):
+                        self.assertEqual(clipped_texts(standalone.panel), [])
+
     def test_english_connection_and_extensions_page(self):
         with patch('lumen_i18n.language', return_value='en'):
             d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
@@ -446,6 +471,30 @@ class LocalChoosers(unittest.TestCase):
             with patch.object(computer, 'exchange', return_value=dict(enabled=True, commands=[])):
                 comp.stop_button.click()
             self.assertEqual(comp.heading.text(), 'No command is running.')
+
+    def test_local_choosers_show_every_text_at_390px_in_every_theme_and_language(self):
+        import computer_dialog as computer
+        import program_dialog as programs
+
+        previous = self.app.property('lumenDesign') or DEFAULT_DESIGN
+        self.addCleanup(apply_design, self.app, previous)
+        item = dict(id='one', name='Example', command='example', args=[], env={})
+        for language in ('de', 'en'):
+            with patch('lumen_i18n.language', return_value=language):
+                prog = programs.Programs(dict(programs=[item]))
+                comp = computer.Computer(dict(enabled=True, commands=[dict(id='one', command='example', started=1000)]))
+                comp.timer.stop()
+                self.addCleanup(prog.close); self.addCleanup(comp.close)
+                for dialog in (prog, comp):
+                    dialog.resize(390, 560); dialog.show()
+                for theme in PANORAMA_THEMES:
+                    apply_design(self.app, theme)
+                    for _ in range(3):
+                        QTest.qWait(30); self.app.processEvents()
+                    for name, dialog in (('programs', prog), ('computer', comp)):
+                        with self.subTest(language=language, theme=theme, window=name):
+                            self.assertEqual(dialog.width(), 390)
+                            self.assertEqual(clipped_texts(dialog), [])
 
     def test_local_choosers_at_390px_in_all_four_panorama_themes(self):
         import computer_dialog as computer

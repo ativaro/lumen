@@ -99,7 +99,7 @@ class RenameTest(unittest.TestCase):
                     dialog.hidden.setChecked(True)
                     dialog.save_files()
                     reload.assert_not_called()
-                    dialog.open_page(dialog.appearance_page)
+                    dialog.open_page(dialog.desktop_design_page)
                 except Exception as error:
                     observed['error'] = str(error)
                 finally:

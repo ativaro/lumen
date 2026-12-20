@@ -189,6 +189,35 @@ class NotificationTest(unittest.TestCase):
             synchronize(config,profile,request,path);self.assertEqual(popup.call_count,2)
             change(identity,"reopen",path);synchronize(config,profile,request,path);self.assertFalse(row['resolved'])
 
+    def test_a_held_change_of_lumen_keeps_the_servers_words_and_leads_to_its_review(self):
+        """"Änderung von Lumen" waits for her yes. The notice shows what the Server says (a general title, no name of a tool),
+        asks for a review, and the review is the Server's own page: this desktop holds no right to decide it."""
+        from datetime import datetime, timezone
+        from notification_sync import synchronize
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        profile = {"notification_protocol": 1, "user_id": "00000000-0000-0000-0000-000000000001",
+                   "capabilities": ["notifications", "tasks"]}
+        task, now = "00000000-0000-0000-0000-0000000000a1", datetime.now(timezone.utc).isoformat()
+        held = dict(id=7, title="Änderung von Lumen", body="Lumen schlägt das vor und wartet auf deine Erlaubnis.",
+                    kind="decision", attention=True, resolved=False, task_id=task, created=now, updated=now, read=False,
+                    archived=False, snoozed_until=None, state_revision=1,
+                    origin=dict(kind="act", id="3", area="notes", state="proposed", asked=True, why=["Level"]))
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("lumen_connect.read_config", return_value=config),
+              patch("notification_sync.toast") as popup,
+              patch("lumen_notifications.subprocess.Popen") as started):
+            path = Path(directory) / "notifications.sqlite3"
+            synchronize(config, profile, nothing_there, path)
+            synchronize(config, profile, lambda *_, **__: {"items": [dict(held)], "next": None}, path)
+            item = snapshot(path, wake=False)["items"][0]
+            self.assertEqual((item["title"], item["body"], item["kind"], item["target"], popup.call_count),
+                             (held["title"], held["body"], "decision", "server-task:" + task, 1))
+            self.assertNotIn("lumen_", item["title"] + item["body"])
+            change(item["id"], "open", path)
+            self.assertEqual(started.call_args.args[0],
+                             ["xdg-open", "https://server.test/?app=notifications&notice=7&action=review"])
+
     def test_chat_notice_follows_its_newest_message_on_a_reported_change(self):
         import os
         from datetime import datetime, timedelta, timezone

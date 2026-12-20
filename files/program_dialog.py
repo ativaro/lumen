@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QSettings
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPlainTextEdit, QPushButton, QVBoxLayout
 
 from appearance import DEFAULT_DESIGN, apply_design
-from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
+from desktop_design import LIST_ROWS, AppHeader, PAGE_MARGIN, PAGE_SPACING
 from lumen_connect_gui import t
 from window_geometry import fit
 
@@ -42,7 +42,7 @@ class Programs(QDialog):
     def __init__(self, programs):
         super().__init__()
         self.setWindowTitle(t("Programme für Lumen", "Programs for Lumen"))
-        fit(self, (640, 520))
+        fit(self, (640, 600))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
         layout.setSpacing(PAGE_SPACING)
@@ -52,7 +52,8 @@ class Programs(QDialog):
         layout.addWidget(self.description)
         self.list = QListWidget()
         self.list.setWordWrap(True)
-        self.list.setSpacing(4)
+        self.list.setStyleSheet(LIST_ROWS)
+        self.list.setMinimumHeight(120)
         self.list.setAccessibleName(self.windowTitle())
         layout.addWidget(self.list, 1)
         paste = QLabel(t("Eintrag aus der Anleitung eines MCP-Programms einfügen:",

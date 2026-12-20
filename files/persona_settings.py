@@ -95,6 +95,13 @@ class PersonaSettingsPage(QWidget):
         self.editor.saved.connect(self.saved)
         self.layout().addWidget(self.editor)
 
+    def dirty(self):
+        return self.editor is not None and self.editor.dirty()
+
+    def commit(self):
+        if self.editor is not None:
+            self.editor.commit()
+
 
 class PersonaEditor(QWidget):
     saved = Signal()
@@ -154,6 +161,15 @@ class PersonaEditor(QWidget):
         self.set_values(self.initial, preview)
         self.preset.activated.connect(self.choose_preset)
         self.override.toggled.connect(self.scope_changed);self.scope_changed()
+        self.saved_entries = self.entries()
+
+    def entries(self):
+        """What the controls hold, without asking the service for a preview."""
+        return (self.preset.currentData(), self.override.isChecked(),
+                tuple(item.text() if isinstance(item, QLineEdit) else item.currentData() for item in self.fields.values()))
+
+    def dirty(self):
+        return self.catalogue is not None and self.entries() != self.saved_entries
 
     def unavailable(self):
         """Without the service the page opens with a notice and changes nothing; the stored persona stays."""
@@ -235,4 +251,5 @@ class PersonaEditor(QWidget):
             self.description.setText(str(exc));self.source.setText(str(exc));return
         self.original = self.settings.value('personaProfile', '')
         self.original_override=self.settings.value('personaLocalOverride',False,type=bool)
+        self.saved_entries = self.entries()
         self.saved.emit()

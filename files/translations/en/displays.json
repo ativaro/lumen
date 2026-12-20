@@ -33,7 +33,6 @@
   "Die Bildschirmkonfiguration hat sich geändert. Bitte prüfe die neue Auswahl.": "The display setup changed. Check the updated selection.",
   "Ein anderer Bildschirmwechsel läuft. Bitte versuche es erneut.": "Another display change is in progress. Try again.",
   "Der Wechsel konnte nicht bestätigt werden. Prüfe den aktuellen Hauptbildschirm.": "Could not confirm the change. Check the current primary display.",
-  "Bildschirme …": "Displays …",
   "Bildschirme": "Displays",
   "Bildschirm anpassen · {0}": "Adjust display · {0}",
   "Auflösung und Bildrate": "Resolution and refresh rate",

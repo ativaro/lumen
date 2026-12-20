@@ -432,7 +432,11 @@ class NativeSettingsTest(unittest.TestCase):
             self.assertEqual(files.value('favorites'), ['/old', '/keep', '/new'])
             self.assertFalse(files.value('hidden', False, type=bool))
             self.assertIn('anderen Fenster', dialog.status.text())
-            dialog.reject()
+            from unittest.mock import patch
+            from PySide6.QtWidgets import QMessageBox
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard) as question:
+                dialog.reject()  # The unsaved entries are still there, so closing asks first.
+            question.assert_called_once()
 
 
 if __name__ == '__main__':

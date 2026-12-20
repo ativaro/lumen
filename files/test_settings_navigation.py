@@ -4,10 +4,27 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QSettings, Qt, QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMessageBox, QPushButton
 from PySide6.QtTest import QTest
 from app import create_app
 from settings_dialog import SettingsDialog
+
+
+PANORAMA_THEMES = ('glass', 'graphite', 'atelier', 'midnight')
+
+
+def clipped_texts(page):
+    """Visible texts of a settings page that its width or height cuts off (the page must be laid out)."""
+    cut = []
+    for item in page.findChildren(QLabel) + page.findChildren(QAbstractButton):
+        if not item.isVisible():
+            continue
+        if isinstance(item, QLabel) and item.wordWrap():
+            if item.height() < item.heightForWidth(item.width()):
+                cut.append((item.text()[:60], item.height(), item.heightForWidth(item.width())))
+        elif item.width() < item.minimumSizeHint().width():
+            cut.append((item.text()[:60], item.width(), item.minimumSizeHint().width()))
+    return cut
 
 
 class SettingsFixture(unittest.TestCase):
@@ -23,7 +40,10 @@ class SettingsFixture(unittest.TestCase):
         self.addCleanup(self.dispose)
 
     def dispose(self):
-        self.dialog.close(); self.dialog.deleteLater()
+        # Entries a test left unsaved would otherwise open the question of the closing window.
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
+            self.dialog.close()
+        self.dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
@@ -36,10 +56,12 @@ class SettingsNavigationTest(SettingsFixture):
                 window.open_page(window.network_profiles_page)
                 reload.assert_not_called()
                 window.open_page(window.appearance_page)
+                reload.assert_not_called()
+                window.open_page(window.desktop_design_page)
                 reload.assert_called_once_with()
                 window.desktop = {'themes': {}}
                 window.open_page(window.network_profiles_page)
-                window.open_page(window.appearance_page)
+                window.open_page(window.desktop_design_page)
                 reload.assert_called_once_with()
             finally:
                 window.close()
@@ -80,7 +102,7 @@ class SettingsNavigationTest(SettingsFixture):
         expected = [
             ['Sprache und Darstellung', 'Meldungen und Ruhezeit', 'Hilfe und Diagnose'],
             ['Persönlichkeit', 'Gedächtnis und Lernen', 'KI und Modelle',
-             'Spracheingabe und Stimme', 'Fähigkeiten und Erweiterungen'],
+             'Spracheingabe und Stimme', 'Lumen Compose', 'Fähigkeiten und Erweiterungen'],
             ['Dateien und Vorschau', 'Gerätesicherungen'],
             ['KDE und Plasma', 'Lumen-Suche', 'Apps auf diesem Desktop', 'Wartung']]
         for index, titles in zip((0, 1, 3, 4), expected):
@@ -96,6 +118,89 @@ class SettingsNavigationTest(SettingsFixture):
                 d.open_page(page)
                 QTest.qWait(30)
                 self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+
+    def test_the_interface_language_lives_on_the_page_that_is_named_after_it(self):
+        d = self.dialog
+        appearance = d.stack.widget(d.appearance_page); defaults = d.stack.widget(0)
+        self.assertTrue(appearance.isAncestorOf(d.ui_language))
+        self.assertFalse(defaults.isAncestorOf(d.ui_language))
+        self.assertEqual(d.ui_language.accessibleName(), 'Oberflächensprache')
+        # Neither page needs a jump button to the other for it.
+        for page in (appearance, defaults):
+            self.assertEqual([b.text() for b in page.findChildren(QPushButton) if b.text() == 'Oberflächensprache'], [])
+        d.show()
+        d.ui_language.setCurrentIndex(d.ui_language.findData('en')); d.workdir.setText('/')
+        d.save_lumen()
+        self.assertEqual(self.settings.value('workdir'), '/')
+        self.assertIsNone(self.settings.value('uiLanguage'))
+        d.save_ui_language()
+        self.assertEqual(self.settings.value('uiLanguage'), 'en')
+        self.assertEqual(d.unsaved(), [])
+        d.nav_search.setText('Oberflächensprache'); d.navigation.activate_first(); QTest.qWait(10)
+        self.assertEqual(d.stack.currentIndex(), d.appearance_page)
+        self.assertTrue(d.ui_language.hasFocus())
+
+    def test_system_design_and_topbar_are_their_own_page_below_kde_and_plasma(self):
+        d = self.dialog
+        self.assertNotEqual(d.desktop_design_page, d.appearance_page)
+        appearance = d.stack.widget(d.appearance_page); desktop = d.stack.widget(d.desktop_design_page)
+        for control in (d.ui_language, d.apply_appearance, d.text_size, d.content_density, d.enable_frost,
+                        *d.theme_buttons.values()):
+            self.assertTrue(appearance.isAncestorOf(control))
+        for control in (d.topbar_layout, d.theme_state):
+            self.assertTrue(desktop.isAncestorOf(control))
+            self.assertFalse(appearance.isAncestorOf(control))
+        me = d.navigation.categories[0]['sections']
+        kde = d.navigation.categories[4]['sections'][0]['sections'][0]['sections']
+        self.assertEqual((me[0]['title'], me[0]['page']), ('Sprache und Darstellung', d.appearance_page))
+        self.assertEqual((kde[0]['title'], kde[0]['page']), ('Desktop-Design und Topbar', d.desktop_design_page))
+        self.assertEqual(d.page_info[d.desktop_design_page]['title'], 'Desktop-Design und Topbar')
+        d.show()
+        d.navigation.show_group(d.kde_group)
+        self.choose('Aussehen'); self.choose('Desktop-Design und Topbar')
+        self.assertEqual(d.stack.currentIndex(), d.desktop_design_page)
+        self.assertIn('Aussehen', d.navigation.back.text())
+
+    def test_compose_has_its_own_direct_way_besides_the_apps_list(self):
+        from settings_destinations import matching_pages, requested_page
+        d = self.dialog
+        self.assertEqual(requested_page(d, ['--compose']), d.app_pages['translate'])
+        for query in ('Compose', 'Schreibstil', 'translate'):
+            self.assertEqual(matching_pages(query)[0][1], '--compose', query)
+        d.show()
+        d.open_destination(['--compose'])
+        self.assertEqual(d.page_info[d.stack.currentIndex()]['title'], 'Lumen Compose')
+        d.navigation.show_category(1)
+        self.choose('Lumen Compose')
+        self.assertEqual(d.stack.currentIndex(), d.app_pages['translate'])
+        self.assertIn('Lumen', d.navigation.back.text())
+        d.nav_search.setText('Zielsprache'); d.navigation.activate_first()
+        self.assertEqual(d.stack.currentIndex(), d.app_pages['translate'])
+
+    def test_the_changed_pages_show_every_text_at_390px_in_every_theme_and_language(self):
+        from appearance import DEFAULT_DESIGN, apply_design
+        self.addCleanup(apply_design, self.app, DEFAULT_DESIGN)
+        for language in ('de', 'en'):
+            with patch('lumen_i18n.language', return_value=language):
+                d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+                self.addCleanup(d.deleteLater)
+                pages = (0, d.appearance_page, d.desktop_design_page, d.app_pages['translate'],
+                         d.speech_input_page, d.speech_output_page)
+                for theme in PANORAMA_THEMES:
+                    apply_design(self.app, theme)
+                    d.resize(390, 780); d.show()
+                    for page in pages:
+                        with self.subTest(language=language, theme=theme, page=d.page_info[page]['title']):
+                            d.open_page(page); QTest.qWait(30)
+                            scroll = d.stack.currentWidget()
+                            self.assertEqual(d.width(), 390)
+                            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
+                            self.assertEqual(clipped_texts(scroll.widget()), [])
+                    d.navigation.show_category(1); QTest.qWait(150)
+                    with self.subTest(language=language, theme=theme, page='Lumen'):
+                        self.assertEqual(clipped_texts(d.navigation.overview), [])
+                with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
+                    d.close()
 
     def test_english_notification_and_nested_search(self):
         with patch('lumen_i18n.language', return_value='en'):
@@ -262,10 +367,11 @@ class SettingsNavigationTest(SettingsFixture):
         d.open_page(page); self.app.processEvents()
         scroll = d.stack.widget(page); viewport = scroll.viewport()
         point = viewport.rect().center()
-        wheel = QWheelEvent(QPointF(point), QPointF(viewport.mapToGlobal(point)),
-                            QPoint(), QPoint(0, -360), Qt.NoButton, Qt.NoModifier,
-                            Qt.NoScrollPhase, False)
-        QApplication.sendEvent(viewport, wheel); self.app.processEvents()
+        for _ in range(10):  # The wheel brings the end of the page into view.
+            wheel = QWheelEvent(QPointF(point), QPointF(viewport.mapToGlobal(point)),
+                                QPoint(), QPoint(0, -360), Qt.NoButton, Qt.NoModifier,
+                                Qt.NoScrollPhase, False)
+            QApplication.sendEvent(viewport, wheel); self.app.processEvents()
         bounds = d.apply_appearance.rect().translated(d.apply_appearance.mapTo(viewport, QPoint()))
         self.assertTrue(viewport.rect().contains(bounds), bounds)
         d.apply_appearance.setFocus(Qt.TabFocusReason)
@@ -335,7 +441,7 @@ class SettingsNavigationTest(SettingsFixture):
         hit = next((i for i,(page,target,category) in enumerate(d.navigation.hits) if target and isinstance(target,QPushButton) and 'Fensterdekoration' in target.text()),None)
         self.assertIsNotNone(hit)
         d.show(); d.navigation.activate_result(d.navigation.results.item(hit)); QTest.qWait(10)
-        self.assertEqual(d.stack.currentIndex(),3)
+        self.assertEqual(d.stack.currentIndex(),d.desktop_design_page)
         self.assertTrue(d.navigation.hits[hit][1].isVisible())
         self.assertEqual(self.settings.allKeys(),[])
 

@@ -8,6 +8,9 @@ PAGE_MARGIN = 24
 PAGE_SPACING = 16
 NAV_WIDTH = 224
 HEADER_HEIGHT = 76
+# Rows of a list inside a small window: the same padding, rounding and quiet selection everywhere.
+LIST_ROWS = ("QListWidget::item { padding:8px; margin:2px 4px; border-radius:8px; }"
+             " QListWidget::item:selected { background:palette(midlight); color:palette(text); }")
 WEB_TOKENS = {'desktop-page-margin': str(PAGE_MARGIN)+'px','desktop-spacing': str(PAGE_SPACING)+'px','desktop-nav-width': str(NAV_WIDTH)+'px','desktop-header-height': str(HEADER_HEIGHT)+'px'}
 
 

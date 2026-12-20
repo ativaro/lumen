@@ -193,6 +193,7 @@ class AppSession:
         # with the device token, so that the Server does not count its tasks as hers); None until it is known.
         self.seat = None
         self.access = 'read'
+        self.capabilities = ()  # the rights the device held when the session last connected (`/bridge/me`)
 
     @property
     def url(self):
@@ -287,6 +288,7 @@ class AppSession:
             if (me.get('id') != self.binding.account or me.get('device_id') != self.binding.device
                     or APPS[self.binding.app][1] not in me.get('capabilities', [])):
                 raise SessionError('identity')
+            self.capabilities = tuple(item for item in me['capabilities'] if isinstance(item, str))
             verifier = secrets.token_urlsafe(32)
             # The service presents the person's own key of this desktop with the ticket when it holds one: only a
             # session issued with it is hers for the server (its tasks are watched); the key never reaches here.
@@ -327,6 +329,12 @@ class AppSession:
         except Exception:
             self.close('unavailable'); raise SessionError() from None
 
+    def _rights_fit(self, rights):
+        """A window holds the one right of its app; the chat window the rights of its device, among them chat, as the Server
+        gives them to it. A device without chat keeps it shut."""
+        area = APPS[self.binding.app][1]
+        return rights == [area] or (self.binding.app == 'chat' and isinstance(rights, list) and area in rights)
+
     def check(self, *, display_role=None, patient=False):
         """`patient`, for a window in a meeting: a ready session outlives two failed reads in a row."""
         if not self._cookie:
@@ -346,7 +354,7 @@ class AppSession:
             user = value.get('user', {})
             if (user.get('id') != self.binding.account or user.get('device_id') != self.binding.device
                     or user.get('desktop_app') != self.binding.app or user.get('device_kind') != 'desktop'
-                    or user.get('admin') is not False or user.get('capabilities') != [APPS[self.binding.app][1]]
+                    or user.get('admin') is not False or not self._rights_fit(user.get('capabilities'))
                     or user.get('csrf') != self._csrf):
                 self.close('identity'); return False
             self.state = 'uncertain' if self.uncertain else 'ready'

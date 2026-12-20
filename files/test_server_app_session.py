@@ -330,6 +330,27 @@ class SessionTest(unittest.TestCase):
                 with self.assertRaises(host.SessionError):self.session().connect()
                 self.me=original
 
+    def test_the_chat_window_stays_open_while_its_device_holds_chat_and_more(self):
+        """The Server gives the chat window the rights of its device; every other window keeps the one right it asked for,
+        and a device without chat keeps the chat window shut."""
+        def request(config, path, body=None, **kwargs):
+            value = self.native_request(config, path, body, **kwargs)
+            return dict(value, capabilities=['chat', 'notes', 'tasks']) if path == '/bridge/me' else value
+        for app, rights, opens in (('chat', ['chat'], True), ('chat', ['chat', 'tasks'], True),
+                                   ('chat', ['tasks', 'drive', 'chat'], True), ('chat', ['tasks'], False),
+                                   ('chat', [], False), ('chat', 'chat', False),
+                                   ('notes', ['notes'], True), ('notes', ['notes', 'tasks'], False)):
+            with self.subTest(app=app, rights=rights), patch.object(host.lumen_connect, 'request', side_effect=request):
+                self.binding = host.Binding(ORIGIN, USER, DEVICE, app)
+                self.exchange = dict(self.exchange, app=app)
+                self.me = dict(user=dict(self.me['user'], desktop_app=app, capabilities=rights))
+                if opens:
+                    session = self.session(); session.connect()
+                    self.assertTrue(session.usable)
+                    self.assertTrue(session.check())
+                else:
+                    with self.assertRaises(host.SessionError):self.session().connect()
+
     def test_monotonic_expiry_and_revoke_close_access(self):
         session=self.session();session.connect();self.clock=911
         self.assertFalse(session.usable)

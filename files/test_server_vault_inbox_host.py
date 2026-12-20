@@ -133,7 +133,9 @@ class VaultInboxHostTest(PrivateHostFixture):
         file = self.origin+'/api/chats/73000000-0000-4000-8000-0000000000c1/messages/73000000-0000-4000-8000-0000000000d1/file'
         foreign = 'https://example.invalid/page?a=1'
         blank = 'target="_blank" rel="noreferrer"'
-        own = self.origin+'/?app=notes&note=73000000-0000-4000-8000-0000000000f1'
+        # A message of this very chat, which is where a card the window may not see leads: the browser shows it with
+        # the person's own rights. Chat has no other app to hand it to.
+        own = self.origin+'/?app=chat&chat=73000000-0000-4000-8000-0000000000c1&message=7'
         self.links(window, [('foreign', foreign, blank), ('picture', file+'?preview=1', blank),
                             ('file', file, 'download="note.png"'), ('plain', 'http://example.invalid/', blank),
                             ('own', own, blank), ('secret', 'https://name@example.invalid/', blank),
@@ -164,7 +166,63 @@ class VaultInboxHostTest(PrivateHostFixture):
         self.assertEqual(window.page.url(), address)
         # The page itself loads neither anything foreign nor what went to the browser.
         self.assertFalse([row for row in self.calls[self.import_call_start:]
-                          if 'example' in row['path'] or 'app=notes' in row['path']])
+                          if 'example' in row['path'] or 'message=7' in row['path']])
+
+    def test_chat_opens_the_things_of_other_apps_in_their_own_app(self):
+        """A card, a chip ("daraus entstanden") and a source in Lumen's answer are links that open a new window. The thing
+        of another Lumen app opens in that app on this desktop; the browser gets what no app here takes."""
+        window = self.import_window(drive=False, pilot=True, app='chat', rights=['notes', 'projects', 'inbox', 'media', 'code'])
+        one = lambda number: '73000000-0000-4000-8000-0000000000%02x' % number
+        chat, note, project, task, calendar, event, mail, record, entry = map(one, range(0xc1, 0xca))
+        here = self.origin+'/?app='
+        blank = 'target="_blank" rel="noreferrer"'
+        native = [('note', 'note&note='+note), ('task', 'projects&project='+project+'&project_task='+task),
+                  ('event', 'inbox&calendar='+calendar+'&event='+event), ('mail', 'inbox&mail='+mail),
+                  ('record', 'media&record='+record), ('entry', 'code&entry='+entry)]
+        # Where the browser stays right: a message of this chat (a locked card leads there), a thing that has no app on this
+        # desktop (a Drive file, a photo, a task of the Inbox, a page of the Server) and an address with more than the thing.
+        browser = [('here', 'chat&chat='+chat+'&message=3'), ('file', 'files&file='+note), ('photo', 'photos&photo='+note),
+                   ('inbox', 'inbox&inbox_task='+task), ('server', 'infrastructure'), ('more', 'note&note='+note+'&secret=1')]
+        self.links(window, [(name, here+query, blank) for name, query in native + browser])
+        started = []
+        def start(url, root=None):
+            from interop_data import Registry
+            started.append(Registry().resolve(url))
+        with patch('interop_open.open_url', side_effect=start), patch.object(QDesktopServices, 'openUrl', return_value=True) as opened:
+            for count, (name, query) in enumerate(native, 1):
+                self.click(window, name)
+                self.wait(lambda: len(started) == count, timeout=15000)
+            self.assertEqual(opened.call_count, 0)
+            for name, query in browser:
+                self.click(window, name)
+            self.wait(lambda: opened.call_count == len(browser), timeout=5000)
+            self.assertEqual([call.args[0] for call in opened.call_args_list], [QUrl(here+query) for _, query in browser])
+        self.assertEqual([(ref['app'], ref['id'], ref.get('item_id')) for ref in started],
+                         [('note', note, None), ('projects', project, task), ('inbox', calendar, event),
+                          ('inbox', mail, None), ('media', record, None), ('code', entry, None)])
+        self.assertTrue(all(ref['locator'] == dict(server=self.origin, account=window.session.binding.account) for ref in started))
+
+    def test_chat_leaves_the_things_of_apps_this_desktop_may_not_open_to_the_browser(self):
+        """The browser holds all of the person's own rights; an app here asks for its own right first and would only say it
+        is missing. A thing goes to an app only where this device holds the right of that app."""
+        window = self.import_window(drive=False, pilot=True, app='chat', rights=['notes'])
+        one = lambda number: '73000000-0000-4000-8000-0000000000%02x' % number
+        note, mail, record = one(0xc2), one(0xc3), one(0xc4)
+        here = self.origin+'/?app='
+        blank = 'target="_blank" rel="noreferrer"'
+        self.links(window, [('note', here+'note&note='+note, blank), ('mail', here+'inbox&mail='+mail, blank),
+                            ('record', here+'media&record='+record, blank)])
+        started = []
+        with patch('interop_open.open_url', side_effect=lambda url, root=None: started.append(url)), \
+                patch.object(QDesktopServices, 'openUrl', return_value=True) as opened:
+            self.click(window, 'note')
+            self.wait(lambda: len(started) == 1, timeout=15000)
+            self.click(window, 'mail')
+            self.click(window, 'record')
+            self.wait(lambda: opened.call_count == 2, timeout=5000)
+            self.assertEqual([call.args[0] for call in opened.call_args_list],
+                             [QUrl(here+'inbox&mail='+mail), QUrl(here+'media&record='+record)])
+        self.assertEqual(len(started), 1)
 
     def test_other_apps_keep_new_windows_closed(self):
         window = self.import_window(drive=False, pilot=True, app='photos')

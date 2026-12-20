@@ -37,6 +37,8 @@
   "Server · Auftrag beendet": "Server · Task ended",
   "Serverauftrag fehlgeschlagen. Details im Server öffnen.": "Server task failed. Open the server for details.",
   "Server · Wartet auf Erlaubnis": "Server · Waiting for permission",
+  "Server · Wartet auf deine Erlaubnis im Browser oder am Handy": "Server · Waiting for your permission in the browser or on your phone",
+  "Server · Wartet auf deine Erlaubnis ({0}) im Browser oder am Handy": "Server · Waiting for your permission ({0}) in the browser or on your phone",
   "Server · Lumen arbeitet …": "Server · Lumen is working …",
   "Dieses Gespräch gehört zu einer anderen Serververbindung.": "This conversation belongs to a different server connection.",
   "Servergespräche übertragen derzeit nur Text. Lokale Anhänge zuerst entfernen oder auf diesem Gerät ausführen.": "Server conversations currently send text only. Remove local attachments first or run on this device.",

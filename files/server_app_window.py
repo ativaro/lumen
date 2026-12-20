@@ -245,9 +245,9 @@ if WEBENGINE:
             self.newWindowRequested.connect(self._new_window)
 
         def _new_window(self, request):
-            """A `target="_blank"` link of Chat & Meet after a real click: a file of the chat is saved, every other
-            https address, one of the own Server too (a note, file or project), goes to the person's browser. No
-            window opens here; everything else stays closed."""
+            """A `target="_blank"` link of Chat & Meet after a real click: a file of the chat is saved, a thing of
+            another Lumen app opens in that app on this desktop, every other https address goes to the person's browser:
+            the own Server's other pages and this chat's messages too. No window opens here; everything else stays closed."""
             window=self.window
             if not (window._binding.app=='chat' and request.isUserInitiated()
                     and window._live and window.session.usable):return
@@ -255,6 +255,7 @@ if WEBENGINE:
             file=window._binding.attachment(url.toString())
             if file:self.download(QUrl(file))
             elif url.scheme()=='https' and url.host() and not url.userInfo():
+                if window.open_in_app(url.toString()):return
                 from PySide6.QtGui import QDesktopServices
                 QDesktopServices.openUrl(url)
 
@@ -515,6 +516,20 @@ class ServerAppWindow(QMainWindow):
             self.page.runJavaScript(script,QWebEngineScript.ScriptWorldId.MainWorld,
                 lambda accepted:completed(accepted if current() and type(accepted) is bool else None))
         self.verify(ready=ready,failed=lambda:completed(None))
+
+    # The apps `interop_open.open_url` hands a Server thing to; Photos and Files have none here.
+    NATIVE_APPS=('note','projects','code','media','inbox')
+
+    def open_in_app(self, address):
+        """Whether the app that owns the thing an address of the own Server names takes it now. An address of this app,
+        of one without a window of its own here or of one this device holds no right of stays with the caller: the browser
+        opens it with the person's own rights, where the app would only say that its right is missing."""
+        from server_app_links import clicked_reference
+        reference=clicked_reference(address,self._binding)
+        if (reference is None or reference['app'] not in self.NATIVE_APPS or self._pilot_connection is None
+                or reference['app']==APPS[self._binding.app][0]
+                or dict(APPS.values())[reference['app']] not in self.session.capabilities):return False
+        self.open_app_reference(reference);return True
 
     def open_app_reference(self, reference):
         """Keep the source window and its cookie; the receiver obtains its own session."""
