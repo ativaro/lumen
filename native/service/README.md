@@ -48,6 +48,9 @@ another version gets `{"v":1,"error":"unsupported_version"}` and nothing is done
 | `{"v":1,"op":"hello"}` | `{"v":1,"build":"<SHA-256 of the running program>"}` |
 | `{"v":1,"op":"quit"}` | `{"v":1}`; socket and lock are freed before the answer, then the service ends |
 | `{"v":1,"op":"pairing.read","path":"/…/lumen-server/connection.json"}` | `{"v":1,"pairing":"<the file's text>"}`, `"pairing":null` without one, or `{"v":1,"failed":"unusable"}` |
+| `{"v":1,"op":"kept.read","scope":"<64 hex digits>"}` | `{"v":1,"text":"<what Chat & Meet kept for it>"}` (empty without one), or `{"v":1,"failed":"unusable"}` |
+| `{"v":1,"op":"kept.write","scope":"<64 hex digits>","text":"…"}` | `{"v":1,"ok":true}`; an empty text takes the file away; at most 4 MiB |
+| `{"v":1,"op":"kept.forget"}` | `{"v":1,"ok":true}`; the whole folder goes (the pairing ends) |
 | `{"v":1,"op":"desktop.account_role","seat":"used","user":{"account_role":"member"}}` | Display only, after the app verified its own profile. Returns `role` as `admin` or `member` for a personal ticket with a known value, otherwise null. No lookup, storage or authorization. |
 | `{"v":1,"op":"memory.search","home":"/…/memory-search","checksums":["<model>","<tokenizer>","<runtime>"],"path":"/…/memory-index/<key>.sqlite3","query":"Wann war der Arzttermin?","entries":[{"id":"m3","revision":"1","title":"Arzttermin 3","text":"…","digest":"…"}]}` | `{"v":1,"ready":200,"total":200,"mode":"hybrid","reason":"","scores":[["m3","1",0.62]],"excerpts":[["m3","1","…"]]}`, or `{"v":1,"mode":"text","reason":"unavailable","scores":[]}` |
 
@@ -56,6 +59,13 @@ profile of the connector, `--config-dir` included): the user's own regular file 
 not a link, with a plain `https://host[:port]` address, a device ID as the server issues it and a
 token of printable characters. The answer carries the file's text, so the connector keeps its key
 order when it saves the pairing again.
+
+`kept.*` keeps the text of one window of Chat & Meet over its restart (`files/server_chat_keep.py`): the page's drafts and its
+unsent messages, never a file, one text per server, account and device, in `chat-kept/<scope>.json` beside the pairing
+(folder 0700, file 0600, the user's own, no link; written to a temporary file, synced and renamed; a text is kept only while
+the pairing is there). The window makes the
+`scope` (SHA-256 of server, account and device) and hands the text over as it is; the service reads none of it and takes
+no other path. `kept.forget` is called when the pairing ends (`files/lumen_connect.py`, `forget_kept`).
 
 A later protocol version keeps answering `{"v":1,"op":"hello"}` and `{"v":1,"op":"quit"}`, so that an
 older binding can still replace a newer service.
@@ -200,8 +210,9 @@ service's folder, not the view's.
 ### Lumen Server
 
 The bridge requests carry the connection the caller uses: `server` (`https://host[:port]`), `token`
-(the device token, sent as `Authorization: Bearer`; none for a pairing) and `ca_file`. They are
-answered on the engines' thread, so a slow server never holds up a search or a turn.
+(the device token, sent as `Authorization: Bearer`; none for a pairing) and `ca_file`, and may name `language`
+(`de` or `en`, the language of the caller's window), which the service sends as `Accept-Language`; nothing else
+reaches that header. They are answered on the engines' thread, so a slow server never holds up a search or a turn.
 
 | Request | Answer |
 |---|---|

@@ -55,7 +55,7 @@ class Host(QObject):
     def importFolder(self, identity):
         try:
             identity = str(UUID(identity)); config, check = self.context()
-            folder = choose_local_path(self.window, 'Projektordner für Lumen Code öffnen', mode='directory')
+            folder = choose_local_path(self.window, tr('Projektordner für Lumen Code öffnen'), mode='directory')
             if not folder: return
             check()
             def transfer(job):
@@ -64,7 +64,7 @@ class Host(QObject):
                 entry = lumen_connect.request(config, '/bridge/code-library/' + identity + '/runtime/info')
                 current()
                 return import_folder(config, identity, entry['revision'], folder, current)
-            result = run_job(self.window, 'Lumen Code · Ganzen Projektordner importieren …', transfer)
+            result = run_job(self.window, tr('Lumen Code · Ganzen Projektordner importieren …'), transfer)
             check()
             if result is not None: self.emit(identity, 'imported')
         except Exception as error:
@@ -100,11 +100,11 @@ class Host(QObject):
                     folder = Path(temporary) / 'project'
                     clone_git(remote, folder, current)
                     current()
-                    job.progress.emit('Git-Repository geklont. Vollständigen Projektordner übertragen …')
+                    job.progress.emit(tr('Git-Repository geklont. Vollständigen Projektordner übertragen …'))
                     entry = lumen_connect.request(config, '/bridge/code-library/' + identity + '/runtime/info')
                     current()
                     return import_folder(config, identity, entry['revision'], folder, current)
-            result = run_job(self.window, 'Lumen Code · Git-Repository klonen und importieren …', transfer)
+            result = run_job(self.window, tr('Lumen Code · Git-Repository klonen und importieren …'), transfer)
             check(); self.emit(identity, 'imported' if result is not None else 'cancelled')
         except Exception as error:
             self.emit(identity, '', str(error))
@@ -124,7 +124,7 @@ class Host(QObject):
                 lumen_connect.request(config, '/bridge/code-library/' + identity + '/runtime/launch', {})
                 job.check(); check()
                 return item
-            result = run_job(self.window, 'Lumen Code · App-Vorschau öffnen …', ready)
+            result = run_job(self.window, tr('Lumen Code · App-Vorschau öffnen …'), ready)
             if result is None: return
             check()
             scope = hashlib.sha256(json.dumps([config['server'], self.window._binding.account, config['device_id'], identity]).encode()).hexdigest()
@@ -133,7 +133,7 @@ class Host(QObject):
             storage = root / scope; storage.mkdir(mode=0o700, exist_ok=True)
             if root.is_symlink() or storage.is_symlink(): raise SessionError('profile')
             lock = QLockFile(str(storage / 'preview.lock'))
-            if not lock.tryLock(0): raise ValueError('Diese App-Vorschau ist bereits in einem anderen Fenster geöffnet.')
+            if not lock.tryLock(0): raise ValueError(tr('Diese App-Vorschau ist bereits in einem anderen Fenster geöffnet.'))
             port_file = storage / 'port'
             if port_file.is_symlink(): lock.unlock(); raise SessionError('profile')
             try:
@@ -141,10 +141,10 @@ class Host(QObject):
                 port_file.write_text(str(proxy.server.server_port))
             except BaseException:
                 lock.unlock(); raise
-            dialog = QDialog(self.window); dialog.setWindowTitle(result['title'] + ' · App-Vorschau'); dialog.resize(1280, 900)
+            dialog = QDialog(self.window); dialog.setWindowTitle(tr('{0} · App-Vorschau', result['title'])); dialog.resize(1280, 900)
             layout = QVBoxLayout(dialog); bar = QHBoxLayout()
-            address = QLineEdit('/'); address.setAccessibleName('Pfad in der App')
-            reload = QPushButton('Aktualisieren'); close = QPushButton('Schließen')
+            address = QLineEdit('/'); address.setAccessibleName(tr('Pfad in der App'))
+            reload = QPushButton(tr('Aktualisieren')); close = QPushButton(tr('Schließen'))
             bar.addWidget(address, 1); bar.addWidget(reload); bar.addWidget(close); layout.addLayout(bar)
             builder = QWebEngineProfileBuilder(); builder.setPersistentStoragePath(str(storage))
             builder.setCachePath(str(storage / 'cache'))
@@ -173,7 +173,7 @@ class Host(QObject):
                 if request.page() is not page: request.cancel(); return
                 save_download(dialog, request, check)
             profile.downloadRequested.connect(download)
-            status = QLabel('Ergebnisse werden erst nach deiner Prüfung in Lumen gespeichert.')
+            status = QLabel(tr('Ergebnisse werden erst nach deiner Prüfung in Lumen gespeichert.'))
             host = self
             class Results(QObject):
                 @Slot(str, str, str)
@@ -182,7 +182,7 @@ class Host(QObject):
                     if not page.url().toString().startswith(proxy.origin+'/'):return
                     if kind not in ('note','task') or not title.strip(): return
                     host.emit(identity, 'result_offer', offer=dict(kind=kind, title=title, body=body, id=str(uuid4())))
-                    status.setText('Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.')
+                    status.setText(tr('Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.'))
             results = Results(page); channel = QWebChannel(page); channel.registerObject('results', results)
             page.setWebChannel(channel)
             bridge_script = QWebEngineScript(); bridge_script.setName('Lumen application result offers')

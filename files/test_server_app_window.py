@@ -1,8 +1,10 @@
 """Real Qt/HTTPS against a local synthetic endpoint, not the Server auth/DB."""
+import ast
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import ssl
 import subprocess
@@ -10,11 +12,12 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from html import escape
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import patch
+from unittest.mock import patch, PropertyMock
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -28,6 +31,7 @@ from server_app_session import AppSession, Binding, SessionError
 from server_app_window import ServerAppWindow, QWebEnginePage, QWebEngineScript, QWebEngineLoadingInfo
 import lumen_connect
 import lumen_service
+from lumen_i18n import language
 
 USER='73000000-0000-4000-8000-000000000001'
 DEVICE='73000000-0000-4000-8000-000000000002'
@@ -168,7 +172,9 @@ class PrivateHostFixture(unittest.TestCase):
                         <input class="title-input" value="Own fixture note"><div class="note-rich-text" contenteditable="true">Own fixture text</div>
                         </section><script>window.fixtureDirty=false;document.addEventListener('input',()=>window.fixtureDirty=true);
                         window.addEventListener('beforeunload',e=>{if(window.fixtureDirty)e.preventDefault()});</script></html>'''
-                        if cls.app_kind=='notes' else '<!doctype html><html><title>Compose fixture</title><textarea id="translation-text"></textarea></html>')
+                        if cls.app_kind=='notes' else '<!doctype html><html><title>Compose fixture</title><textarea id="translation-text"></textarea>'
+                        # What the page of the Server does when its scripts start: it reads its language from here.
+                        '<script>window.languageAtStart=localStorage.getItem("lumen-language")</script></html>')
                 raw=data.encode() if isinstance(data,str) else json.dumps(data).encode()
                 self.send_response(status);self.send_header('Content-Type','text/html' if isinstance(data,str) else 'application/json')
                 self.send_header('Content-Length',str(len(raw)))
@@ -650,6 +656,170 @@ class WindowTest(PrivateHostFixture):
                 self.assertTrue(self.js(window,"localStorage.getItem('lumen-appearance')===null"))
         self.assertFalse(any(c['method']!='GET' for c in self.calls[before:]))
         self.assertFalse(any(c['path']=='/bridge/apps/session-ticket' for c in self.calls[before:]))
+
+    @contextmanager
+    def desktop_language(self,chosen,system='de'):
+        """What `lumen_i18n.language()` resolves in this process: the saved `de`/`en`, or for `system` that of the system."""
+        with patch.dict(os.environ),patch('lumen_i18n.saved_language',return_value=chosen),\
+                patch('lumen_i18n.system_language',return_value=system):
+            os.environ.pop('LUMEN_LANGUAGE',None)
+            language.cache_clear()
+            try:yield
+            finally:language.cache_clear()
+
+    def test_the_page_starts_in_the_language_of_the_window_in_every_app(self):
+        """The page of the Server reads `lumen-language` when its scripts start, so the window gives it the language
+        of the desktop (`de`/`en`) at the creation of the document, for every app and not only for Chat & Meet."""
+        for app,chosen in (('compose','de'),('chat','en'),('audio','en'),('projects','en')):
+            with self.subTest(app=app,language=chosen),self.desktop_language(chosen):
+                window=self.import_window(drive=False,pilot=True,app=app)
+                self.assertEqual(self.js(window,'window.languageAtStart'),chosen)
+                self.assertEqual(self.js(window,"localStorage.getItem('lumen-language')"),chosen)
+                scripts=window.page.scripts().find('Lumen desktop language')
+                self.assertEqual(len(scripts),1);script=scripts[0]
+                self.assertEqual(script.worldId(),QWebEngineScript.ScriptWorldId.MainWorld)
+                self.assertEqual(script.injectionPoint(),QWebEngineScript.InjectionPoint.DocumentCreation)
+                self.assertFalse(script.runsOnSubFrames())
+
+    def test_a_window_on_the_system_language_gives_the_page_the_language_of_the_system(self):
+        for system in ('en','de'):
+            with self.subTest(system=system),self.desktop_language('system',system):
+                self.assertEqual(self.js(self.import_window(drive=False,pilot=True,app='chat'),'window.languageAtStart'),system)
+
+    def test_a_changed_language_reaches_the_next_window_and_only_the_language_key_is_written(self):
+        for chosen in ('de','en','de'):
+            with self.desktop_language(chosen):
+                window=self.import_window(drive=False,pilot=True,app='chat')
+            self.assertEqual(self.js(window,'window.languageAtStart'),chosen)
+            # The theme has its own way in (`__lumenDesktopTheme`) and the cookie is the Server's own for the pages it writes.
+            self.assertEqual(self.js(window,'Object.keys(localStorage).join()'),'lumen-language')
+            self.assertNotIn('lumen-language',self.js(window,'document.cookie'))
+
+    def test_the_status_page_buttons_and_title_of_a_window_speak_the_language_of_the_desktop(self):
+        for chosen,status,retry,copy,note_copy,title in (
+                ('de','App-Sitzung wird geprüft.','Erneut prüfen','Entwurf kopieren','Textkopie der ungespeicherten Notiz','Lumen Projekte'),
+                ('en','Checking the app session.','Check again','Copy draft','Text copy of the unsaved note','Lumen Projects')):
+            with self.subTest(language=chosen),self.desktop_language(chosen):
+                window=self.import_window(drive=False,pilot=True,app='compose')
+                self.assertEqual((window.status.text(),window.retry.text(),window.copy.text()),(status,retry,copy))
+                self.assertEqual(self.import_window(drive=False,pilot=True,app='notes').copy.text(),note_copy)
+                self.assertEqual(self.import_window(drive=False,pilot=True,app='projects').windowTitle(),title)
+
+    def test_the_texts_of_a_blocked_window_speak_the_language_of_the_desktop(self):
+        for chosen,unavailable,unclear,ended in (
+                ('de','App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.',
+                 'Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.',
+                 'Sitzung beendet. Entwurf kopieren und die App erneut öffnen.'),
+                ('en','App session unavailable. Entries are not sent again.',
+                 'Write confirmation unclear. Nothing is sent again; check the task on the server first.',
+                 'Session ended. Copy the draft and reopen the app.')):
+            with self.subTest(language=chosen),self.desktop_language(chosen):
+                window=self.import_window(drive=False,pilot=True,app='compose')
+                window.block('offline');self.assertEqual(window.status.text(),unavailable)
+                window.session.uncertain=True;window.block('offline');self.assertEqual(window.status.text(),unclear)
+                window.session.uncertain=False
+                self.assertEqual(self.ended_text(window),ended)
+
+    def ended_text(self,window):
+        """The line a window shows when its session ended and cannot be renewed (verify, reconnecting)."""
+        window._loaded=True
+        with patch.object(type(window.session),'has_cookie',new_callable=PropertyMock,return_value=False),\
+                patch.object(type(window.session),'can_renew',new_callable=PropertyMock,return_value=False):
+            window.verify(reconnect=True)
+        return window.status.text()
+
+    def test_the_question_before_closing_with_unsent_input_speaks_the_language_of_the_desktop(self):
+        for chosen,notes,other in (
+                ('de','Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.',
+                 'Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.'),
+                ('en','Discard unsaved note changes and close? Content that is already saved stays on the server.',
+                 'Discard unsent entries and close? A server task may keep running.')):
+            for app,expected in (('notes',notes),('compose',other)):
+                with self.subTest(language=chosen,app=app),self.desktop_language(chosen):
+                    window=self.import_window(drive=False,pilot=True,app=app)
+                    if app=='notes':self.note_input(window)
+                    else:self.js(window,"const t=document.querySelector('#translation-text');t.value='Own unsent text';"
+                                        "t.dispatchEvent(new Event('input',{bubbles:true}))")
+                    asked=[]
+                    def ask(parent,title,prompt,*rest):
+                        asked.append(prompt);return QMessageBox.StandardButton.Discard
+                    with patch.object(QMessageBox,'question',side_effect=ask):
+                        window.close();self.wait(lambda:window._disposed)
+                    self.assertEqual(asked,[expected])
+
+    def test_a_window_without_web_engine_says_so_in_the_language_of_the_desktop(self):
+        for chosen,text in (('de','Qt WebEngine fehlt. Diese Serveransicht ist nicht verfügbar.'),
+                            ('en','Qt WebEngine is missing. This server view is unavailable.')):
+            with self.subTest(language=chosen),self.desktop_language(chosen),patch('server_app_window.WEBENGINE',False):
+                binding=Binding(self.origin,USER,DEVICE,'compose')
+                window=ServerAppWindow(AppSession(self.config,binding),self.root);self.addCleanup(window.deleteLater)
+                self.assertEqual(window.status.text(),text)
+
+    def test_the_progress_titles_of_a_file_import_speak_the_language_of_the_desktop(self):
+        for chosen,app_title,result_title in (('de','Lumen Drive · App-Freigabe wird geprüft …','Lumen Drive · Ergebnisfreigabe wird geprüft …'),
+                                              ('en','Lumen Drive · Checking app permission …','Lumen Drive · Checking result permission …')):
+            with self.subTest(language=chosen),self.desktop_language(chosen):
+                window=self.import_window(drive=False,pilot=True,app='compose');titles=[]
+                lease=SimpleNamespace(native_revision=lambda job:1,cancelled=threading.Event())
+                with patch('interop_dialogs.run_job',side_effect=lambda parent,title,work:titles.append(title)):
+                    window._run_import(lease,'token');window._publish_import(lease,{})
+                self.assertEqual(titles,[app_title,result_title])
+
+    def test_the_text_pilot_names_its_check_and_its_failure_in_the_language_of_the_desktop(self):
+        import server_app_window
+        name,desktop,display,quits=(self.app.applicationName(),self.app.desktopFileName(),
+                                    self.app.applicationDisplayName(),self.app.quitOnLastWindowClosed())
+        def restore():
+            self.app.setApplicationName(name);self.app.setDesktopFileName(desktop)
+            self.app.setApplicationDisplayName(display);self.app.setQuitOnLastWindowClosed(quits)
+        self.addCleanup(restore)
+        for chosen,check,failure in (('de','Lumen Compose · Private App-Sitzung wird geprüft …',
+                                      'Die private App-Sitzung ist nicht verfügbar. Kein lokaler Ersatz wurde geöffnet.'),
+                                     ('en','Lumen Compose · Checking private app session …',
+                                      'The private app session is unavailable. No local substitute was opened.')):
+            with self.subTest(language=chosen),self.desktop_language(chosen):
+                titles=[];warned=[]
+                def check_job(parent,title,work):
+                    titles.append(title);return None
+                with patch('interop_dialogs.run_job',side_effect=check_job):
+                    self.assertEqual(server_app_window.run_text_pilot(self.app,self.root),1)
+                def failing_job(parent,title,work):raise OSError('synthetic')
+                with patch('interop_dialogs.run_job',side_effect=failing_job),\
+                        patch.object(QMessageBox,'warning',side_effect=lambda parent,title,text:warned.append((title,text))):
+                    self.assertEqual(server_app_window.run_text_pilot(self.app,self.root),1)
+                self.assertEqual(titles,[check]);self.assertEqual(warned,[('Lumen Compose',failure)])
+
+    def test_the_error_of_a_session_speaks_the_language_of_the_desktop(self):
+        """`SessionError` carries the one line the windows show when a link of the Server cannot be opened."""
+        for chosen,text in (('de','Die Lumen-App-Sitzung ist nicht verfügbar.'),('en','The Lumen app session is unavailable.')):
+            with self.subTest(language=chosen),self.desktop_language(chosen):
+                self.assertEqual(str(SessionError('identity')),text)
+
+    def test_no_text_the_window_shows_is_left_out_of_tr(self):
+        """A text of the window or of its Code host that reaches a label, button, title, question, progress dialog or
+        error goes through `tr()` (the product name `Lumen Compose` is the same in every language; a text has a letter,
+        so a `?` or a `/` joining an address is none)."""
+        import server_app_window,server_code_host
+        sinks=('QLabel','QPushButton','setText','setWindowTitle','setAccessibleName','QAction','AppHeader','warning','question',
+            'run_job','choose_local_path','progress.emit','ValueError')
+        for module in (server_app_window,server_code_host):
+            source=Path(module.__file__).read_text(encoding='utf-8');tree=ast.parse(source)
+            bare=[]
+            def visit(node,translated=False):
+                if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='tr':translated=True
+                if (isinstance(node,ast.Constant) and isinstance(node.value,str) and not translated
+                        and node.value!='Lumen Compose' and re.search(r'[^\W\d_]',node.value)):
+                    bare.append(node)
+                # The condition of `a if app=='notes' else b` is no text of the window.
+                for child in ([node.body,node.orelse] if isinstance(node,ast.IfExp) else ast.iter_child_nodes(node)):
+                    visit(child,translated)
+            for node in ast.walk(tree):
+                if isinstance(node,ast.Call) and any(ast.get_source_segment(source,node.func).endswith(sink) for sink in sinks):
+                    for argument in node.args:visit(argument)
+                if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('text','prompt') for t in node.targets):
+                    visit(node.value)
+            with self.subTest(module=module.__name__):
+                self.assertEqual([(n.lineno,n.value[:50]) for n in bare],[])
 
     def held_theme(self, window, pending):
         original=window.page.runJavaScript

@@ -572,6 +572,7 @@ async fn post(link: &seat::Link, path: &str, body: &Value, wait: Duration) -> Re
         token: link.token.clone(),
         ca_file: link.ca_file.clone(),
         home: std::env::var_os("HOME").map(Into::into),
+        language: String::new(),
     };
     let reply = bridge::request(&connection, path, Some(body.to_string().into_bytes()), wait)
         .await

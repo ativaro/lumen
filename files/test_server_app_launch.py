@@ -70,6 +70,22 @@ class LaunchTest(unittest.TestCase):
                          binding.origin + '/?app=chat&chat=' + chat + '&message=7&presentation=desktop')
         requests.return_value.activate.assert_not_called()
 
+    def test_the_display_name_of_a_server_app_is_its_window_title_in_every_language(self):
+        """Qt adds the display name after a window title that does not end with it, so both are the same text."""
+        binding = launch.Binding('https://synthetic.invalid', self.me['id'], self.me['device_id'], 'projects')
+        for chosen, name in (('de', 'Lumen Projekte'), ('en', 'Lumen Projects')):
+            with self.subTest(language=chosen), patch('lumen_i18n.language', return_value=chosen), \
+                    tempfile.TemporaryDirectory() as root:
+                names = []
+                app = SimpleNamespace(exec=lambda: 0, setApplicationDisplayName=names.append, **{name_: lambda *a: None for name_ in
+                    ('setApplicationName', 'setDesktopFileName', 'setQuitOnLastWindowClosed')})
+                with patch.object(launch, 'verify_context', return_value=(self.config, binding, self.stamp, 2)), \
+                        patch.object(launch, 'runtime_root', return_value=Path(root)), patch.object(launch, 'AppSession'), \
+                        patch.object(launch, 'ServerAppWindow'), patch('tools_app.forward_window', return_value=False), \
+                        patch('tools_app.listen_window'), patch('server_notes_handoffs.Requests'):
+                    self.assertEqual(launch.run(app, kind='projects'), 0)
+                self.assertEqual(names, [name])
+
     def timer(self, function):
         timer = QTimer()
         timer.setInterval(5)

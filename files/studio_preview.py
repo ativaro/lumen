@@ -13,6 +13,7 @@ from lumen_i18n import tr
 from preview import Preview, label
 from studio_chat import icon_button
 from studio_design import surface, icon, font
+from tool_title import named
 from desktop_design import PAGE_MARGIN, PAGE_SPACING
 
 
@@ -32,9 +33,9 @@ def model_stream(messages, turn, *, include_text=True):
                 blocks.append('<h3>' + html.escape(title) + '</h3>' + body)
             elif kind == 'tool':
                 state = part.get('state', {})
-                title = tr('Werkzeug · {0} · {1}', part.get('tool', ''), states.get(state.get('status'), state.get('status', '')))
+                status, name = states.get(state.get('status'), state.get('status', '')), named(part)
+                title = tr('Werkzeug · {0} · {1}', name, status) if name else tr('Werkzeug · {0}', status)
                 blocks.append('<h3>' + html.escape(title) + '</h3>')
-                if state.get('title'): blocks.append('<p>' + html.escape(state['title']) + '</p>')
                 for key in ('input', 'output', 'error'):
                     value = state.get(key)
                     if value in (None, '', {}): continue

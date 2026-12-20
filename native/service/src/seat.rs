@@ -104,6 +104,11 @@ pub fn key(own: &Own, link: &Link) -> Option<String> {
 
 /// A file that only this user can read: the user's own regular file, not a link, 0600, at most 64 KiB.
 pub(crate) fn private(path: &Path) -> Option<Vec<u8>> {
+    private_up_to(path, 65536)
+}
+
+/// [`private`] for a file of at most `max` bytes.
+pub(crate) fn private_up_to(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -113,12 +118,12 @@ pub(crate) fn private(path: &Path) -> Option<Vec<u8>> {
     if !meta.is_file()
         || meta.uid() != crate::sys::uid()
         || meta.mode() & 0o077 != 0
-        || meta.size() > 65536
+        || meta.size() > max
     {
         return None;
     }
     let mut raw = Vec::new();
-    (&mut file).take(65537).read_to_end(&mut raw).ok()?;
+    (&mut file).take(max + 1).read_to_end(&mut raw).ok()?;
     Some(raw)
 }
 

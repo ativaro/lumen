@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 import lumen_connect
+from lumen_i18n import tr
 
 
 APPS = {'notes': ('note', 'notes'), 'projects': ('projects', 'projects'),
@@ -28,7 +29,7 @@ APP_NAMES = {'notes': ('Lumen Notes', 'lumen-wissen'), 'projects': ('Lumen Proje
 class SessionError(ValueError):
     def __init__(self, kind='unavailable'):
         self.kind = kind
-        super().__init__('Die Lumen-App-Sitzung ist nicht verfügbar.')
+        super().__init__(tr('Die Lumen-App-Sitzung ist nicht verfügbar.'))
 
 
 def origin(value):

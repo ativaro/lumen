@@ -100,6 +100,7 @@ async fn account(pairing: &Map<String, Value>) -> Option<(Value, i64)> {
         token: text("token"),
         ca_file: text("ca_file"),
         home: std::env::var_os("HOME").map(Into::into),
+        language: String::new(),
     };
     let request = bridge::request(&connection, "/bridge/persona", None, Duration::from_secs(3));
     let reply = tokio::time::timeout(Duration::from_secs(5), request)

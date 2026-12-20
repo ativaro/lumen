@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lumen_i18n import tr
 from private_input import AssistantInput
+from tool_title import running
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat, QTextFrameFormat, QPalette
@@ -671,8 +672,7 @@ class ChatPanel(QWidget):
                 user_index = len(entries)
             parts = message.get('parts', [])
             text = '\n\n'.join(p.get('text', '') for p in parts if p.get('type') == 'text' and not p.get('synthetic'))
-            activity = [p.get('state', {}).get('title') or p.get('tool', tr('Werkzeug')) for p in parts
-                        if p.get('type') == 'tool' and p.get('state', {}).get('status') in ('running', 'pending')]
+            activity = running(parts)
             if role == 'assistant' and text:
                 self.last_answer = text
                 self.answer_turn = info.get('parentID', '')
@@ -748,7 +748,7 @@ class ChatPanel(QWidget):
         for request in permissions:
             permission = {'edit': tr('Dateien ändern'), 'bash': tr('Befehl ausführen'), 'external_directory': tr('Auf Ordner zugreifen'),
                           'read': tr('Dateien lesen'), 'webfetch': tr('Website abrufen'), 'task': tr('Teilaufgabe ausführen')}.get(request['permission'], tr('Aktion ausführen'))
-            # A request with a heading of its own (a held search) says itself what is asked.
+            # A request with a heading of its own (a plan of the Server) says itself what is asked.
             title = label(request.get('heading') or tr('Erlauben: ') + permission + '?', 'requestTitle')
             title.setWordWrap(True)
             layout.addWidget(title)

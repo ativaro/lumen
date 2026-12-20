@@ -9,7 +9,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMessageBox, QPushButton
 from test_server_app_window import PrivateHostFixture, FILE, USER, FOLDER
 
 
@@ -288,3 +288,50 @@ class NativeProjectHostTest(PrivateHostFixture):
         dialog._code_preview[6].offer('note','Outside the application','Must not cross the bridge')
         self.assertEqual(self.js(window,'window.applicationOffers.length'),1)
         dialog.close()
+
+    def test_every_text_of_the_code_host_speaks_the_language_of_the_desktop(self):
+        """The folder chooser, the progress of import, clone and preview, the preview window with its buttons, its status and
+        the error of a second preview: German as written, English on an English desktop."""
+        type(self).application_requests = []
+        window = self.import_window(drive=False, pilot=True, app='code'); host = window._code_host
+        german = dict(chooser='Projektordner für Lumen Code öffnen', importing='Lumen Code · Ganzen Projektordner importieren …',
+            cloning='Lumen Code · Git-Repository klonen und importieren …', cloned='Git-Repository geklont. Vollständigen Projektordner übertragen …',
+            opening='Lumen Code · App-Vorschau öffnen …', title='Actual preview fixture · App-Vorschau', path='Pfad in der App',
+            reload='Aktualisieren', close='Schließen', waiting='Ergebnisse werden erst nach deiner Prüfung in Lumen gespeichert.',
+            offered='Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.', second='Diese App-Vorschau ist bereits in einem anderen Fenster geöffnet.')
+        english = dict(chooser='Open project folder for Lumen Code', importing='Lumen Code · Importing the whole project folder …',
+            cloning='Lumen Code · Cloning and importing the Git repository …', cloned='Git repository cloned. Transferring the whole project folder …',
+            opening='Lumen Code · Opening the app preview …', title='Actual preview fixture · App preview', path='Path in the app',
+            reload='Refresh', close='Close', waiting='Results are saved in Lumen only after you have reviewed them.',
+            offered='The result is ready for review in the Lumen Code window.', second='This app preview is already open in another window.')
+        for chosen, want in (('de', german), ('en', english)):
+            with self.subTest(language=chosen), patch('lumen_i18n.language', return_value=chosen):
+                titles, steps, chooser = [], [], []
+                def run(parent, title, function):
+                    titles.append(title); return function(SimpleNamespace(check=lambda: None, progress=SimpleNamespace(emit=steps.append)))
+                with patch('server_code_host.run_job', side_effect=run), patch('server_code_host.import_folder', return_value={}), \
+                        patch('server_code_host.clone_git'), patch('server_code_host.choose_local_path', side_effect=lambda *a, **k: chooser.append(a[1]) or str(self.import_root)):
+                    host.importFolder(FILE)
+                    seen, errors = self.git_review(self.approve_git)
+                    host.cloneGit(FILE, 'https://git.example.invalid/team/private.git')
+                    self.assertFalse(errors); self.assertTrue(seen)
+                    host.openPreview(FILE)
+                self.assertEqual(chooser, [want['chooser']])
+                self.assertEqual(titles, [want['importing'], want['cloning'], want['opening']])
+                self.assertEqual(steps, [want['cloned']])
+                dialog = host.previews[FILE]; probe = SimpleNamespace(page=dialog._code_preview[3])
+                self.assertEqual(dialog.windowTitle(), want['title'])
+                self.assertEqual(dialog.findChild(QLineEdit).accessibleName(), want['path'])
+                self.assertEqual([button.text() for button in dialog.findChildren(QPushButton)], [want['reload'], want['close']])
+                status = dialog.findChild(QLabel); self.assertEqual(status.text(), want['waiting'])
+                self.wait(lambda: self.js(probe, 'window.application===true'))
+                dialog._code_preview[6].offer('note', 'Result', 'Text')
+                self.assertEqual(status.text(), want['offered'])
+                # A second window of the same preview: the lock is taken, and the page learns why.
+                host.previews.pop(FILE)
+                with patch.object(host, 'emit') as emit, patch('server_code_host.run_job', side_effect=run):
+                    host.openPreview(FILE)
+                self.assertEqual(emit.call_args.args[1:3], ('', want['second']))
+                host.previews[FILE] = dialog
+                dialog.close(); self.wait(lambda: FILE not in host.previews)
+                self.app.processEvents()

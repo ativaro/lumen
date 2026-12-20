@@ -584,7 +584,9 @@ class NotificationTest(unittest.TestCase):
                   patch("lumen_connect.lumen_service.stream", stream)):
                 lumen_connect.follow_events(SimpleNamespace(changed=changed))
         self.assertEqual(seen, [config, config])
-        self.assertEqual(asked, [dict(op="bridge.events", server=config["server"], token="t", ca_file="")])
+        from lumen_i18n import language
+        self.assertEqual(asked, [dict(op="bridge.events", server=config["server"], token="t", ca_file="",
+                                      language=language())])
 
     def test_native_message_cannot_create_a_decision_and_retry_keeps_completion(self):
         from lumen_mcp_tools import invoke

@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QSettings, QSocketNotifier, QTimer
 
 from lumen_i18n import tr
+from tool_title import tool_title
 
 
 _SOURCE = dict(note='Notiz', memory='Erinnerung', project='Projekt', file='Datei', conversation='Gespräch',
@@ -101,7 +102,7 @@ class ConversationPipe(QObject):
         r=c.rich
         value['rich']={name:getattr(r,name) for name in ('blocks','title','submitLabel','values','active','editable','canSubmit','tableRevision')}
         value['rich']['rows']={b['id']:r.table_rows(b['id']) for b in r.blocks if b['type']=='table'}
-        value['steps']=[dict(title=p.get('state',{}).get('title') or p.get('tool',''),
+        value['steps']=[dict(title=tool_title(p),
                              status=p.get('state',{}).get('status',''))
                         for m in c.backend.messages for p in m.get('parts',[]) if p.get('type')=='tool']
         b = c.backend

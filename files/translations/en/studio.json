@@ -20,6 +20,7 @@
   "Denktext": "Reasoning",
   "Modelltext": "Model output",
   "Werkzeug · {0} · {1}": "Tool · {0} · {1}",
+  "Werkzeug · {0}": "Tool · {0}",
   "Der Server stellt hier keinen Live-Modellverlauf bereit.": "The server does not provide a live model trace here.",
   "Warte auf Modellausgabe …": "Waiting for model output …",
   "Noch kein Modellverlauf für dieses Gespräch.": "No model trace for this conversation yet.",

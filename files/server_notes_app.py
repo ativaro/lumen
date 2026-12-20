@@ -74,11 +74,11 @@ def runtime_root(binding, stamp):
 
 
 def recover(kind='notes', error=None):
-    title=APP_NAMES[kind][0]
+    title=tr(APP_NAMES[kind][0])
     permission = isinstance(error, SessionError) and error.kind == 'permission'
     message = (tr('Für dieses Gerät fehlt die Freigabe für {app}. Öffne auf deinem Lumen Server '
                   'Einstellungen → Verbindungen und Geräte → Geräte → dieses Gerät → Serverdaten und aktiviere {app}. '
-                  'Danach „Erneut prüfen“ wählen.').format(app=tr(title)) if permission else
+                  'Danach „Erneut prüfen“ wählen.').format(app=title) if permission else
                tr('Diese Lumen-App benötigt eine gültige Serververbindung und ihre Gerätefreigabe. '
                   'Server, Konto und Gerätefreigabe prüfen und anschließend erneut öffnen.'))
     dialog = QMessageBox(QMessageBox.Warning, title, message, QMessageBox.NoButton)
@@ -114,6 +114,7 @@ def recover(kind='notes', error=None):
 def run(app, activation=None, *, kind='notes'):
     if kind not in APP_NAMES:raise SessionError('identity')
     title,desktop=APP_NAMES[kind]
+    title=tr(title)  # the window's own title, or Qt would add this display name after it
     from tools_app import forward_window, listen_window
     app.setApplicationName(desktop)
     app.setDesktopFileName(desktop)

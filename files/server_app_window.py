@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, Q
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
 from studio_design import font
 from lumen_qt import is_deleted
-from lumen_i18n import tr
+from lumen_i18n import tr, language
 from server_app_session import (AppSession, SessionError, APPS, APP_NAMES, Binding, origin, meeting_service,
                                 meeting_services)
 import lumen_connect
@@ -189,7 +189,7 @@ def run_text_pilot(app,profile):
     app.setApplicationName('lumen-translate');app.setDesktopFileName('lumen-translate')
     app.setQuitOnLastWindowClosed(False)
     try:
-        context=run_job(None,'Lumen Compose · Private App-Sitzung wird geprüft …',lambda job:text_pilot_context(profile,job))
+        context=run_job(None,tr('Lumen Compose · Private App-Sitzung wird geprüft …'),lambda job:text_pilot_context(profile,job))
         if context is None:return 1
         config,binding,stamp=context
         identity=json.dumps([binding.origin,binding.account,binding.device,binding.app])
@@ -214,7 +214,7 @@ def run_text_pilot(app,profile):
             finally:server.close()
         finally:lock.unlock()
     except (OSError,ValueError):
-        QMessageBox.warning(None,'Lumen Compose','Die private App-Sitzung ist nicht verfügbar. Kein lokaler Ersatz wurde geöffnet.')
+        QMessageBox.warning(None,'Lumen Compose',tr('Die private App-Sitzung ist nicht verfügbar. Kein lokaler Ersatz wurde geöffnet.'))
         return 1
 
 
@@ -296,7 +296,8 @@ class ServerAppWindow(QMainWindow):
         super().__init__(parent)
         if not isinstance(session, AppSession) or session.binding.app not in APPS:raise SessionError('identity')
         self.session = session
-        self._app_title = APP_NAMES.get(session.binding.app,('Lumen Compose',None))[0]
+        self._app_name = APP_NAMES.get(session.binding.app,('Lumen Compose',None))[0]  # what scripts and tests call it
+        self._app_title = tr(self._app_name)
         self._binding=session.binding;self._bound_profile=None;self._profile_cookie=None
         self._live = self._loaded = self._disposed = self._closing = False
         self._granted = []  # what Chat & Meet was granted (microphone, camera, screen), taken back in block()
@@ -337,16 +338,16 @@ class ServerAppWindow(QMainWindow):
         self.status_page = QWidget(); layout = QVBoxLayout(self.status_page)
         layout.setContentsMargins(PAGE_MARGIN,PAGE_MARGIN,PAGE_MARGIN,PAGE_MARGIN);layout.setSpacing(PAGE_SPACING)
         layout.addWidget(AppHeader(self._app_title))
-        self.status = QLabel('App-Sitzung wird geprüft.');self.status.setWordWrap(True);layout.addWidget(self.status)
-        self.retry = QPushButton('Erneut prüfen');self.retry.clicked.connect(lambda:self.verify(reconnect=True));layout.addWidget(self.retry,0,Qt.AlignLeft)
-        self.copy = QPushButton('Entwurf kopieren');self.copy.clicked.connect(self.copy_draft);self.copy.setEnabled(False);layout.addWidget(self.copy,0,Qt.AlignLeft)
+        self.status = QLabel(tr('App-Sitzung wird geprüft.'));self.status.setWordWrap(True);layout.addWidget(self.status)
+        self.retry = QPushButton(tr('Erneut prüfen'));self.retry.clicked.connect(lambda:self.verify(reconnect=True));layout.addWidget(self.retry,0,Qt.AlignLeft)
+        self.copy = QPushButton(tr('Entwurf kopieren'));self.copy.clicked.connect(self.copy_draft);self.copy.setEnabled(False);layout.addWidget(self.copy,0,Qt.AlignLeft)
         self.copy.setVisible(self._binding.app!='vault')
-        if session.binding.app=='notes':self.copy.setText('Textkopie der ungespeicherten Notiz')
+        if session.binding.app=='notes':self.copy.setText(tr('Textkopie der ungespeicherten Notiz'))
         if pilot_connection is not None and session.binding.app=='compose':self.copy.hide()
         layout.addStretch();self.stack.addWidget(self.status_page)
         self.timer = QTimer(self);self.timer.setInterval(2000);self.timer.timeout.connect(self.verify)
         if not WEBENGINE:
-            self.status.setText('Qt WebEngine fehlt. Diese Serveransicht ist nicht verfügbar.')
+            self.status.setText(tr('Qt WebEngine fehlt. Diese Serveransicht ist nicht verfügbar.'))
             self.retry.setEnabled(False);return
         self._profile(profile_root)
         if self._binding.app=="notes":
@@ -414,6 +415,7 @@ class ServerAppWindow(QMainWindow):
             from server_audio_permissions import share
             settings.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled,True)
             self.page.desktopMediaRequested.connect(lambda request:share(self,request))
+            from server_chat_keep import install as keep_text;keep_text(self)
         settings.setUnknownUrlSchemePolicy(QWebEngineSettings.UnknownUrlSchemePolicy.DisallowUnknownUrlSchemes)
         # Only user-initiated sanitized writes; clipboard reading remains denied.
         if self._binding.app=='vault':
@@ -428,7 +430,7 @@ class ServerAppWindow(QMainWindow):
         self.page.loadingChanged.connect(self._load_status)
         self.profile.cookieStore().cookieAdded.connect(lambda c,p=self.profile:self._cookie_added(p,c))
         self.profile.cookieStore().cookieRemoved.connect(lambda c,p=self.profile:self._cookie_removed(p,c))
-        script = QWebEngineScript();script.setName(self._app_title+' draft')
+        script = QWebEngineScript();script.setName(self._app_name+' draft')
         script.setWorldId(QWebEngineScript.ScriptWorldId.ApplicationWorld)
         script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
         script.setRunsOnSubFrames(False)
@@ -441,6 +443,14 @@ class ServerAppWindow(QMainWindow):
             links.setRunsOnSubFrames(False)
             links.setSourceCode("Object.defineProperty(window,'__lumenNativeAppLinks',{value:1});")
             self.page.scripts().insert(links)
+        # The page of the Server reads its language from this key when its scripts start, like on the iPhone. The window is
+        # its own process and `language()` is fixed for it, so a changed language reaches the next window that opens.
+        words=QWebEngineScript();words.setName('Lumen desktop language')
+        words.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        words.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        words.setRunsOnSubFrames(False)
+        words.setSourceCode("try{localStorage.setItem('lumen-language',"+json.dumps(language())+")}catch(e){}")
+        self.page.scripts().insert(words)
         self._theme_script=QWebEngineScript();self._theme_script.setName('Lumen desktop theme')
         self._theme_script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
         self._theme_script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
@@ -628,7 +638,7 @@ class ServerAppWindow(QMainWindow):
         if self.session.state=='identity':self.retry.setEnabled(False);unavailable();return
         if reconnect and self._loaded and not self.session.has_cookie and not self.session.can_renew:
             self.block(self.session.state)
-            if not self._disconnected():self.status.setText('Sitzung beendet. Entwurf kopieren und die App erneut öffnen.')
+            if not self._disconnected():self.status.setText(tr('Sitzung beendet. Entwurf kopieren und die App erneut öffnen.'))
             self.retry.setEnabled(False);unavailable();return
         generation = self._generation
         self.retry.setEnabled(False)
@@ -842,7 +852,7 @@ class ServerAppWindow(QMainWindow):
         from server_file_import_ui import start_import
         self._import_running=True
         try:
-            revision=run_job(self,'Lumen Drive · App-Freigabe wird geprüft …',lease.native_revision)
+            revision=run_job(self,tr('Lumen Drive · App-Freigabe wird geprüft …'),lease.native_revision)
             if revision is None:return
             self._import_gui(lease)
             lease=replace(lease,permissions_revision=revision);self._import_lease=lease
@@ -866,7 +876,7 @@ class ServerAppWindow(QMainWindow):
         from interop_dialogs import run_job
         self._import_running=True
         try:
-            revision=run_job(self,'Lumen Drive · Ergebnisfreigabe wird geprüft …',lease.native_revision)
+            revision=run_job(self,tr('Lumen Drive · Ergebnisfreigabe wird geprüft …'),lease.native_revision)
             if revision is None:return
             self._import_gui(lease)
             self._import_reference=result
@@ -910,8 +920,8 @@ class ServerAppWindow(QMainWindow):
             text=tr('Dieses Gerät wurde vom Server getrennt. Eingaben werden nicht erneut gesendet. '
                     'Verbinde es neu und öffne die App noch einmal.')
         elif self.session.uncertain:
-            text='Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.'
-        else:text='App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.'
+            text=tr('Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.')
+        else:text=tr('App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.')
         self.status.setText(text)
         if self._binding.app=='vault' or self._meeting:
             # A hung renderer must never keep an unlocked Vault alive after revocation, nor share a screen: a shared
@@ -955,9 +965,10 @@ class ServerAppWindow(QMainWindow):
         self._closing=True
         def finish():
             draft=self.session.draft(self.session.binding)
-            prompt=('Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.'
-                if self.session.binding.app=='notes' else
-                'Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.')
+            keep=getattr(self,'_chat_keep',None)
+            prompt=(tr('Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.')
+                if self.session.binding.app=='notes' else keep.question if keep is not None and keep.kept and draft else
+                tr('Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.'))
             if (draft or self.session.uncertain) and QMessageBox.question(self,self._app_title,prompt,
                     QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Discard:

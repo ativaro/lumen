@@ -3,9 +3,9 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The lines of a request with a heading of its own (a held search), in the search window and the top bar: what the
+// The lines of a request with a heading of its own (a plan of the Server), in the search window and the top bar: what the
 // person agrees to in the surface's text size and colour, the lines numbered in `meta` as smaller, quieter labels.
-// The line numbered `field` (the query) stands in a field of its own as on the web: framed in the theme's line
+// The line numbered `field` (the words themselves) stands in a field of its own as on the web: framed in the theme's line
 // colour and in a fixed-width font. A line wraps anywhere, so nothing of it is cut.
 ColumnLayout {
     id: lines

@@ -163,6 +163,7 @@ class ArtifactCancellationTest(unittest.TestCase):
         self.prefix_sent = threading.Event()
         self.release = threading.Event()
         self.requests = []
+        self.languages = []
         self.events = []
         self.owner = self
         fixture = self
@@ -209,6 +210,7 @@ class ArtifactCancellationTest(unittest.TestCase):
                 if self.headers.get('Authorization') != 'Bearer fixture-only':
                     self.send_error(403)
                     return
+                fixture.languages.append((self.path.split('/')[2],self.headers.get('Accept-Language')))
                 if self.path in ('/bridge/refused','/bridge/moved','/bridge/large'):
                     fixture.requests.append(self.path)
                     body = (b' '*(4*1024*1024+1) if self.path == '/bridge/large' else b'{"detail":"nein"}')
@@ -332,6 +334,19 @@ class ArtifactCancellationTest(unittest.TestCase):
         with self.assertRaises(urllib.error.URLError):
             urllib.request.build_opener(urllib.request.HTTPSHandler(context=client.tls_context({}))).open(
                 self.config['server']+'/bridge/me',timeout=5)
+
+    def test_every_request_through_the_service_names_the_language_of_the_window(self):
+        import lumen_i18n
+        for language in ('de','en'):
+            with patch.dict(os.environ,LUMEN_LANGUAGE=language):
+                lumen_i18n.language.cache_clear()
+                try:
+                    client.request(self.config,'/bridge/actions/'+self.action['id'])
+                    client._receive(self.config,'/bridge/artifacts/'+self.action['file_id'],str(self.root/('got-'+language)),
+                                    len(self.payload),lambda:None)
+                finally:
+                    lumen_i18n.language.cache_clear()
+        self.assertEqual(self.languages,[('actions','de'),('artifacts','de'),('actions','en'),('artifacts','en')])
 
     def test_cancellation_boundaries_stop_following_io(self):
         for stage in ('preclaim','claim','received','latest','replace'):

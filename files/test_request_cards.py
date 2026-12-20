@@ -1,6 +1,6 @@
-"""A search the Lumen Server holds back until the person's permission, as every surface that shows a waiting request draws it:
-the words of the web card (web/src/tool-approval.tsx), the query as it would leave and who receives it, and a click that
-sends nothing but her answer. The rows are the ones the server lists for a paired desktop (tool_approval::pending)."""
+"""A request the Lumen Server holds back until the person's permission, as every surface that shows a waiting request draws
+it: the plan says what is asked (its question, what it adds, its words and what her yes means), the card only shows it, and
+a click sends nothing but her answer. The rows are the ones the server lists for a paired desktop (tool_approval::pending)."""
 import os
 from pathlib import Path
 import re
@@ -14,18 +14,8 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import test_search_qml as search_tests
 
-EXPLAINS = ('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deiner Erlaubnis hinaus: '
-            'genau so, genau einmal.')
-EXPLAINS_EN = ('Lumen has read something of yours and content from outside here. This search only goes out with your '
-               'permission: exactly like this, exactly once.')
-# Backslashes, quotes and two spaces in a row: what leaves is shown, not an escaped or JSON form of it.
+# Backslashes, quotes, two spaces in a row and a long word: the words of a plan are shown as they are, not as an escaped or JSON form.
 QUERY = 'Fehler "E24"  in C:\\Programme\\Gerät ' + 'sehrlangeswort' * 30 + ' SCHLUSS'
-
-
-def held(title='Websuche', query=QUERY, recipient='Exa (mcp.exa.ai)', country=None):
-    return dict(kind='tool', id=str(uuid4()), title=title, body=query, operation='search', device=None,
-                device_name=recipient, owner_name=None, revision=None, country=country,
-                origin=(recipient or '') + (', Land ' + country if country else ''))
 
 
 COMMAND_NOTE = ('Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und '
@@ -52,8 +42,9 @@ def transfer(files='Bericht.pdf', name='Werkstatt'):
     return dict(computer(files, name), title='Dateiübertragung auf deinem Rechner erlauben?', tool='lumen_files_transfer')
 
 
-def places():
-    return held('Ortssuche für das Wetter', 'Winterthur', 'Open-Meteo (geocoding-api.open-meteo.com)', 'CH')
+def message(words=QUERY):
+    """A message to a chat as its plan says it: one line of what it adds, the words themselves, what her yes means."""
+    return plan('Nachricht in „Team“ senden?', words, [('Gast', 'Ana')], MESSAGE_NOTE, tool='lumen_chat_write', device_name='Team')
 
 
 class CardTest(unittest.TestCase):
@@ -79,33 +70,23 @@ class CardTest(unittest.TestCase):
         backend._apply_response((backend.generation, 'approvals', list(rows), False))
         return shown[-1]
 
-    def test_the_card_says_what_the_web_card_says_in_german_and_english(self):
-        import lumen_i18n
-        words = dict(de=('Websuche', 'Ortssuche für das Wetter', EXPLAINS, 'Suchfrage', 'Land', 'Geht an'),
-                     en=('Web search', 'Weather place search', EXPLAINS_EN, 'Search query', 'Country', 'Sent to'))
-        for language, (web, weather, explains, query, country, recipient) in words.items():
-            with self.subTest(language), patch.object(lumen_i18n, 'language', return_value=language):
-                first, second = self.listed(self.backend(), held(), places())
-                self.assertEqual(first['heading'], web)
-                self.assertEqual(first['patterns'], [explains, query, QUERY, recipient, 'Exa (mcp.exa.ai)'])
-                self.assertEqual(first['meta'], [1, 3])
-                self.assertEqual(second['heading'], weather)
-                self.assertEqual(second['patterns'], [explains, query, 'Winterthur', country, 'CH', recipient,
-                                                      'Open-Meteo (geocoding-api.open-meteo.com)'])
-                self.assertEqual(second['meta'], [1, 3, 5])
-                for card in (first, second):
-                    self.assertFalse(card['incomplete'])
-                    self.assertTrue(card['id'].startswith('tool:'))
-                    self.assertEqual(card['id'].count(':'), 1)  # no fingerprint: the answer carries the yes or no alone
-
-    def test_nothing_in_a_query_goes_unseen_and_a_card_without_one_cannot_be_allowed(self):
+    def test_nothing_in_the_words_of_a_plan_goes_unseen_and_a_card_without_words_cannot_be_allowed(self):
         odd = 'a' + chr(0x202e) + chr(0x200b) + chr(0xfffc) + '\nb'
-        card, = self.listed(self.backend(), held(query=odd))
+        card, = self.listed(self.backend(), message(odd))
         mark = lambda code: chr(92) + 'u{' + format(code, 'X') + '}'
-        self.assertEqual(card['patterns'][2], 'a' + mark(0x202e) + mark(0x200b) + mark(0xfffc) + mark(0x0a) + '\nb')
-        for row in (held(query=''), held(recipient=None)):
-            card, = self.listed(self.backend(), row)
-            self.assertTrue(card['incomplete'])
+        self.assertEqual(card['patterns'][2], 'a' + mark(0x202e) + mark(0x200b) + mark(0xfffc) + '\nb')
+        self.assertFalse(card['incomplete'])
+        card, = self.listed(self.backend(), message(''))
+        self.assertTrue(card['incomplete'])
+
+    def test_the_desktop_keeps_no_card_of_its_own_for_one_tool(self):
+        """Every request is the one card of its plan (`tool_card`): the desktop knows no tool by name, no operation of one and
+        no text of one. A row that names an operation is no plan and shows as the request it is."""
+        import desktop_backend
+        self.assertFalse([name for name in dir(desktop_backend) if name.endswith('_card') and name != 'tool_card'])
+        source = Path(desktop_backend.__file__).read_text(encoding='utf-8')
+        self.assertNotIn("== 'search'", source)
+        self.assertEqual(re.findall(r"""['"](?:Websuche|Ortssuche für das Wetter)['"]""", source), [])
 
     def test_the_line_beside_a_waiting_request_says_it_waits_for_permission(self):
         import lumen_i18n
@@ -139,7 +120,7 @@ class CardTest(unittest.TestCase):
                     backend._apply_response((backend.generation, 'poll', (dict(task, state='running'), []), False))
                     poll()
                     self.assertEqual(said[-1], plain)  # the run went on; this wait is not read yet
-                    backend._apply_response((backend.generation, 'approvals', [held()], False))
+                    backend._apply_response((backend.generation, 'approvals', [computer()], False))
                     poll()
                     self.assertEqual(said[-1], plain)  # a request with its card here keeps the plain line
 
@@ -280,11 +261,12 @@ class CardTest(unittest.TestCase):
                 host.close()
 
     def test_every_other_request_stays_as_it_was(self):
-        maintenance = dict(held(), operation='restart-watch', title='Wächter neu starten', body=None)
+        maintenance = dict(kind='tool', id=str(uuid4()), title='Wächter neu starten', body=None, operation='restart-watch',
+                           device=None, device_name='Werkstatt', owner_name=None, revision=None, origin='Werkstatt (Rechner)')
         proposal = dict(kind='proposal', id=str(uuid4()), title='Notiz ändern', body='Neu', before={'a': 1})
         first, second = self.listed(self.backend(), maintenance, proposal)
         self.assertNotIn('heading', first)
-        self.assertEqual(first['patterns'], ['Wächter neu starten', 'Exa (mcp.exa.ai)', 'restart-watch', '{}', 'null'])
+        self.assertEqual(first['patterns'], ['Wächter neu starten', 'Werkstatt (Rechner)', 'restart-watch', '{}', 'null'])
         self.assertEqual(second['patterns'], ['Notiz ändern', '', '', '{"a": 1}', '"Neu"'])
 
     def test_assistant_and_files_draw_the_card_and_the_click_sends_only_her_answer(self):
@@ -297,7 +279,7 @@ class CardTest(unittest.TestCase):
         from desktop_backend import PREFIX, _workers
         from studio_chat import StudioChat
         for kind, sheet in ((ChatPanel, 'files.qss'), (StudioChat, 'studio.qss')):
-            for caption, allow in (('Einmal erlauben', True), ('Ablehnen', False)):
+            for caption, allow in (('Erlauben', True), ('Ablehnen', False)):
                 with self.subTest(kind.__name__, caption=caption), tempfile.TemporaryDirectory() as tmp, \
                         patch('desktop_backend.DesktopBackend.refresh_sessions'):
                     host = QWidget()
@@ -311,21 +293,20 @@ class CardTest(unittest.TestCase):
                         host.show()
                         backend.execution, backend.binding = 'server', 'bound'
                         backend.session = PREFIX + 'bound/' + task
-                        row = held()
+                        row = message()
                         backend._apply_response((backend.generation, 'approvals', [row], False))
                         QTest.qWait(150)
                         content = panel.requests.widget()
-                        self.assertEqual([w.text() for w in content.findChildren(QLabel) if w.text()], ['Websuche'])
+                        self.assertEqual([w.text() for w in content.findChildren(QLabel) if w.text()], [row['title']])
                         detail, = content.findChildren(QTextEdit)
-                        self.assertEqual(detail.toPlainText().split('\n'),
-                                         [EXPLAINS, 'Suchfrage', QUERY, 'Geht an', 'Exa (mcp.exa.ai)'])
+                        self.assertEqual(detail.toPlainText().split('\n'), ['Gast', 'Ana', QUERY, MESSAGE_NOTE])
                         self.assertEqual(detail.font().pixelSize(), 14)
                         block = detail.document().begin().next().next()
                         self.assertEqual(block.text(), QUERY)
                         style = block.begin().fragment().charFormat()
                         self.assertIsNone(style.property(QTextFormat.FontPixelSize))
                         self.assertFalse(style.hasProperty(QTextFormat.ForegroundBrush))
-                        label = detail.document().begin().next().begin().fragment().charFormat()
+                        label = detail.document().begin().begin().fragment().charFormat()
                         self.assertEqual(label.property(QTextFormat.FontPixelSize), 12)
                         self.assertEqual(label.foreground().color(), self.app.palette().color(QPalette.PlaceholderText))
 
@@ -339,8 +320,7 @@ class CardTest(unittest.TestCase):
                             self.assertEqual(style.border(), 1)
                             self.assertEqual(style.borderBrush().color(), self.app.palette().color(QPalette.Mid))
                             self.assertEqual(query.begin().fragment().charFormat().fontFamilies(), ['monospace'])
-                            self.assertEqual(detail.toPlainText().split('\n'),
-                                             [EXPLAINS, 'Suchfrage', QUERY, 'Geht an', 'Exa (mcp.exa.ai)'])
+                            self.assertEqual(detail.toPlainText().split('\n'), ['Gast', 'Ana', QUERY, MESSAGE_NOTE])
                             self.assertGreaterEqual(detail.height(), detail.document().size().height())
                             self.assertLessEqual(detail.document().size().width(), detail.viewport().width())
 
@@ -364,7 +344,7 @@ class CardTest(unittest.TestCase):
                         self.assertGreaterEqual(detail.height(), detail.document().size().height())
                         self.assertEqual(panel.requests.horizontalScrollBar().maximum(), 0)
                         buttons = {b.text(): b for b in content.findChildren(QPushButton)}
-                        self.assertEqual(list(buttons), ['Ablehnen', 'Einmal erlauben'])
+                        self.assertEqual(list(buttons), ['Ablehnen', 'Erlauben'])
 
                         def decide(config, path, body, **_):
                             sent.append((path, body))
@@ -378,18 +358,18 @@ class CardTest(unittest.TestCase):
                                 self.app.processEvents()
                                 time.sleep(.01)
                         self.assertEqual(sent, [('/bridge/tasks/' + task + '/approvals/tool/' + row['id'], dict(allow=allow))])
-                        # The answered search leaves: its run goes on, and requests are not read again until it waits or ends.
+                        # The answered request leaves: its run goes on, and requests are not read again until it waits or ends.
                         self.assertTrue(panel.requests.isHidden())
                         self.assertEqual(backend.permissions, [])
                     finally:
                         backend.shutdown()
                         host.close()
-        # Without a query there is nothing to allow.
+        # Without words there is nothing to allow.
         with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend.refresh_sessions'):
             panel = ChatPanel(tmp, settings=QSettings(tmp + '/assistant.ini', QSettings.IniFormat))
             try:
                 panel.backend.execution = 'server'
-                panel.backend._apply_response((panel.backend.generation, 'approvals', [held(query='')], False))
+                panel.backend._apply_response((panel.backend.generation, 'approvals', [message('')], False))
                 self.assertEqual([b.text() for b in panel.requests.widget().findChildren(QPushButton)], ['Ablehnen'])
                 with patch.object(panel.backend, '_run') as run:
                     panel.backend.permission_reply(panel.backend.permissions[0]['id'], True)
@@ -413,15 +393,15 @@ def texts(root):
     return [str(i.property('text')) for i in drawn(root) if i.property('text')]
 def check(root, size, text, muted, border):
     shown = lines(root)
-    assert [i.property('text') for i in shown] == [EXPLAINS_EN, 'Search query', QUERY, 'Sent to', 'Exa (mcp.exa.ai)'], texts(root)
+    assert [i.property('text') for i in shown] == ['Gast', 'Ana', QUERY, MESSAGE_NOTE], texts(root)
     for index, line in enumerate(shown):
-        quiet = index in (1, 3)
+        quiet = index in (0, 3)
         assert line.property('font').pixelSize() == (12 if quiet else size), (index, line.property('font').pixelSize(), size)
         assert line.property('color').name() == (muted if quiet else text), (index, line.property('color').name())
         assert not line.property('truncated') and line.property('contentHeight') <= line.height() + 1, index
         assert line.property('contentWidth') <= line.width() + 1, index
     assert shown[2].property('lineCount') > 1
-    # The query alone stands in a field of its own, as on the web: a frame in the theme's line colour with the
+    # The words alone stand in a field of their own, as on the web: a frame in the theme's line colour with the
     # text inside it, in a fixed-width font.
     for index, line in enumerate(shown):
         frame, inside = line.property('background'), index == 2
@@ -432,7 +412,7 @@ def check(root, size, text, muted, border):
     assert (frame.width(), frame.height()) == (shown[2].width(), shown[2].height())
     assert QQmlProperty(frame, 'border.color').read().name() == border
     assert QQmlProperty(frame, 'border.width').read() == 1
-    assert not any('Run an action' in value or '{}' in value or value == 'search' for value in texts(root)), texts(root)
+    assert not any('Run an action' in value or '{}' in value for value in texts(root)), texts(root)
 def button(root, caption):
     found = [i for i in drawn(root) if i.property('text') == caption and i.metaObject().indexOfSignal('clicked()') >= 0]
     assert len(found) == 1, (caption, texts(root))
@@ -441,7 +421,7 @@ def click(window, item):
     QTest.mouseClick(window, Qt.LeftButton, Qt.NoModifier, item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint())
     QTest.qWait(60)
 '''
-PREAMBLE = 'from PySide6.QtQml import QQmlProperty\nfrom test_held_search_card import EXPLAINS_EN, QUERY, computer, held\n'
+PREAMBLE = 'from PySide6.QtQml import QQmlProperty\nfrom test_request_cards import MESSAGE_NOTE, QUERY, computer, message\n'
 
 
 class QtQuickSurfaceTest(unittest.TestCase):
@@ -462,17 +442,17 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
     c = SearchController(tmp, applications=[]); engine, window = create_window(app, c)
     try:
         c.show_conversation(); window.show(); window.resize(900, 900)
-        row = held()
+        row = message()
         c.backend.execution = 'server'
         c.backend._apply_response((c.backend.generation, 'approvals', [row], False)); QTest.qWait(300)
         root = window.contentItem()
         check(root, c.theme['fontSize'], c.theme['text'], c.theme['muted'], c.theme['border'])
-        assert 'Web search' in texts(root) and 'Allow this action?' not in texts(root), texts(root)
+        assert row['title'] in texts(root) and 'Allow this action?' not in texts(root), texts(root)
         with patch.object(c.backend, 'permission_reply') as reply:
-            click(window, button(root, 'Allow once')); click(window, button(root, 'Deny'))
+            click(window, button(root, 'Allow')); click(window, button(root, 'Deny'))
         assert [call.args for call in reply.call_args_list] == [('tool:' + row['id'], True), ('tool:' + row['id'], False)], reply.call_args_list
-        c.backend._apply_response((c.backend.generation, 'approvals', [held(query='')], False)); QTest.qWait(200)
-        assert 'Allow once' not in texts(root) and button(root, 'Deny')
+        c.backend._apply_response((c.backend.generation, 'approvals', [message('')], False)); QTest.qWait(200)
+        assert 'Allow' not in texts(root) and button(root, 'Deny')
         c.backend._apply_response((c.backend.generation, 'approvals', [computer()], False)); QTest.qWait(200)
         assert 'Allow once' not in texts(root) and button(root, 'Allow'), texts(root)
     finally:
@@ -491,7 +471,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
-from desktop_backend import tool_card, search_card
+from desktop_backend import tool_card
 ''' + QML_CHECKS + '''
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
@@ -512,17 +492,17 @@ component = QQmlComponent(engine, QUrl.fromLocalFile(str(root / 'Host.qml')))
 window = component.create()
 assert window is not None, [error.toString() for error in component.errors()]
 window.setProperty('height', 800)
-row = held()
-card = dict(search_card(row), label='Run an action')
+row = message()
+card = dict(tool_card(row), label='Run an action')
 window.setProperty('snapshot', dict(permissions=[card])); QTest.qWait(300)
 surface = window.contentItem()
 check(surface, 14, '#eff1f3', '#aab1ba', '#393e45')
-assert 'Web search' in texts(surface) and 'Aktion erlauben?' not in texts(surface), texts(surface)
-click(window, button(surface, 'Einmal erlauben')); click(window, button(surface, 'Ablehnen'))
+assert row['title'] in texts(surface) and 'Aktion erlauben?' not in texts(surface), texts(surface)
+click(window, button(surface, 'Allow')); click(window, button(surface, 'Ablehnen'))
 log = window.property('log'); log = log.toVariant() if hasattr(log, 'toVariant') else log
 assert [entry for entry in log if str(entry[0]).startswith('tool:')] == [['tool:' + row['id'], True], ['tool:' + row['id'], False]], log
-window.setProperty('snapshot', dict(permissions=[dict(search_card(held(query='')), label='')])); QTest.qWait(200)
-assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Ablehnen')
+window.setProperty('snapshot', dict(permissions=[dict(tool_card(message('')), label='')])); QTest.qWait(200)
+assert 'Allow' not in texts(surface) and button(surface, 'Ablehnen')
 window.setProperty('snapshot', dict(permissions=[dict(tool_card(computer()), label='')])); QTest.qWait(200)
 assert 'Einmal erlauben' not in texts(surface) and button(surface, 'Allow'), texts(surface)
 ''' % host, timeout=60)

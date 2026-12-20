@@ -36,8 +36,8 @@ def out_of_reach(error):
 
 def visible(text):
     """Marks what a card could not show, each as \\u{…}: control, direction and separator characters, and the three
-    characters that a text widget draws as nothing or takes for a line break. Backslashes stay, so that a search query
-    is shown as it leaves."""
+    characters that a text widget draws as nothing or takes for a line break. Backslashes stay, so that the words of a
+    request are shown as they come."""
     import unicodedata
     parts = []
     for ch in text:
@@ -48,25 +48,6 @@ def visible(text):
         else:
             parts.append(ch)
     return ''.join(parts)
-
-
-def search_card(row):
-    """The request of a search the Server holds back until the person's permission (kind `tool`, operation `search`): the
-    words of the web card, the query as it would leave and who receives it. Its `heading` stands in place of a
-    surface's general one, `meta` numbers the labels and `field` the query, which stands in a field of its own;
-    without a query or a recipient there is nothing to allow."""
-    query, recipient, country = (row.get(key) or '' for key in ('body', 'device_name', 'country'))
-    # Each title is marked here, where the catalogue check reads it.
-    titles = {'Websuche': tr('Websuche'), 'Ortssuche für das Wetter': tr('Ortssuche für das Wetter')}
-    title = row.get('title') or 'Websuche'
-    lines = [(tr('Lumen hat hier Privates von dir und fremde Inhalte gelesen. Diese Suche geht erst mit deiner Erlaubnis '
-                 'hinaus: genau so, genau einmal.'), False), (tr('Suchfrage'), True), (visible(query), False)]
-    if country:
-        lines += [(tr('Land'), True), (visible(country), False)]
-    lines += [(tr('Geht an'), True), (visible(recipient), False)]
-    return dict(id='tool:' + str(row['id']), permission='server', heading=titles.get(title) or visible(title),
-                patterns=[text for text, _ in lines], meta=[index for index, (_, quiet) in enumerate(lines) if quiet],
-                field=2, incomplete=not (query and recipient))
 
 
 def tool_card(row):
@@ -362,9 +343,7 @@ class DesktopBackend(OpenCodeBackend):
                 return
             self.permissions = []
             for item in data:
-                if item['kind'] == 'tool' and item.get('operation') == 'search':
-                    self.permissions.append(search_card(item))
-                elif item['kind'] == 'tool' and not item.get('operation'):
+                if item['kind'] == 'tool' and not item.get('operation'):
                     self.permissions.append(tool_card(item))
                 else:
                     self.permissions.append(dict(id=item['kind']+':'+str(item['id']),permission='server',patterns=[item.get('title',''),item.get('origin',''),item.get('operation',''),json.dumps(item.get('before',{}),ensure_ascii=False),json.dumps(item.get('body',''),ensure_ascii=False)]))

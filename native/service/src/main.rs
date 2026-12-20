@@ -24,6 +24,7 @@
 mod bridge;
 mod computer;
 mod engine;
+mod kept;
 mod learning;
 mod memory;
 mod notebook;
@@ -255,6 +256,7 @@ fn server(
         token: text("token"),
         ca_file: text("ca_file"),
         home: std::env::var_os("HOME").map(Into::into),
+        language: String::new(),
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -494,6 +496,11 @@ fn respond(memory: &mut memory::Memory, build: &str, request: Option<Value>) -> 
         }
         Some("pairing.read") => {
             let mut answer = engine::read_pairing(&request);
+            answer["v"] = json!(VERSION);
+            (answer, false)
+        }
+        Some(op @ ("kept.read" | "kept.write" | "kept.forget")) => {
+            let mut answer = kept::serve(op, &request, &seat::Own::process());
             answer["v"] = json!(VERSION);
             (answer, false)
         }

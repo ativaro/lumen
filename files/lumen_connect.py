@@ -68,6 +68,20 @@ def forget_seat():
     seat_path().unlink(missing_ok=True)
 
 
+def forget_kept():
+    """What Chat & Meet kept for this pairing (the words of its drafts and its unsent messages, in a folder beside the
+    pairing that the service writes) goes with it. Another profile's pairing (`--config-dir`) has none of its own."""
+    if CONFIG != DEFAULT_CONFIG:
+        return
+    try:
+        if lumen_service.ask(dict(op="kept.forget")).get("ok") is True:
+            return
+    except (OSError, ValueError):
+        pass
+    # The pairing has ended all the same.
+    print("Gespeicherte Chat-Entwürfe ließen sich nicht entfernen.", file=sys.stderr)
+
+
 def has_seat(config):
     """Whether this desktop holds a usable key for the server of `config`. The service answers yes or no from its
     own folder and keeps the key; an older service answers `unknown_op`, which is no."""
@@ -136,6 +150,8 @@ def disconnect(config):
                 stop_computer()
             CONFIG.unlink()
             forget_seat()
+            # After the pairing: a window still open then keeps nothing more, so nothing comes back.
+            forget_kept()
     return result
 
 
@@ -145,7 +161,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _connection(config):
-    return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "")
+    """What every request through the service names: the server, the token, the CA and the language of this window,
+    which the service sends as `Accept-Language`, so that the Server can answer the words it writes in it."""
+    from lumen_i18n import language
+    return dict(server=config["server"], token=config.get("token") or "", ca_file=config.get("ca_file") or "",
+                language=language())
 
 
 class Incomplete(ConnectionResetError, http.client.IncompleteRead):
@@ -526,6 +546,7 @@ def synchronize(config):
                 save_disconnected(config)
                 CONFIG.unlink()
                 forget_seat()
+                forget_kept()
         raise
     unified_notifications = False
     if ROOT == Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "lumen-server":

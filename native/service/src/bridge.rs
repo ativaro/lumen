@@ -90,12 +90,15 @@ impl Failure {
 }
 
 /// The paired server's address, the device token, the CA file the connection trusts, and the home
-/// folder whose NSS store is asked without one.
+/// folder whose NSS store is asked without one. `language` is the language of the window the request is for
+/// (`de` or `en`), sent as `Accept-Language` so that the Server can answer in it; empty where the service asks
+/// for itself and has no window.
 pub struct Connection {
     pub server: String,
     pub token: String,
     pub ca_file: String,
     pub home: Option<std::path::PathBuf>,
+    pub language: String,
 }
 
 impl Connection {
@@ -106,7 +109,16 @@ impl Connection {
             token: text("token"),
             ca_file: text("ca_file"),
             home: std::env::var_os("HOME").map(Into::into),
+            language: language(request),
         }
+    }
+}
+
+/// The language a request names: `de` or `en`, nothing else reaches a header.
+fn language(request: &Value) -> String {
+    match request["language"].as_str() {
+        Some(language @ ("de" | "en")) => language.to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -574,6 +586,9 @@ async fn open(
         .header("host", authority.as_str())
         .header("user-agent", "Lumen-Desktop")
         .header("connection", "close");
+    if !connection.language.is_empty() {
+        request = request.header("accept-language", connection.language.as_str());
+    }
     if !connection.token.is_empty() {
         request = request.header("authorization", format!("Bearer {}", connection.token));
     }
@@ -876,6 +891,7 @@ async fn seated(
         token: key,
         ca_file: connection.ca_file.clone(),
         home: connection.home.clone(),
+        language: connection.language.clone(),
     };
     let reply = request(&with_key, path, body.clone(), t).await?;
     if reply.status != 401 {
@@ -912,6 +928,7 @@ async fn seat_request(
                 token: link.token.clone(),
                 ca_file: link.ca_file.clone(),
                 home: std::env::var_os("HOME").map(Into::into),
+                language: language(request),
             },
             crate::seat::key(own, link),
         ),
@@ -1212,6 +1229,7 @@ mod tests {
             token: "fixture-token".into(),
             home: Some(std::env::temp_dir().join("lumen-bridge-no-home")),
             ca_file,
+            language: String::new(),
         }
     }
 
@@ -1267,6 +1285,48 @@ mod tests {
         for absent in ["authorization", "content-type", "content-length"] {
             assert!(!head.contains(absent), "{absent} in {head}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_request_names_the_language_of_the_window_where_the_caller_names_it() {
+        let certificates = Certificates::new("language");
+        let (server, mut heads) = script(&certificates, "200 OK", b"{}").await;
+        let ask = |language: Value| {
+            let mut request = json!({"op": "bridge.request", "server": server, "token": "t",
+                "ca_file": certificates.path("ca.pem"), "path": "/bridge/me", "body": null, "timeout": 3});
+            if !language.is_null() {
+                request["language"] = language;
+            }
+            request
+        };
+        // Only `de` and `en` reach the header; anything else, and no language, send none.
+        for (language, expected) in [
+            (json!("en"), Some("en")),
+            (json!("de"), Some("de")),
+            (Value::Null, None),
+            (json!("fr"), None),
+            (json!("en\r\nx-injected: yes"), None),
+            (json!(7), None),
+        ] {
+            receive(ask(language.clone()), None).await;
+            let head = heads.recv().await.unwrap();
+            let seen = head
+                .lines()
+                .find_map(|line| line.strip_prefix("accept-language: "));
+            assert_eq!(seen, expected, "{language}: {head}");
+            assert!(!head.contains("x-injected"), "{head}");
+        }
+        // The person's own request, sent with the key of the service's pairing, names it too.
+        let own = own_with(&certificates, &server, true);
+        let mut seated = seated_request(&server, &certificates, "/bridge/tasks");
+        seated["language"] = json!("en");
+        receive_as(seated, own).await;
+        let head = heads.recv().await.unwrap();
+        assert!(head.contains("accept-language: en\r\n"), "{head}");
+        assert!(
+            head.contains(&format!("authorization: Bearer {SEAT_KEY}\r\n")),
+            "{head}"
+        );
     }
 
     #[tokio::test]
