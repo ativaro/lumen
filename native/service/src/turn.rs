@@ -2293,7 +2293,7 @@ mod tests {
     }
 
     /// One streamed chat completion of the stand-in model, as a model with an own address answers.
-    fn completion(text: &str, prompt_tokens: u64) -> Value {
+    fn completion(text: &str, prompt_tokens: u64, read: Option<&str>) -> Value {
         let chunk = |choices: Value, usage: Value| {
             let row = json!({"id": "c", "object": "chat.completion.chunk", "created": 0,
                 "model": "m", "choices": choices, "usage": usage});
@@ -2301,28 +2301,38 @@ mod tests {
         };
         let usage = json!({"prompt_tokens": prompt_tokens, "completion_tokens": 5,
             "total_tokens": prompt_tokens + 5});
+        let mut delta = json!({"role":"assistant","content":text});
+        if let Some(name) = read {
+            delta["tool_calls"] = json!([{"index":0,"id":"call_read","type":"function",
+                "function":{"name":"read","arguments":json!({"path":format!("{name}.txt")}).to_string()}}]);
+        }
+        let finish = if read.is_some() { "tool_calls" } else { "stop" };
         Value::String(
-            chunk(
-                json!([{"index": 0, "delta": {"role": "assistant", "content": text}}]),
-                Value::Null,
-            ) + &chunk(
-                json!([{"index": 0, "delta": {}, "finish_reason": "stop"}]),
-                Value::Null,
-            ) + &chunk(json!([]), usage)
+            chunk(json!([{"index": 0, "delta":delta}]), Value::Null)
+                + &chunk(
+                    json!([{"index": 0, "delta": {}, "finish_reason": finish}]),
+                    Value::Null,
+                )
+                + &chunk(json!([]), usage)
                 + "data: [DONE]\n\n",
         )
     }
 
     /// Which of the engine's requests to the model this is.
     fn step(body: &Value) -> &'static str {
-        if body["messages"][0].to_string().contains("title generator") {
+        let system = body["messages"][0].to_string();
+        if system.contains("title generator") {
             "title"
-        } else if body["tools"].is_null() {
+        } else if body["tools"].is_null() || system.contains("Lumen continuation:") {
             "summary"
         } else if body["messages"]
             .as_array()
             .and_then(|m| m.last())
-            .is_some_and(|m| m.to_string().contains("Continue if you have next steps"))
+            .is_some_and(|m| {
+                let text = m["content"].as_str().unwrap_or_default();
+                text.starts_with("<conversation-checkpoint>")
+                    || m.to_string().contains("Continue if you have next steps")
+            })
         {
             "continued"
         } else {
@@ -2330,56 +2340,163 @@ mod tests {
         }
     }
 
-    /// The pinned engine against a stand-in model, two conversations on one engine, one model with a
-    /// stated context size and one without. No network, every folder a throwaway one:
-    /// `LUMEN_PROBE_ENGINE=<a copy of opencode, never the installed one>
-    /// LUMEN_PROBE_SDK=<its plugin package folder> cargo test ... -- --ignored a_real_engine`
+    fn check_compaction(asked: &Seen, name: &str, presentation: bool, v2: bool) {
+        let asked = asked.borrow();
+        let unfinished = name != "finished";
+        let calls: Vec<_> = asked
+            .iter()
+            .map(|(_, _, body)| body)
+            .filter(|body| body["model"] == name && step(body) != "title")
+            .collect();
+        let steps = calls.iter().map(|body| step(body)).collect::<Vec<_>>();
+        let mut wanted = vec!["prompt", "summary"];
+        if unfinished {
+            wanted.push("continued");
+        }
+        println!("{name}: {steps:?}");
+        assert_eq!(steps, wanted, "{name}");
+        let lumen = "Du bist Lumen, der persönliche Desktop-Assistent.";
+        let system = |body: &Value| -> String {
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "system")
+                .map(Value::to_string)
+                .collect()
+        };
+        let first = system(calls[0]);
+        let summary = system(calls[1]);
+        assert_eq!(first.matches(lumen).count(), 1, "{name}");
+        assert_eq!(
+            first.contains("native result preview"),
+            presentation,
+            "{name}"
+        );
+        if v2 {
+            // V2 adds the continuity plugin's guidance to the session instructions.
+            assert_eq!(summary.matches(lumen).count(), 1, "{name}");
+            assert_eq!(summary.matches("Lumen continuation:").count(), 1, "{name}");
+            assert_eq!(
+                summary.contains("native result preview"),
+                presentation,
+                "{name}"
+            );
+            let reads = calls[1]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "tool")
+                .collect::<Vec<_>>();
+            assert_eq!(reads.len(), usize::from(unfinished), "{name}");
+            if unfinished {
+                assert!(
+                    reads[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("receipt-{name}"))
+                );
+                let checkpoint = calls[2]["messages"].to_string();
+                assert_eq!(checkpoint.matches("checkpoint-").count(), 1);
+                assert!(checkpoint.contains(&format!("checkpoint-{name}")));
+                assert_eq!(
+                    first,
+                    system(calls[2]),
+                    "{name}: session instructions changed"
+                );
+            }
+        } else {
+            // V1 makes the summary outside the session's system text.
+            assert!(!summary.contains(lumen));
+            let after = system(calls[2]);
+            assert_eq!(after.matches(lumen).count(), 1, "{name}");
+            assert_eq!(
+                after.contains("native result preview"),
+                presentation,
+                "{name}"
+            );
+        }
+    }
+
+    /// Concurrent conversations on one managed engine with and without a stated context size.
+    /// OpenCode 2 also gets a completed answer, which must not start another step.
+    /// Use a throwaway profile without external network access:
+    /// `LUMEN_PROBE_ENGINE=<copy of the pinned executable> cargo test -- --ignored a_real_engine`
+    /// Only the legacy engine also needs LUMEN_PROBE_SDK pointing at its offline plugin package.
     #[test]
-    #[ignore = "needs LUMEN_PROBE_ENGINE and LUMEN_PROBE_SDK, copies of the pinned engine and package"]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
     fn a_real_engine_goes_on_after_compacting_as_before() {
         let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
-        let sdk =
-            std::path::PathBuf::from(std::env::var("LUMEN_PROBE_SDK").expect("LUMEN_PROBE_SDK"));
+        let v2 = crate::engine::valid_v2(std::path::Path::new(&program));
+        let version = if v2 {
+            lumen_engine::V2_VERSION
+        } else {
+            lumen_engine::VERSION
+        };
+        println!("Managed OpenCode {version}");
         local(async move {
-            let (model, asked) = fake(|_, _, body| {
+            let (model, asked) = fake(move |_, _, body| {
                 let name = body["model"].as_str().unwrap_or_default();
                 let full = if name == "stated" { 70_000 } else { 200_000 };
                 Some(match step(body) {
-                    "prompt" => completion(&format!("Erste Antwort {name}"), full),
-                    "continued" => completion(&format!("Fertig {name}"), 100),
-                    kind => completion(&format!("{kind} {name}"), 100),
+                    // OpenCode 2 resumes unfinished work. A stop is already a complete answer.
+                    "prompt" => completion(&format!("Erste Antwort {name}"), full, (v2 && name != "finished").then_some(name)),
+                    "summary" => completion(&format!(
+                        "## Objective\n- Answer {name}\n\n## Work State\n### Completed\n- checkpoint-{name}\n\n## Next Move\n1. Finish {name}"
+                    ), 100, None),
+                    "continued" => completion(&format!("Fertig {name}"), 100, None),
+                    kind => completion(&format!("{kind} {name}"), 100, None),
                 })
             })
             .await;
             let folder = profile();
             let work = folder.join("work");
             std::fs::create_dir_all(&work).unwrap();
-            // Offline the engine waits for its plugin package: it lies where the engine would install it.
-            let packages = folder.join("config/opencode");
-            std::fs::create_dir_all(&packages).unwrap();
-            for name in ["package.json", "package-lock.json"] {
-                std::fs::copy(sdk.join(name), packages.join(name)).unwrap();
+            for name in ["stated", "unstated"] {
+                std::fs::write(work.join(format!("{name}.txt")), format!("receipt-{name}"))
+                    .unwrap();
             }
-            std::os::unix::fs::symlink(sdk.join("node_modules"), packages.join("node_modules"))
-                .unwrap();
             let config = json!({"provider": {"probe": {"npm": "@ai-sdk/openai-compatible",
                 "options": {"baseURL": format!("{model}/v1"), "apiKey": "stand-in"},
-                "models": {"stated": {"limit": {"context": 64000, "output": 1000}}, "unstated": {}}}}});
+                "models": {"stated": {"limit": {"context": 64000, "output": 1000}}, "unstated": {}, "finished": {}}}}});
             let env = json!({"HOME": folder, "XDG_CONFIG_HOME": folder.join("config"),
                 "XDG_DATA_HOME": folder.join("data"), "XDG_CACHE_HOME": folder.join("cache"),
                 "XDG_STATE_HOME": folder.join("state"), "XDG_RUNTIME_DIR": folder.join("run"),
-                "PATH": "/usr/bin:/bin", "LUMEN_OPENCODE_BIN": program,
+                "PATH": "/usr/bin:/bin",
                 "OPENCODE_CONFIG_CONTENT": config.to_string(),
                 "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_AUTOUPDATE": "true"});
+            // Exercise the same engine selection and verification as the desktop.
+            let view = crate::engine::strings(&env).unwrap();
+            let managed = if v2 {
+                crate::engine::managed_v2(&view)
+            } else {
+                let sdk = std::path::PathBuf::from(
+                    std::env::var("LUMEN_PROBE_SDK")
+                        .expect("expected the pinned OpenCode 2 executable or the legacy SDK"),
+                );
+                let packages = folder.join("config/opencode");
+                std::fs::create_dir_all(&packages).unwrap();
+                for name in ["package.json", "package-lock.json"] {
+                    std::fs::copy(sdk.join(name), packages.join(name)).unwrap();
+                }
+                std::os::unix::fs::symlink(sdk.join("node_modules"), packages.join("node_modules"))
+                    .unwrap();
+                crate::engine::managed(&view)
+            };
+            std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+            std::fs::copy(program, &managed).unwrap();
             let engine = json!({"directory": work, "env": env});
             let engines = Rc::new(Engines::new(crate::engine::plugin(&folder).unwrap()));
             // The views name their prompts at random: one sorts before the engine's ids, one after.
-            let talks = [
+            let mut talks = vec![
                 ("stated", "msg_00000000000000000000", true),
                 ("unstated", "msg_ffffffffffffffffffff", false),
             ];
+            if v2 {
+                talks.push(("finished", "msg_77777777777777777777", false));
+            }
             let mut running = Vec::new();
-            for (name, message, presentation) in talks {
+            for &(name, message, presentation) in &talks {
                 let (client, service) = tokio::net::UnixStream::pair().unwrap();
                 let request = json!({"op": "engine.turn", "engine": engine,
                     "store": folder.join("lumen.sqlite3"),
@@ -2395,74 +2512,31 @@ mod tests {
                     tokio::task::spawn_local(events(client)),
                 ));
             }
-            // Everything that is wrong, so that one run shows it all.
-            let mut wrong: Vec<String> = Vec::new();
             let mut found = Vec::new();
             for ((name, message, presentation), (turned, read)) in talks.into_iter().zip(running) {
                 turned.await.unwrap();
                 let events = read.await.unwrap();
                 let end = events.last().unwrap();
                 println!("{name}: {end}");
-                let asked = asked.borrow();
-                let system = |kind: &str| -> Vec<String> {
-                    asked
+                assert_eq!(end["ok"], true, "{name}: {end}");
+                assert!(
+                    events
                         .iter()
-                        .filter(|(_, _, body)| body["model"] == name && step(body) == kind)
-                        .map(|(_, _, body)| {
-                            body["messages"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter(|m| m["role"] == "system")
-                                .map(Value::to_string)
-                                .collect()
-                        })
-                        .collect()
-                };
-                let lumen = "Du bist Lumen, der persönliche Desktop-Assistent.";
-                let (first, summary, continued) =
-                    (system("prompt"), system("summary"), system("continued"));
-                let steps = (first.len(), summary.len(), continued.len());
-                println!("{name}: (prompt, summary, continued) = {steps:?}");
-                let mut expect = |ok: bool, what: &str| {
-                    if !ok {
-                        wrong.push(format!("{name}: {what}"));
-                    }
-                };
-                expect(
-                    steps == (1, 1, 1),
-                    "the engine did not compact and go on once",
+                        .any(|e| e["event"] == "engine" && e["engine"]["version"] == version)
                 );
-                expect(
-                    first.iter().all(|s| s.contains(lumen)),
-                    "no system text with the prompt",
-                );
-                expect(
-                    !summary.iter().any(|s| s.contains(lumen)),
-                    "the summary is the engine's own work",
-                );
-                for after in &continued {
-                    expect(
-                        after.matches(lumen).count() == 1,
-                        "no system text after compacting",
-                    );
-                    // The conversation's own text, not the other one's.
-                    expect(
-                        after.contains("native result preview") == presentation,
-                        "another conversation's text after compacting",
-                    );
+                check_compaction(&asked, name, presentation, v2);
+                let mut expected = vec![format!("Erste Antwort {name}")];
+                if name != "finished" {
+                    expected.push(format!("Fertig {name}"));
                 }
-                expect(
-                    end["answer"] == format!("Erste Antwort {name}\n\nFertig {name}"),
-                    "the turn's answer is not whole",
-                );
+                assert_eq!(end["answer"], expected.join("\n\n"), "{name}");
                 let shown = &events.iter().rfind(|e| e["event"] == "messages").unwrap()["messages"];
                 let session =
                     events.iter().find(|e| e["event"] == "session").unwrap()["id"].clone();
-                found.push((name, message, session, shown.clone()));
+                found.push((name, message, session, shown.clone(), expected));
             }
             let t = Texts::default();
-            for (name, message, session, shown) in found {
+            for (name, message, session, shown, expected) in found {
                 let opened = once(
                     &engines,
                     "engine.conversation",
@@ -2483,10 +2557,12 @@ mod tests {
                         .filter(|p| p["type"] == "text")
                         .map(|p| p["text"].as_str().unwrap())
                         .collect();
-                    if mine != [format!("Erste Antwort {name}"), format!("Fertig {name}")] {
-                        wrong.push(format!(
-                            "{name}, view of the {view}: under the prompt only {mine:?}"
-                        ));
+                    assert_eq!(mine, expected, "{name}: answer under the prompt in {view}");
+                    if v2 {
+                        assert!(
+                            !messages.to_string().contains("checkpoint-"),
+                            "{name}: internal summary in {view}"
+                        );
                     }
                 }
             }
@@ -2497,18 +2573,20 @@ mod tests {
                 &t,
             )
             .await;
-            for provider in listed["data"]["all"].as_array().unwrap() {
-                if provider["id"] == "probe" {
-                    println!(
-                        "listed limits: {} / {}",
-                        provider["models"]["stated"]["limit"],
-                        provider["models"]["unstated"]["limit"]
-                    );
-                }
-            }
+            let models = &listed["data"]["all"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["id"] == "probe")
+                .unwrap()["models"];
+            assert_eq!(models["stated"]["limit"]["context"], 64_000);
+            assert!(models["unstated"]["limit"]["context"].as_u64().unwrap() > 0);
+            println!(
+                "listed limits: {} / {}",
+                models["stated"]["limit"], models["unstated"]["limit"]
+            );
             engines.shutdown().await;
             let _ = std::fs::remove_dir_all(&folder);
-            assert!(wrong.is_empty(), "{wrong:#?}");
         });
     }
 }

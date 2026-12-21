@@ -491,6 +491,26 @@ cargo clippy --locked --offline --release --all-targets -- -D warnings
 cargo test --locked --offline --release
 ```
 
+### Compaction with the pinned engine
+
+Use an isolated Linux x86_64 test profile with loopback networking only. Point
+`LUMEN_PROBE_ENGINE` at a separate copy of the pinned OpenCode 2.4.6 executable.
+From `native/service`, run the opt-in test with output enabled.
+
+```bash
+cargo test --locked --offline --release --bin lumen-service -- --ignored --nocapture a_real_engine_goes_on_after_compacting_as_before
+```
+
+The test places the binary in a temporary profile and uses Desktop's normal
+engine selection. Check that the log reports `Managed OpenCode 2.4.6`. The
+loopback model reports high token usage to trigger compaction. Two concurrent
+conversations each read a different file, resume from their own summary and
+retain both answer parts when reopened. A third conversation finishes before
+compaction and must produce no extra answer. The earlier OpenCode 1.18.34
+comparison also requires `LUMEN_PROBE_SDK` pointing to its offline plugin package.
+
+### Other checks
+
 The memory's tests replay the recorded Python domain (`tests/memory-golden.json`, made by
 `make_golden.py` of the R10 measurements, `measure/memory/`, from the memory modules of d0b9ea9d on the
 Python notebook core of ee2046ca; `LUMEN_MEMORY_GOLDEN` names another corpus): answers and refusals,
