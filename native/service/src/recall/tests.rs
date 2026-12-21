@@ -919,6 +919,28 @@ fn note_text(value: &Py) -> String {
 }
 
 #[test]
+fn concurrent_first_opens_share_one_namespace() {
+    let first = Fixture::new("namespace");
+    let store = &first.store;
+    let ready = std::sync::Barrier::new(2);
+    let open = |client: &Fixture| {
+        client.with(&plain, |ctx| {
+            ready.wait();
+            Memory::open(store, ctx).unwrap().namespace().to_owned()
+        })
+    };
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| open(&Fixture::new("namespace-client")));
+        let id = open(&first);
+        assert_eq!(id, other.join().unwrap());
+        assert_eq!(
+            setting(store, "memory/namespace", Py::None).unwrap(),
+            text(&id)
+        );
+    });
+}
+
+#[test]
 fn an_interrupted_new_memory_keeps_its_scope_and_is_never_approved() {
     let fixture = Fixture::new("interrupted-new");
     let alpha = fixture.base.join("alpha");

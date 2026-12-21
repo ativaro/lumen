@@ -1138,32 +1138,21 @@ pub fn root(store: &Store) -> PathBuf {
 
 impl<'a> Memory<'a> {
     pub fn open(store: &'a Store, ctx: &'a Ctx<'a>) -> Result<Self> {
-        Self::opened(store, ctx, true)
-    }
-
-    /// For the replication's steps, which hold `memory-state.lock` themselves: an existing
-    /// namespace is read without the lock.
-    fn unlocked(store: &'a Store, ctx: &'a Ctx<'a>) -> Result<Self> {
-        let known = setting(store, "memory/namespace", text(""))?.truthy();
-        Self::opened(store, ctx, !known)
-    }
-
-    fn opened(store: &'a Store, ctx: &'a Ctx<'a>, locking: bool) -> Result<Self> {
         let place = root(store).to_string_lossy().into_owned();
         let book = Notebook::open(store, ctx.env, Some(&place), true, None)?;
-        let identity = {
-            let _lock = if locking {
-                Some(book.lock("memory-state.lock")?)
-            } else {
-                None
-            };
-            let mut identity = setting(store, "memory/namespace", text(""))?;
+        // A store's namespace is assigned once. Replication may already hold the
+        // state lock while asking the service to scan, so only lock to initialize.
+        let mut identity = setting(store, "memory/namespace", text(""))?;
+        if !identity.truthy() {
+            let _lock = book.lock("memory-state.lock")?;
+            // Another opener may have initialized the store while we waited.
+            identity = setting(store, "memory/namespace", text(""))?;
             if !identity.truthy() {
                 identity = Py::Str(uuid4(ctx.env));
                 store.set_setting("memory/namespace", &identity)?;
             }
-            canonical_uuid(&identity)?
-        };
+        }
+        let identity = canonical_uuid(&identity)?;
         Ok(Memory {
             store,
             ctx,
@@ -3469,12 +3458,7 @@ pub fn answer(request: &Py, ctx: &Ctx) -> Result<Py> {
         changed(&store, arg_bool(request, "invalidate", false))?;
         return Ok(Py::None);
     }
-    // The replication (files/memory_sync.py) holds `memory-state.lock` around these.
-    let mut memory = if ["memory.save_record", "memory.identity"].contains(&op) {
-        Memory::unlocked(&store, ctx)?
-    } else {
-        Memory::open(&store, ctx)?
-    };
+    let mut memory = Memory::open(&store, ctx)?;
     let path = arg_str(request, "path", "");
     let expected = arg_str(request, "expected", "");
     let directory = arg_str(request, "directory", "");

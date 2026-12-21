@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 import os
 from pathlib import Path
 from lumen_store import Store
@@ -23,6 +24,42 @@ class MemoryTest(unittest.TestCase):
         self.assertNotEqual(first['revision'],edited['revision'])
         other=Memory(Store(self.base/'other'))
         self.assertNotEqual(first['id'],other.identity(first['path']))
+
+    def test_resolve_sync_conflict_under_state_lock(self):
+        import memory_sync as sync
+        config = dict(server='https://memory.example.test', token='synthetic')
+        choice = dict(enabled=True, scope='personal', connection=sync.connection_scope(config))
+        self.store.set_setting('memory/sync-choice', choice)
+        self.memory.remember('Style', 'Use short replies.')
+        local = self.memory.scan()['notes'][0]
+        identity = local['id']
+        key = sync.key(choice)
+        state = dict(conflicts={identity: dict(revision=3)}, pending={}, cursor=4)
+        self.store.set_setting(key, state)
+        with patch.object(sync.connector, 'read_config', return_value=config) as read_config:
+            with self.assertRaises(ValueError):
+                sync.resolve(self.store, identity, True, 3, 'stale')
+            with self.assertRaises(ValueError):
+                sync.resolve(self.store, identity, False, 2, local['hash'])
+            read_config.return_value = dict(config, token='different')
+            with self.assertRaises(ValueError):
+                sync.resolve(self.store, identity, False, 3, local['hash'])
+            self.assertEqual(self.store.setting(key, {}), state)
+            read_config.return_value = config
+            sync.resolve(self.store, identity, True, 3, local['hash'])
+            accepted = self.store.setting(key, {})
+            self.assertEqual(accepted['accept_remote'][identity], dict(hash=local['hash'], revision=3))
+            self.assertEqual(accepted['cursor'], 0)
+            self.assertEqual(accepted['pending'], {})
+
+            self.store.set_setting(key, state)
+            sync.resolve(self.store, identity, False, 3, local['hash'])
+            pending = self.store.setting(key, {})['pending'][identity]
+            self.assertEqual(pending['body']['body'], local['text'])
+            self.assertEqual(pending['body']['revision'], 3)
+            with self.assertRaises(ValueError):
+                sync.resolve(self.store, identity, False, 3, local['hash'])
+            self.assertEqual(self.store.setting(key, {})['pending'][identity], pending)
 
     def test_private_notes_and_folder_overrides_project_scope(self):
         self.memory.configure(True,True)
