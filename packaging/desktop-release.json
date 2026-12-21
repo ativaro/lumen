@@ -1,6 +1,8 @@
 {
-  "version": "1.2.0-269",
+  "version": "1.2.0-270",
   "changes": [
+    "Nach dem endgültigen Löschen in Drive gleicht Lumen andere Dateien weiter ab. Unveränderte Kopien bleiben im lokalen Verlauf. Bei lokalen Änderungen entscheidest du unter „Synchronisierte Ordner“ → „Mehr“ → „Konflikte lösen“.",
+    "After a confirmed permanent deletion in Drive, other files keep syncing. Unchanged copies move to local history. To handle local edits, go to Synchronized folders → More → Resolve conflicts.",
     "Das Dokument-Werkzeug von Lumen hat den neuen Befehl „replace“: Er ersetzt Text in Word-Dateien (.docx) und OpenDocument-Dateien (.odt), auch wenn die Formatierung den Text zerteilt, und meldet, an wie vielen Stellen er ihn vor und nach dem Ersetzen gefunden hat. Beschädigte, signierte, verschlüsselte und Makro-Dateien werden gemeldet und bleiben unverändert. Lumen benutzt den Befehl, sobald dein Lumen Server ihn beschreibt.",
     "Adds the “replace” command to the document tool: it changes text in Word (.docx) and OpenDocument (.odt) files, also when formatting splits the text, and reports how many places it found before and after. Damaged, signed, encrypted and macro-enabled files are reported and left unchanged. Lumen uses it once your Lumen Server describes it.",
     "Das Symbol von Lumen Chat & Meet in der Taskleiste und im Starter zeigt jetzt eine Zahl: wie viele Chats etwas Neues haben (jeder Chat einmal, auch bei mehreren Mitteilungen). Die Zahl verschwindet, wenn du die Nachrichten gelesen hast oder dieses Gerät trennst. Ob Plasma sie zeigt, hängt von der Einstellung deiner Taskleiste für Zähler ab.",

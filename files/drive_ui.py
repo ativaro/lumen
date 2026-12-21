@@ -457,22 +457,44 @@ class Drive(QDialog):
         key = keys[labels.index(title)]
         dialog = QMessageBox(self)
         dialog.setWindowTitle("Lumen Drive")
+        dialog.setTextFormat(Qt.PlainText)
         dialog.setText(title)
-        dialog.setInformativeText(
-            tr(
-                "Welche Fassung weiterverwenden? Die bisherige lokale Datei bleibt bei Ersetzen in .lumen-drive/history erhalten."
+        removed = entries[key].get("removed")
+        options = {}
+        if removed == "folder":
+            dialog.setInformativeText(tr(
+                "Dieser Ordner wurde in Drive endgültig gelöscht. Die lokalen Dateien bleiben hier. Verschiebe sie bei Bedarf in einen anderen Ordner. Lumen legt den gelöschten Ordner nicht neu an."
+            ))
+        elif removed == "held":
+            dialog.setInformativeText(tr(
+                "Die Datei wurde in Drive endgültig gelöscht. Deine lokale Fassung bleibt hier. Prüfe den Zielordner und den Dateinamen vor einem erneuten Hochladen."
+            ))
+        elif removed == "file":
+            dialog.setInformativeText(tr(
+                "Die Datei wurde in Drive endgültig gelöscht. Beim Hochladen gelten die Rechte des Zielordners. Die früheren direkten Freigaben entfallen. Im Verlauf bleibt die Datei nur hier unter .lumen-drive/history erhalten."
+            ))
+            options[dialog.addButton(tr("Als neue Datei hochladen"), QMessageBox.AcceptRole)] = "local"
+            options[dialog.addButton(tr("In Verlauf verschieben"), QMessageBox.AcceptRole)] = "server"
+        else:
+            dialog.setInformativeText(
+                tr(
+                    "Welche Fassung weiterverwenden? Die bisherige lokale Datei bleibt bei Ersetzen in .lumen-drive/history erhalten."
+                )
             )
-        )
-        a = dialog.addButton(tr("Lokale Fassung"), QMessageBox.AcceptRole)
-        b = dialog.addButton(tr("Serverfassung"), QMessageBox.AcceptRole)
-        dialog.addButton(QMessageBox.Cancel)
+            options[dialog.addButton(tr("Lokale Fassung"), QMessageBox.AcceptRole)] = "local"
+            options[dialog.addButton(tr("Serverfassung"), QMessageBox.AcceptRole)] = "server"
+        cancel = dialog.addButton(tr("Abbrechen"), QMessageBox.RejectRole)
+        dialog.setDefaultButton(cancel)
+        dialog.setEscapeButton(cancel)
         dialog.exec()
-        if dialog.clickedButton() in (a, b):
+        choice = options.get(dialog.clickedButton())
+        if choice:
             self.work(
                 lambda _: sync.choose(
                     root["id"],
                     key,
-                    "local" if dialog.clickedButton() == a else "server",
+                    choice,
+                    entries[key].get("fingerprint") if removed else None,
                 ),
                 lambda _: self.status.setText(
                     tr("Auswahl gespeichert. Jetzt abgleichen.")

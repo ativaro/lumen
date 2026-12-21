@@ -23,6 +23,7 @@
 //! `files/assistant_backend.py`.
 mod bridge;
 mod computer;
+mod drive;
 mod engine;
 mod kept;
 mod launcher;
@@ -484,6 +485,11 @@ fn respond(memory: &mut memory::Memory, build: &str, request: Option<Value>) -> 
     match request.remove("op").as_ref().and_then(Value::as_str) {
         Some("hello") => (json!({"v": VERSION, "build": build}), false),
         Some("quit") => (json!({"v": VERSION}), true),
+        Some("drive.removals") => {
+            let mut answer = drive::serve(&mut request);
+            answer["v"] = json!(VERSION);
+            (answer, false)
+        }
         Some("desktop.account_role") => {
             // Only a display value from an already verified app profile. Never a permission.
             let role = match (

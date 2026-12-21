@@ -1,4 +1,10 @@
 {
+  "Konflikt geändert. Bitte erneut prüfen.": "This conflict changed. Please review it again.",
+  "Dieser Ordner wurde in Drive endgültig gelöscht. Die lokalen Dateien bleiben hier. Verschiebe sie bei Bedarf in einen anderen Ordner. Lumen legt den gelöschten Ordner nicht neu an.": "This folder was permanently deleted in Drive. Local files stay here. Move them to another folder if needed. Lumen will not recreate the deleted folder.",
+  "Die Datei wurde in Drive endgültig gelöscht. Deine lokale Fassung bleibt hier. Prüfe den Zielordner und den Dateinamen vor einem erneuten Hochladen.": "The file was permanently deleted in Drive. Your local copy stays here. Check the destination folder and file name before uploading again.",
+  "Die Datei wurde in Drive endgültig gelöscht. Beim Hochladen gelten die Rechte des Zielordners. Die früheren direkten Freigaben entfallen. Im Verlauf bleibt die Datei nur hier unter .lumen-drive/history erhalten.": "The file was permanently deleted in Drive. A new upload inherits the destination folder permissions. Direct shares do not carry over. Moving it to history keeps it only on this device in .lumen-drive/history.",
+  "Als neue Datei hochladen": "Upload as a new file",
+  "In Verlauf verschieben": "Move to history",
   "Für diese Verbindung müssen die Ordner neu verbunden werden. Entferne unter „Mehr“ die bisherigen Verbindungen und verbinde die Ordner erneut. Lokale Dateien bleiben erhalten.": "These folders need to be connected again. Under “More”, remove their previous connections and connect the folders again. Your local files are kept.",
   " · Maximal 64 MB pro Datei.": " · Maximum 64 MB per file.",
   " · Nicht synchronisiert (Dateigrenze oder Tresordatei)": " · Not synchronized (size limit or vault file)",

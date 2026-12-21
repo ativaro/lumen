@@ -330,7 +330,7 @@ def toggle(identity, enabled=None, remove=False):
         save(state)
 
 
-def choose(rootid, key, side):
+def choose(rootid, key, side, fingerprint=None):
     if side not in ("local", "server"):
         raise ValueError("Invalid resolution")
     with locked():
@@ -338,6 +338,10 @@ def choose(rootid, key, side):
         root = next(r for r in state["roots"] if r["id"] == rootid)
         if outdated(root):
             raise reconnect_required()
+        current = root["conflicts"].get(key, {})
+        if current.get("removed") or fingerprint is not None:
+            if not fingerprint or current.get("fingerprint") != fingerprint or current.get("removed") != "file":
+                raise ValueError(tr("Konflikt geändert. Bitte erneut prüfen."))
         root["conflicts"][key]["choice"] = side
         save(state)
 
@@ -348,6 +352,45 @@ def actual(path, signature, scan):
         if len(matches) == 1:
             return matches[0]
     return path if path in scan else None
+
+
+def confirmed_removals(config, root, scan):
+    """Hand only missing, bound IDs to the server. The local service checks all replies."""
+    import lumen_service
+
+    cache = root["cache"]
+    folders = [key for key, entry in root["dirs"].items()
+               if key not in cache["folders"] and not entry.get("pending")]
+    files = {}
+    for key, entry in root["entries"].items():
+        if key in cache["files"] or not entry.get("base"):
+            continue
+        # A new download can have its first fingerprint only in the previous
+        # completed scan. Keep that evidence through a rename and later retries.
+        if not entry.get("signature"):
+            entry["signature"] = root.get("scan", {}).get(entry["path"], {}).get("signature")
+        path = actual(entry["path"], entry.get("signature"), scan)
+        files[key] = dict(base=entry["base"], pending=bool(entry.get("pending")),
+                          signature=entry.get("signature"),
+                          local=dict(path=path, **scan[path]) if path else None)
+    if not files and not folders:
+        return {}, set()
+    me = lumen_connect.request(config, "/bridge/me")
+    if str(me["device_id"]) != root["device"] or "drive" not in me["capabilities"]:
+        raise ValueError(tr("Serverkonto geändert. Drive-Abgleich angehalten."))
+    actions = {}
+    keys = list(files)
+    for start in range(0, max(len(files), len(folders)), 128):
+        part = keys[start:start+128]
+        batch = dict(cursor=cache["cursor"], files=[files[k] for k in part], folders=folders[start:start+128])
+        batch["proof"] = request(config, "/changes", dict(
+            cursor=batch["cursor"], files=[files[k]["base"]["id"] for k in part], folders=batch["folders"]))
+        result = lumen_service.ask(dict(op="drive.removals", batch=batch))
+        if result.get("verified") is not True:
+            raise ValueError(tr("Unvollständiger Drive-Bestand."))
+        for k in part:
+            actions[k] = (result["actions"][files[k]["base"]["id"]], files[k]["local"])
+    return actions, set(folders)
 
 
 def reconcile(config, root, persist, progress):
@@ -394,6 +437,16 @@ def reconcile(config, root, persist, progress):
             )
         )
     scan, dirs, errors = local.scan(root, root.get("scan"))
+    removed, removed_dirs = confirmed_removals(config, root, scan)
+    reserved = set()
+    for key in removed_dirs:
+        entry = root["dirs"][key]
+        reserved.add(entry["path"])
+        reserved.add(actual(entry["path"], entry.get("signature"), dirs))
+
+    def retired_parent(path):
+        return bool(reserved) and any(str(p) in reserved for p in Path(path).parents)
+
     root["scan"] = scan
     remote_paths = paths(cache, root["folder"])
     conflicts = {}
@@ -422,7 +475,7 @@ def reconcile(config, root, persist, progress):
     for key, path in sorted(
         remote_paths.items(), key=lambda pair: (pair[1] or "").count("/")
     ):
-        if not path or key in root["dirs"]:
+        if not path or key in root["dirs"] or path in reserved or retired_parent(path):
             continue
         local.mkdir(root, path)
         root["dirs"][key] = dict(path=path, base=path)
@@ -433,6 +486,8 @@ def reconcile(config, root, persist, progress):
         list(root["dirs"].items()), key=lambda pair: pair[1]["path"].count("/")
     ):
         row = cache["folders"].get(key)
+        if key in removed_dirs:
+            continue
         if not row and entry.get("pending"):
             parent = str(Path(entry["path"]).parent)
             target = (
@@ -528,7 +583,7 @@ def reconcile(config, root, persist, progress):
     for key, path in sorted(
         remote_paths.items(), key=lambda pair: (pair[1] or "").count("/")
     ):
-        if path is None or key == root["folder"]:
+        if path is None or key == root["folder"] or path in reserved or retired_parent(path):
             continue
         if key in root["dirs"]:
             continue
@@ -538,7 +593,7 @@ def reconcile(config, root, persist, progress):
     scan, dirs, errors = local.scan(root, scan)
     bound = {actual(e["path"], e.get("signature"), dirs) for e in root["dirs"].values()}
     for path in sorted(dirs, key=lambda p: p.count("/")):
-        if path in bound:
+        if path in bound or path in reserved or retired_parent(path):
             continue
         parent = str(Path(path).parent)
         target = (
@@ -600,7 +655,7 @@ def reconcile(config, root, persist, progress):
             id=row["id"],
         )
 
-    def write_file(key, entry, path, digest, row):
+    def write_file(key, entry, path, digest, row, *, replace=None):
         parent = str(Path(path).parent)
         folder = (
             root["folder"]
@@ -644,6 +699,14 @@ def reconcile(config, root, persist, progress):
                     os.fsync(output.fileno())
             if local.checksum(root, intent["staged"]) != digest:
                 raise ValueError(tr("Datei während des Lesens verändert."))
+            # Publish the new identity together with the verified staged bytes.
+            # Until then a failed read must leave the original conflict intact.
+            if replace is not None:
+                original, target = replace
+                if target != folder:
+                    raise ValueError(tr("Unvollständiger Drive-Bestand."))
+                del root["entries"][original]
+                root["entries"][key] = entry
             entry["pending"] = intent
             persist()
         # Hash-checked transport refuses any local edits during transfer.
@@ -689,9 +752,19 @@ def reconcile(config, root, persist, progress):
             os.unlink(Path(intent["staged"]).name, dir_fd=parent)
         return result
 
+    # Keep both names reserved for the whole pass, including a concurrent
+    # replacement of the server object at the same path.
+    held = {root["entries"][k]["path"] for k in removed}
+    held.update(actual(root["entries"][k]["path"], root["entries"][k].get("signature"), scan) for k in removed)
+    occupied = set()
+    destinations = {path: key for key, path in remote_paths.items() if path} if removed else {}
     # New remote files join by stable family, with collisions kept as conflicts.
     for key, row in cache["files"].items():
         path = file_path(row)
+        if path and retired_parent(path):
+            continue
+        if removed and path and not row["trashed"]:
+            occupied.add(path)
         if (
             not row["trashed"]
             and Path(row["name"]).suffix.lower() == ".kdbx"
@@ -704,7 +777,7 @@ def reconcile(config, root, persist, progress):
                 row["name"]
                 + tr(" · Nicht synchronisiert (Dateigrenze oder Tresordatei)")
             )
-        if key not in root["entries"] and path is not None and not row["trashed"]:
+        if key not in root["entries"] and path is not None and path not in held and not row["trashed"]:
             root["entries"][key] = dict(path=path, base=None)
             persist()
     owned = set()
@@ -714,6 +787,38 @@ def reconcile(config, root, persist, progress):
         path = actual(entry["path"], entry.get("signature"), scan)
         if path:
             owned.add(path)
+        if key in removed:
+            action, verified = removed[key]
+            if path and verified != dict(path=path, **scan[path]):
+                action = "review"
+            if action == "review" and path:
+                parent = str(Path(path).parent)
+                target = root["folder"] if parent == "." else destinations.get(parent)
+                folder = cache["folders"].get(target)
+                if (retired_parent(path) or scan[path]["blocked"] or path in occupied
+                        or (parent != "." and not target) or (target and not folder.get("can_write"))):
+                    conflicts[key] = dict(title=path, removed="held")
+                    continue
+                choice = conflict(key, path, dict(
+                    purged=base["id"], path=path, local=scan[path], target=target,
+                    folder=folder, scope=cache["cursor"].split(":")[1],
+                ))
+                if choice == "local":
+                    new = str(uuid4())
+                    entry = dict(path=path, signature=scan[path]["signature"], base=None, request_id=new)
+                    write_file(new, entry, path, scan[path]["hash"], None, replace=(key, target))
+                    continue
+                if choice != "server":
+                    conflicts[key]["removed"] = "file"
+                    continue
+                action = "archive"
+            if action == "archive" and path:
+                local.install(root, path, None, scan[path]["hash"])
+            elif action != "forget" or path is not None:
+                raise ValueError(tr("Unvollständiger Drive-Bestand."))
+            del root["entries"][key]
+            persist()
+            continue
         if path and scan[path]["blocked"]:
             continue
         if (
@@ -868,7 +973,7 @@ def reconcile(config, root, persist, progress):
     # New local files are bound before upload; a lost response cannot duplicate them.
     bound_paths = {entry["path"] for entry in root["entries"].values()}
     for path, item in scan.items():
-        if path in owned or item["blocked"]:
+        if path in owned or item["blocked"] or path in held or retired_parent(path):
             continue
         if path in bound_paths:
             continue
@@ -888,6 +993,16 @@ def reconcile(config, root, persist, progress):
         list(root["dirs"].items()), key=lambda pair: -pair[1]["path"].count("/")
     ):
         row = cache["folders"].get(key)
+        if key in removed_dirs:
+            current = actual(entry["path"], entry.get("signature"), dirs)
+            if current:
+                try:
+                    local.remove_empty(root, current)
+                except ValueError:
+                    conflicts["folder:" + key] = dict(title=current, removed="folder")
+                    continue
+            del root["dirs"][key]
+            continue
         if not row:
             continue
         current = actual(entry["path"], entry.get("signature"), dirs)
