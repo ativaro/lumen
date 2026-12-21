@@ -5,6 +5,7 @@ pub mod json;
 pub mod office;
 pub mod pdf;
 pub mod render;
+pub mod replace;
 pub mod search;
 pub mod security;
 pub mod text;

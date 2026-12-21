@@ -3,6 +3,22 @@ mod archive;
 use std::collections::HashMap;
 use std::process::ExitCode;
 
+/// Every command, for `--help` and for a call without a command.
+const USAGE: &str = "usage: lumen-document <command> ...
+  office <file> [--label German=Translation]...   Office file as reading HTML (JSON)
+  office-text <file> <.suffix>                    plain text of an Office file
+  blocks <format> <scratch> [<first page>]        text blocks of the document on standard input (JSON lines)
+  view <pdf|image> <scratch> <page>               picture of a page
+  replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
+                                                  replace text in .docx and .odt files; per file: vorher, ersetzt, danach
+  pdf-info <file> | pdf-words <file> <first page> <count> | pdf-render <file> <page> <scale> <png>
+  pdf-reader <file> metadata | page <index>       what the Reader asks
+  pdf-cli text|info|render <file> [options]       text, information or a page of a PDF
+  pdf-export | pdf-translate                      PDF writing, JSON request on standard input
+  index | search                                  knowledge index and search, JSON request on standard input
+  zip create NEW-FILE INPUT... | list FILE | extract FILE STAMP NEW-DIRECTORY INDEX...
+Run `lumen-document replace --help` for the details of replace.";
+
 fn json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
@@ -432,6 +448,16 @@ fn main() -> ExitCode {
         }
         return ExitCode::FAILURE;
     };
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--help" | "-h" | "help")
+    ) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|s| s == "replace") {
+        return lumen_document::replace::command(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "zip") {
         return match archive::run(&args[1..]) {
             Ok(()) => ExitCode::SUCCESS,
@@ -585,7 +611,7 @@ fn main() -> ExitCode {
         };
     }
     if args.len() < 2 || args[0] != "office" {
-        eprintln!("usage: lumen-document office <file> [--label German=Translation]...");
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let mut labels = HashMap::new();

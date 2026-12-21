@@ -67,6 +67,30 @@ are told by their first bytes and normalised by ImageMagick and `djxl`, up to 12
 as `<scratch>/view.jpg`, at most 1600 pixels long and 90000 bytes large, and prints
 `{"width": ..., "height": ...}`. ImageMagick encodes the JPEG.
 
+`lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`
+changes text in `.docx` and `.odt` files (`src/replace.rs`; the files are named one by one, there is no
+recursion, no network and no patterns). The search runs over the text of a paragraph as it reads, not over
+the XML: a search that the text program split over several runs or spans is found, a tab or a run of spaces
+counts as one character each, a line break is never crossed, and a text box, a footnote or a table cell is
+a paragraph of its own. The parts read are the body, headers, footers, footnotes and endnotes of a `.docx`,
+and `content.xml` with `styles.xml` (where an `.odt` keeps its headers and footers); comments, tracked
+deletions, field codes, attributes, metadata and every other entry are left alone. A hit takes the
+formatting of its first run; the other runs lose only the hit's characters, and a run that becomes empty
+stays in place. `--whole-paragraph` finds only a paragraph that is the search, apart from the spaces
+around it, so that "Lindenweg 12" is not found in "Lindenweg 120". Text must be given exactly (case counts).
+A hit that starts with a tab or a `text:s` element is refused.
+
+Per file one line is printed, `<file>: vorher=<hits> ersetzt=<hits changed> danach=<hits found again in the
+written file>`, then `Summe: ...`; `--count-only` prints `vorher` only and changes nothing. A file without
+a hit is not written at all. Otherwise the new package is written beside the file, entries that did not
+change are copied byte for byte in the same order and compression (`mimetype` stays first and stored), the
+copy is read back (every entry, the reader of `office`, a second count) and only then renamed over the
+file, with the permissions it had. A file that cannot be changed (another suffix, damaged, a link, signed,
+with macros, encrypted, a part too large, an unsafe path in the archive) is reported with its reason,
+stays as it was, and the exit code is 1 when the others are done. So it is when `danach` is not 0,
+unless the replacement contains the search, where more hits are expected. Spreadsheets (`.xlsx`, `.ods`)
+are not changed yet.
+
 Encrypted files open with the standard security handler, revisions 2 to 6 (`src/security.rs`); a
 password reaches the program on standard input when `LUMEN_PDF_PASSWORD_STDIN` is set, and
 revision 6 prepares it with SASLprep.
@@ -83,6 +107,7 @@ cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release
 ```
 
+`tests/replace.rs` starts the program on small packages built there and reads them back.
 The apps' behaviour is checked end to end through this program by `files/test_lumen_pdf*.py`,
 `files/test_workshop.py`, `files/test_translate.py`, `files/test_reader.py` and
 `files/test_lumen_office.py`.
