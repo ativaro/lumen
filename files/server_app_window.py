@@ -24,6 +24,8 @@ import lumen_connect
 
 DEFAULT_SIZES = {'code': (1531, 1410), 'audio': (1400, 1399),
                  'projects': (1866, 1159), 'notes': (1658, 1015)}
+# How often an open window reads its session, and how often a locked one tries again on its own.
+POLL_MS, RETRY_MS = 2000, 5000
 
 try:
     from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineProfileBuilder,
@@ -232,12 +234,6 @@ if WEBENGINE:
                 info.block(True); return
             if meeting:w._meeting = True
             info.setHttpHeader(b'Authorization', b'')
-            method=bytes(info.requestMethod())
-            # This endpoint only transforms draft strings; it persists no note.
-            draft_tags=(w._binding.app=='notes' and method==b'POST'
-                        and info.requestUrl().path()=='/api/note-drafts/tags')
-            if method not in (b'GET', b'HEAD', b'OPTIONS') and not draft_tags:
-                w.session.observe_write()
 
     class BoundPage(QWebEnginePage):
         def __init__(self, profile, window):
@@ -345,7 +341,7 @@ class ServerAppWindow(QMainWindow):
         if session.binding.app=='notes':self.copy.setText(tr('Textkopie der ungespeicherten Notiz'))
         if pilot_connection is not None and session.binding.app=='compose':self.copy.hide()
         layout.addStretch();self.stack.addWidget(self.status_page)
-        self.timer = QTimer(self);self.timer.setInterval(2000);self.timer.timeout.connect(self.verify)
+        self.timer = QTimer(self);self.timer.timeout.connect(self.verify)
         if not WEBENGINE:
             self.status.setText(tr('Qt WebEngine fehlt. Diese Serveransicht ist nicht verfügbar.'))
             self.retry.setEnabled(False);return
@@ -426,7 +422,7 @@ class ServerAppWindow(QMainWindow):
         else:self.page.permissionRequested.connect(lambda permission:permission.deny())
         self.page.fileSystemAccessRequested.connect(lambda request:request.reject())
         self.page.certificateError.connect(self._certificate)
-        self.page.renderProcessTerminated.connect(lambda *_:self.block('renderer'))
+        self.page.renderProcessTerminated.connect(self._renderer_gone)
         self.page.loadingChanged.connect(self._load_status)
         self.profile.cookieStore().cookieAdded.connect(lambda c,p=self.profile:self._cookie_added(p,c))
         self.profile.cookieStore().cookieRemoved.connect(lambda c,p=self.profile:self._cookie_removed(p,c))
@@ -647,7 +643,6 @@ class ServerAppWindow(QMainWindow):
         session = self.session
         session_generation = session._generation
         role = None
-        patient = self._meeting
 
         def display_role(value):
             nonlocal role
@@ -658,7 +653,7 @@ class ServerAppWindow(QMainWindow):
             if reconnect and not session.has_cookie and not session.can_renew:
                 session.connect()
             else:
-                session.check(display_role=display_role if dialog is not None else None, patient=patient)
+                session.check(display_role=display_role if dialog is not None else None)
             if connection is not None and _connection()[1]!=connection:raise SessionError('connection')
         worker = Call(check,self);self._worker = worker
         def finished():
@@ -686,15 +681,15 @@ class ServerAppWindow(QMainWindow):
         self.retry.setEnabled(True)
         if not worker.ok or not self.session.usable:self.block(self.session.state);return
         if self._meeting and self._loaded:self._ask_meeting_over()
-        if self.session.missed:return  # tolerated in a meeting: the page stays, and nothing counts as proven
+        if self.session.missed:return  # a tolerated failure: the page stays, and nothing counts as proven
         self._show_seat_hint()
         if self._loaded:
             if not self._cookie_valid():self.block('cookie');return
             self._live=True;self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
-            self._queue_theme(reveal=True);self.timer.start()
+            self._queue_theme(reveal=True);self.timer.start(POLL_MS)
             if ready is not None:ready()
             return
-        self.timer.start()
+        self.timer.start(POLL_MS)
         if self._live:return
         cookies = QNetworkCookie.parseCookies(self.session.web_cookie())
         if len(cookies)!=1 or cookies[0].sameSitePolicy()!=QNetworkCookie.SameSite.Strict:self.block('cookie');return
@@ -751,6 +746,8 @@ class ServerAppWindow(QMainWindow):
     def _load_status(self, info):
         status=info.status()
         if status==QWebEngineLoadingInfo.LoadStatus.LoadStartedStatus:return
+        # A document that failed leaves nothing of the app behind: the next good read loads it anew.
+        if status==QWebEngineLoadingInfo.LoadStatus.LoadFailedStatus:self._loaded=False
         cancelled=self._cancelled_link;self._cancelled_link=None
         if (self._binding.app=='chat' and status==QWebEngineLoadingInfo.LoadStatus.LoadSucceededStatus
                 and self._binding.resource(info.url().toString())):
@@ -766,6 +763,12 @@ class ServerAppWindow(QMainWindow):
         if self._disposed or not self._live or not self.session.usable:return
         if not ok:self.block('load');return
         self._loaded = True;self.start_url=None;self._queue_theme(reveal=True)
+
+    def _renderer_gone(self, *_):
+        # A page the window drops itself (Audio, Vault, a meeting) ends its renderer too: that is no crash, and it
+        # must not end the attempts of the locked window.
+        if self.page is not None and self.page.lifecycleState()!=QWebEnginePage.LifecycleState.Discarded:
+            self.block('renderer')
 
     def _certificate(self, error):
         error.rejectCertificate();self.block('tls')
@@ -827,7 +830,7 @@ class ServerAppWindow(QMainWindow):
         def ready():
             try:self._import_gui(lease);callback()
             except Exception:self._invalidate_import('unavailable',lease)
-        self.verify(ready=ready)
+        self.verify(ready=ready,failed=lambda:self._invalidate_import('unavailable',lease))
 
     def _lumen_file_import(self,token=None):
         """Native-only entry point; no renderer object, menu or launcher registration."""
@@ -916,11 +919,18 @@ class ServerAppWindow(QMainWindow):
         for granted in self._granted:granted.reset()
         self._granted=[]
         self.stack.setCurrentWidget(self.status_page);self.retry.setEnabled(True)
+        # A lock for want of a connection opens by itself: the same read, in calm intervals, for as long as the session
+        # can be renewed. Refused access, another account and a disconnected device end that; what the page itself
+        # refuses (cookie, certificate, crashed renderer) waits for the person.
+        trying=reason in ('offline','expired','load') and self.session.can_renew and not self._disconnected()
+        if trying:self.timer.start(RETRY_MS)
         if self._disconnected():
             text=tr('Dieses Gerät wurde vom Server getrennt. Eingaben werden nicht erneut gesendet. '
                     'Verbinde es neu und öffne die App noch einmal.')
         elif self.session.uncertain:
             text=tr('Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.')
+        # A refused navigation is a 'load' lock too: only a failed read after it proves that the connection is missing.
+        elif trying and reason!='load':text=tr('Keine Verbindung zum Server. Lumen versucht es selbst weiter.')
         else:text=tr('App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.')
         self.status.setText(text)
         if self._binding.app=='vault' or self._meeting:

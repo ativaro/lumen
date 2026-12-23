@@ -1400,7 +1400,10 @@ pub(crate) async fn run(
                 None => {
                     let mut end = json!({"event": "end", "ok": true, "answer": answer, "status": t.tr("Bereit")});
                     if let Some(memory) = memory.as_ref().filter(|m| {
-                        m.enabled && !mode.proposal() && !mode.screen() && !mode.flag("background")
+                        m.can_learn_locally()
+                            && !mode.proposal()
+                            && !mode.screen()
+                            && !mode.flag("background")
                     }) {
                         // The view asks `memory.learn` for this message.
                         engines.learning.keep(learned(

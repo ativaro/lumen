@@ -171,8 +171,13 @@ class Binding:
         except (ValueError,TypeError,AttributeError):return False
 
 
+def standby_clock():
+    """Seconds that also count while the computer sleeps: the Server's session runs on then, `time.monotonic` does not."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class AppSession:
-    def __init__(self, config, binding, *, now=None, clock=time.monotonic):
+    def __init__(self, config, binding, *, now=None, clock=standby_clock):
         if (origin(config.get('server')) != binding.origin or config.get('device_id') != binding.device
                 or not isinstance(config.get('token'), str) or not config['token']
                 or len(config['token']) > 200 or any(not 33 <= ord(c) <= 126 for c in config['token'])):
@@ -185,7 +190,6 @@ class AppSession:
         self._csrf = ''
         self._deadline = 0
         self._draft = ''
-        self._write_seen = False
         self._generation = 0
         self.missed = 0  # failed reads of the session since the last good one
         self.uncertain = False
@@ -218,8 +222,9 @@ class AppSession:
     def _ttl(self, value, maximum):
         try:
             ttl = (datetime.fromisoformat(value.replace('Z', '+00:00')) - self._now()).total_seconds()
-            if not 0 < ttl <= maximum:raise ValueError
-            return ttl
+            # Right after standby the clock can be a little behind the Server's: never use more than it may give.
+            if not 0 < ttl <= maximum + 60:raise ValueError
+            return min(ttl, maximum)
         except (TypeError, ValueError, AttributeError):
             raise SessionError('expired') from None
 
@@ -251,7 +256,6 @@ class AppSession:
         if not self.check() or not self.usable:raise SessionError(self.state)
         generation=self._generation
         writing=body is not None
-        if writing:self.observe_write()
         try:
             result,_=self._http(path,body,max_bytes=max_bytes)
         except urllib.error.HTTPError as error:
@@ -336,11 +340,12 @@ class AppSession:
         area = APPS[self.binding.app][1]
         return rights == [area] or (self.binding.app == 'chat' and isinstance(rights, list) and area in rights)
 
-    def check(self, *, display_role=None, patient=False):
-        """`patient`, for a window in a meeting: a ready session outlives two failed reads in a row."""
+    def check(self, *, display_role=None):
         if not self._cookie:
             self.close('expired'); return False
         try:
+            # Note a deadline that passed (standby) first: noted by a page's request meanwhile, it would void this read.
+            self.usable
             generation = self._generation
             if self.can_renew and self._deadline-self._clock()<=60:
                 renewal = lumen_connect.request(self._config, '/bridge/apps/session-renew',
@@ -366,17 +371,19 @@ class AppSession:
             return generation == self._generation and self.usable
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 410):self.close(self._refused())
-            else:self._miss(patient)
+            else:self._miss()
             e.close()
         except SessionError as e:
             self.close(e.kind)
         except Exception:
-            self._miss(patient)
+            self._miss()
         return False
 
-    def _miss(self, patient):
+    def _miss(self):
+        """One rule for every window: a ready session outlives two failed reads in a row, so that a short drop neither
+        locks a window nor takes a running meeting's page; the third locks, and the window then keeps trying."""
         self.missed += 1
-        if not (patient and self.state=='ready' and self.missed<3):self.suspend('offline')
+        if not (self.state=='ready' and self.missed<3):self.suspend('offline')
 
     def _refused(self):
         """What a refused session means. Only a 401 on the device key says that the Server no longer knows this
@@ -392,16 +399,8 @@ class AppSession:
         if not self.usable:raise SessionError(self.state)
         return b'lumen_session=' + self._cookie + b'; Path=/; Secure; HttpOnly; SameSite=Strict'
 
-    def observe_write(self):
-        # Chat & Meet sends every message under a key the Server knows again (`client_key`): what its page sends
-        # once more after a broken connection arrives once, so the window need not stay locked.
-        if self.binding.app=='chat':return
-        self._write_seen = True
-        if self.state != 'ready':self.uncertain = True;self.state = 'uncertain'
-
     def suspend(self, reason='offline'):
         self._generation += 1
-        self.uncertain = self.uncertain or self._write_seen
         # A withdrawn device stays one: neither a later event nor an unconfirmed write hides it.
         if self.state == 'revoked':reason = 'revoked'
         self.state = reason if reason in ('identity','revoked') else 'uncertain' if self.uncertain else reason

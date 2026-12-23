@@ -9,17 +9,26 @@ from appearance import apply_design
 from tools_ui import button
 
 
+def desktop_test_app(cls, appearance=None):
+    """Match desktop icon lookup when another suite already owns QApplication."""
+    app = QApplication.instance()
+    if app is None:
+        from app import create_app
+        return create_app(appearance)
+    paths = QIcon.themeSearchPaths()
+    cls.addClassCleanup(QIcon.setThemeName, QIcon.themeName())
+    cls.addClassCleanup(QIcon.setThemeSearchPaths, paths)
+    icons = [str(Path(path) / 'icons') for path in
+             QStandardPaths.standardLocations(QStandardPaths.GenericDataLocation)]
+    QIcon.setThemeSearchPaths(list(dict.fromkeys(icons + paths)))
+    QIcon.setThemeName('breeze-dark')
+    return app
+
+
 class ButtonIconTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from app import create_app
-        cls.app = QApplication.instance() or create_app('graphite')
-        # An earlier test may have created a bare application without the icon theme.
-        paths, theme = QIcon.themeSearchPaths(), QIcon.themeName()
-        QIcon.setThemeSearchPaths([str(Path(path) / 'icons') for path in
-                                   QStandardPaths.standardLocations(QStandardPaths.GenericDataLocation)] + paths)
-        QIcon.setThemeName('breeze-dark')
-        cls.addClassCleanup(QIcon.setThemeName, theme); cls.addClassCleanup(QIcon.setThemeSearchPaths, paths)
+        cls.app = desktop_test_app(cls, 'graphite')
 
     def colors(self, icon, mode=QIcon.Normal):
         image = icon.pixmap(24, 24, mode).toImage()

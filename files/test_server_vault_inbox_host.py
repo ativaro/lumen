@@ -302,34 +302,29 @@ class VaultInboxHostTest(PrivateHostFixture):
             self.assertEqual(self.answered(window, self.origin+'/', requested), (0, 1), requested)
         self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Discarded)
 
-    def test_chat_comes_back_after_a_broken_connection_that_followed_a_message(self):
-        window = self.import_window(drive=False, pilot=True, app='chat')
-        self.js(window, "fetch('/api/chats/73000000-0000-4000-8000-0000000000c1/messages',{method:'POST',body:'{}'})"
-                        ".finally(()=>window.sent=true)")
-        self.wait(lambda: self.js(window, 'window.sent'), timeout=5000)
-        window.block('offline')
-        self.assertFalse(window.session.uncertain)
-        window.retry.click()
-        self.wait(lambda: window._live and window._loaded and window.stack.currentWidget() is window.view)
+    def test_every_window_is_locked_only_by_the_third_failed_read(self):
+        """One rule, in a meeting or not: a short drop neither locks a window nor takes a meeting's page."""
+        for app in ('chat', 'compose'):
+            with self.subTest(app=app):
+                type(self).me_status = None
+                window = self.import_window(drive=False, pilot=True, app=app)
+                proven = []
 
-    def test_chat_meeting_is_locked_only_by_the_third_failed_read(self):
-        window = self.import_window(drive=False, pilot=True, app='chat')
-        proven = []
+                def read(status):
+                    type(self).me_status = status
+                    window.verify(ready=lambda: proven.append(status))
+                    self.wait(lambda: window._worker is None)
+                    window.timer.stop()  # every read of this test is one it asked for
 
-        def read(status):
-            type(self).me_status = status
-            window.verify(ready=lambda: proven.append(status))
-            self.wait(lambda: window._worker is None)
-
-        window._meeting = True
-        for status in (502, 502, None, 502, 502):
-            read(status)
-            self.assertTrue(window._live and window.session.usable, status)
-            self.assertIs(window.stack.currentWidget(), window.view)
-        self.assertEqual(proven, [None])  # a tolerated failure proves nothing
-        read(502)
-        self.assertFalse(window._live)
-        self.assertIs(window.stack.currentWidget(), window.status_page)
+                for status in (502, 502, None, 502, 502):
+                    read(status)
+                    self.assertTrue(window._live and window.session.usable, status)
+                    self.assertIs(window.stack.currentWidget(), window.view)
+                self.assertEqual(proven, [None])  # a tolerated failure proves nothing
+                read(502)
+                self.assertFalse(window._live)
+                self.assertIs(window.stack.currentWidget(), window.status_page)
+                window.timer.stop()
 
     def test_chat_says_that_the_device_was_disconnected(self):
         window = self.import_window(drive=False, pilot=True, app='chat')

@@ -7,17 +7,25 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: lumen-document <command> ...
   office <file> [--label German=Translation]...   Office file as reading HTML (JSON)
   office-text <file> <.suffix>                    plain text of an Office file
-  blocks <format> <scratch> [<first page>]        text blocks of the document on standard input (JSON lines)
+  blocks <format> <scratch> [<first page>]        read the document on standard input (JSON lines): paragraphs,
+                                                  rows, cells as Blatt!B2 (.xlsx) or Blatt!R2C4 (.ods)
   view <pdf|image> <scratch> <page>               picture of a page
   replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
                                                   replace text in .docx and .odt files; per file: vorher, ersetzt, danach
+  replace <file>... --cell <Blatt!Zelle> --text|--number|--formula <value> [--count-only]
+                                                  change cells in .xlsx and .ods files; per cell: vorher, ersetzt, danach
+  create <file.xlsx|.ods>                         new spreadsheet from JSON on standard input; never overwrites
   pdf-info <file> | pdf-words <file> <first page> <count> | pdf-render <file> <page> <scale> <png>
   pdf-reader <file> metadata | page <index>       what the Reader asks
   pdf-cli text|info|render <file> [options]       text, information or a page of a PDF
   pdf-export | pdf-translate                      PDF writing, JSON request on standard input
   index | search                                  knowledge index and search, JSON request on standard input
   zip create NEW-FILE INPUT... | list FILE | extract FILE STAMP NEW-DIRECTORY INDEX...
-Run `lumen-document replace --help` for the details of replace.";
+
+Documents and spreadsheets (FILE is the path; blocks wants an empty folder for its temporary files):
+  read     lumen-document blocks xlsx \"$(mktemp -d)\" < FILE      (formats: docx odt xlsx ods pptx odp pdf text image)
+  change   lumen-document replace FILE --cell 'Blatt!B2' --number 12.5        details: replace --help
+  create   lumen-document create FILE < table.json                 format and example: create --help";
 
 fn json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -457,6 +465,9 @@ fn main() -> ExitCode {
     }
     if args.first().is_some_and(|s| s == "replace") {
         return lumen_document::replace::command(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "create") {
+        return lumen_document::create::command(&args[1..]);
     }
     if args.first().is_some_and(|s| s == "zip") {
         return match archive::run(&args[1..]) {

@@ -1,12 +1,4 @@
 {
-  "Server-Lernstatus nicht verfügbar · nichts automatisch wiederholt": "Server learning status unavailable · no automatic retry",
-  "Lumen prüft deine Aussage auf dem Server …": "Lumen is reviewing your statement on the server …",
-  "Lernprüfung auf dem Server noch offen · im Server-Gedächtnis überprüfbar": "Server learning is still pending · check Server Memory for the result",
-  "{0} Erinnerungen auf dem Server gespeichert": "{0} memories saved on the server",
-  "{0} Gedächtnisvorschläge warten im Server-Gedächtnis": "{0} memory suggestions await review in Server Memory",
-  "Lernen im Serverkonto ausgeschaltet · nichts übertragen": "Account learning is disabled · nothing transferred",
-  "Nur lokales Modell erlaubt · nichts zum Server-Lernen übertragen": "Local models only · nothing transferred for server learning",
-  "Lernfreigabe geändert oder Lernen fehlgeschlagen · nichts automatisch wiederholt": "Learning consent changed or learning failed · no automatic retry",
   "Konto-Persona nicht erreichbar · Lumen verwendet den Standardstil": "Account persona unavailable · Lumen is using the default style",
   "Persona- oder Serverbindung geändert. Bitte erneut senden.": "Persona or server binding changed. Please send again.",
   "Persona- oder Serverbindung nicht lesbar. Bitte Einstellungen prüfen.": "Persona or server binding unavailable. Please check settings.",
@@ -17,8 +9,8 @@
   "Lokale Persönlichkeit übernehmen": "Apply local personality",
   "Kontovorgabe verwenden": "Use account default",
   "Die Konto-Persona konnte nicht geöffnet werden.": "The account persona could not be opened.",
-  "Mit Serververbindung gelten Gedächtnis, Lernfreigabe, Übernahme und KI-Anbieter deines Serverkontos. „Gedächtnis verwenden“ und „Aus Gesprächen lernen“ können den Zugriff auf diesem Desktop zusätzlich ausschalten. Die beiden weiteren Optionen gelten für den lokalen Offlinebetrieb.": "When connected, memory, learning consent, automatic saving and the AI provider follow your server account. Use memory and Learn from conversations can additionally disable access on this desktop. The other two options apply to local offline use.",
-  "Beim Server-Lernen werden nur neue Aussagen und die vorherige Antwort übertragen; vorhandene lokale Erinnerungen bleiben lokal. Bei „nur lokales Modell“ wird nichts zum Server-Lernen übertragen.": "Server learning transfers only new statements and the previous answer; existing local memories stay local. Local models only prevents transfer for server learning.",
+  "Ohne Serverkopplung kann Lumen auf diesem Gerät aus Gesprächen lernen, wenn du es hier einschaltest.": "Without a paired server, Lumen can learn from conversations on this device if you enable it here.",
+  "Mit Serverkopplung kann „Dieses Gerät“ freigegebene Erinnerungen lesen. Es lernt aus diesen Gesprächen nichts automatisch. Für Gespräche auf dem Server gelten deine Kontoeinstellungen.": "With a paired server, “This device” can read memories you allow it to use. It does not learn automatically from these conversations. Your account settings apply to conversations on the server.",
   "Gemeinsames Gedächtnis und Lernfreigabe öffnen …": "Open shared memory and learning consent …",
   "Lokalen Offlinebestand abgleichen …": "Synchronize local offline memory …"
 }

@@ -1,6 +1,8 @@
 //! Lumen's own document reader. No Qt, no server and no office suite.
 pub mod blocks;
 pub mod calculator;
+pub mod cells;
+pub mod create;
 pub mod json;
 pub mod office;
 pub mod pdf;

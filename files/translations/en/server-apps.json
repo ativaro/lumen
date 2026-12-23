@@ -238,6 +238,7 @@
   "Lumen Drive · Ergebnisfreigabe wird geprüft …": "Lumen Drive · Checking result permission …",
   "Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.": "Write confirmation unclear. Nothing is sent again; check the task on the server first.",
   "App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.": "App session unavailable. Entries are not sent again.",
+  "Keine Verbindung zum Server. Lumen versucht es selbst weiter.": "No connection to the server. Lumen keeps trying on its own.",
   "Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.": "Discard unsaved note changes and close? Content that is already saved stays on the server.",
   "Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.": "Discard unsent entries and close? A server task may keep running.",
   "Die Lumen-App-Sitzung ist nicht verfügbar.": "The Lumen app session is unavailable.",

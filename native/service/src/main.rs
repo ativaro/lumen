@@ -672,15 +672,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if let [option] = arguments.as_slice()
+    if let [option, rest @ ..] = arguments.as_slice()
         && option == "engine-package"
     {
         let env = ["HOME", "XDG_DATA_HOME", "LUMEN_OPENCODE_BIN"]
             .into_iter()
             .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
             .collect();
-        println!("{}", engine::package(&env));
-        return ExitCode::SUCCESS;
+        return match rest {
+            [] => {
+                println!("{}", engine::package(&env));
+                ExitCode::SUCCESS
+            }
+            [action, folder] if action == "stage" => report(
+                engine::stage_install(&env, Path::new(folder), std::io::stdin())
+                    .map_err(|err| err.to_string()),
+            ),
+            _ => ExitCode::FAILURE,
+        };
     }
     if let [command, rest @ ..] = &arguments[..]
         && command == "engine-auth"

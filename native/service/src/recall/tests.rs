@@ -2,7 +2,8 @@
 //! `measure/memory/make_golden.py` of the R10 measurements; `LUMEN_MEMORY_GOLDEN` names another
 //! corpus): each step's answer or refusal, the server requests and searches it made, the calls of the
 //! clock and the identifiers, and afterwards the Store rows, files with their modes, history rows and
-//! index rows must be the Python code's, byte for byte.
+//! index rows must match the recorded contract. Retired account-learning requests must fail
+//! without server calls, even if the fixture still advertises the old service.
 use super::*;
 use crate::learning;
 use std::cell::RefCell;
@@ -1218,6 +1219,53 @@ fn an_edit_or_a_revocation_during_the_search_is_never_returned_as_current() {
         for source in list(&or(&result, "notes", Py::None)) {
             assert!(context.contains(s(source, "id")) && context.contains(s(source, "revision")));
         }
+    });
+}
+
+#[test]
+fn device_learning_requires_local_memory_even_if_the_account_allows_learning() {
+    let f = Fixture::new("device-learning");
+    let root = f.base.join("config");
+    let directory = f.base.to_str().unwrap();
+    let turn =
+        |ctx: &Ctx| for_turn(&f.store, ctx, "", "Sprache", directory, &|_, _, _| {}).unwrap();
+    f.with(&plain, |ctx| {
+        let memory = Memory::open(&f.store, ctx).unwrap();
+        memory.configure(false, false, None, None, None).unwrap();
+        assert!(!turn(ctx).can_learn_locally());
+        memory.configure(true, true, None, None, None).unwrap();
+        assert!(turn(ctx).can_learn_locally());
+
+        let corpus = golden();
+        let case = list(get(&corpus, "cases").unwrap())
+            .iter()
+            .find(|c| s(c, "name").starts_with("account memory:"))
+            .unwrap();
+        let steps = list(get(case, "steps").unwrap());
+        let setup = |key| {
+            steps
+                .iter()
+                .find_map(|step| get(step, key))
+                .unwrap()
+                .clone()
+        };
+        write_pairing(&root, &setup("config"));
+        // The unreachable server must not turn an account conversation into a local one.
+        let offline = turn(ctx);
+        assert!(offline.enabled);
+        assert!(!offline.can_learn_locally());
+        let answers = RefCell::new(setup("answers"));
+        let server =
+            |_: &Pairing, path: &str, _: Option<&Py>, _: u64| scripted(&answers, path, &root);
+        let paired = turn(&Ctx {
+            server: &server,
+            ..*ctx
+        });
+        assert_eq!(paired.account_enabled, Some(true));
+        assert!(paired.block.contains("Konto-Erinnerung"));
+        assert!(!paired.can_learn_locally());
+        write_pairing(&root, &Py::None);
+        assert!(turn(ctx).can_learn_locally());
     });
 }
 

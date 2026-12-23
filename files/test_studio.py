@@ -12,15 +12,15 @@ from PySide6.QtCore import QSettings, Qt, QCoreApplication, QEvent
 from PySide6.QtGui import QImage, QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
+from lumen_i18n import language
 
 
 class StudioTest(unittest.TestCase):
     conversation_focus = False
     @classmethod
     def setUpClass(cls):
-        from app import create_app
-        from PySide6.QtWidgets import QApplication
-        cls.app = QApplication.instance() or create_app()
+        from test_button_icons import desktop_test_app
+        cls.app = desktop_test_app(cls)
         path = Path(__file__).resolve().parents[1] / 'agent-app/main.py'
         spec = importlib.util.spec_from_file_location('studio_test_main', path)
         cls.desktop = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.desktop)
@@ -293,9 +293,16 @@ class StudioTest(unittest.TestCase):
         from appearance import apply_design
         chat, space, surface = self.window.chat, self.window.task_controller, self.window.studio
         chat.mode.setCurrentIndex(chat.mode.findData('build'))
-        chat.dont_ask.setChecked(True); self.assertEqual(chat.mode_hint.text(), 'Automatisch erlauben')
-        chat.dont_ask.setChecked(False); self.assertEqual(chat.mode_hint.text(), 'Mit Rückfragen')
-        chat.mode.setCurrentIndex(chat.mode.findData('plan')); self.assertEqual(chat.mode_hint.text(), 'Nur lesen')
+        automatic, ask, read = {
+            'de': ('Automatisch erlauben', 'Mit Rückfragen', 'Nur lesen'),
+            'en': ('Allow automatically', 'Ask first', 'Read only'),
+        }[language()]
+        chat.dont_ask.setChecked(True)
+        self.assertEqual(chat.mode_hint.text(), automatic)
+        chat.dont_ask.setChecked(False)
+        self.assertEqual(chat.mode_hint.text(), ask)
+        chat.mode.setCurrentIndex(chat.mode.findData('plan'))
+        self.assertEqual(chat.mode_hint.text(), read)
         for theme in ('graphite', 'atelier', 'midnight', 'glass'):
             apply_design(self.app, theme); QTest.qWait(30)
             for widget in (chat, surface, self.window.context_bar, space.tasks_page):
@@ -386,7 +393,12 @@ class StudioTest(unittest.TestCase):
         backend.messagesChanged.emit(backend.messages)
         self.assertIn('PERMISSION DENIED', stream.toPlainText())
         backend.execution = 'server'; backend.statusChanged.emit('Server')
-        self.assertNotIn('PERMISSION DENIED', stream.toPlainText()); self.assertIn('Server', stream.toPlainText())
+        self.assertNotIn('PERMISSION DENIED', stream.toPlainText())
+        expected = {
+            'de': 'Der Server stellt hier keinen Live-Modellverlauf bereit.',
+            'en': 'The server does not provide a live model trace here.',
+        }[language()]
+        self.assertEqual(stream.toPlainText().strip(), expected)
         backend.execution = 'local'; backend.new_conversation()
         self.assertNotIn('PERMISSION DENIED', stream.toPlainText())
 

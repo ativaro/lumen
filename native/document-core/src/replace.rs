@@ -1,5 +1,6 @@
 //! `lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`
 //! changes text in `.docx` and `.odt` files and says in its result what it found, changed and finds now.
+//! `--cell` changes cells of `.xlsx` and `.ods` files (`cells.rs`); both write their files here.
 //!
 //! The search runs over the text of a paragraph as a person reads it, not over the XML: a search that
 //! Word or LibreOffice has split over several runs or spans is found, a tab or a run of spaces counts as
@@ -19,6 +20,7 @@ use roxmltree::{Document, Node};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
 
+use crate::cells::{self, Cell, Value};
 use crate::office::Pack;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -31,15 +33,16 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const MOST_SPACES: usize = 100_000;
 
 type Outcome<T> = Result<T, String>;
-type Edit = (Range<usize>, String);
+pub(crate) type Edit = (Range<usize>, String);
 
-pub const USAGE: &str = "usage: lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]";
+pub const USAGE: &str = "usage: lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
+       lumen-document replace <file>... --cell <Blatt!Zelle> (--text|--number|--formula) <value> [--cell ...] [--count-only]";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Flavor {
-    /// `.docx`
+pub(crate) enum Flavor {
+    /// `.docx`, and `.xlsx` for the archive: Office Open XML.
     Word,
-    /// `.odt`
+    /// `.odt`, and `.ods` for the archive: OpenDocument.
     Open,
 }
 
@@ -97,7 +100,7 @@ fn is_paragraph(node: Node, flavor: Flavor) -> bool {
 }
 
 /// The byte of the `>` that ends the start tag of the element at `from`.
-fn tag_end(src: &str, from: usize) -> Option<usize> {
+pub(crate) fn tag_end(src: &str, from: usize) -> Option<usize> {
     let mut quote = None;
     for (at, byte) in src.bytes().enumerate().skip(from) {
         match (quote, byte) {
@@ -304,7 +307,7 @@ impl Paragraph {
     }
 }
 
-fn escape_into(out: &mut String, c: char) {
+pub(crate) fn escape_into(out: &mut String, c: char) {
     match c {
         '&' => out.push_str("&amp;"),
         '<' => out.push_str("&lt;"),
@@ -315,7 +318,11 @@ fn escape_into(out: &mut String, c: char) {
 }
 
 /// The replacement as XML. In an OpenDocument paragraph a run of spaces is one space and a `text:s`.
-fn raw_replacement(replacement: &str, flavor: Flavor, prefix: Option<&str>) -> Outcome<String> {
+pub(crate) fn raw_replacement(
+    replacement: &str,
+    flavor: Flavor,
+    prefix: Option<&str>,
+) -> Outcome<String> {
     let mut out = String::new();
     let mut chars = replacement.chars().peekable();
     while let Some(c) = chars.next() {
@@ -336,7 +343,7 @@ fn raw_replacement(replacement: &str, flavor: Flavor, prefix: Option<&str>) -> O
     Ok(out)
 }
 
-fn apply(src: &str, mut edits: Vec<Edit>) -> Outcome<String> {
+pub(crate) fn apply(src: &str, mut edits: Vec<Edit>) -> Outcome<String> {
     edits.sort_by_key(|(range, _)| (range.start, range.end));
     let (mut out, mut at) = (String::with_capacity(src.len()), 0);
     for (range, text) in &edits {
@@ -398,7 +405,7 @@ fn flavor_of(path: &Path) -> Outcome<Flavor> {
     {
         Some("docx") => Ok(Flavor::Word),
         Some("odt") => Ok(Flavor::Open),
-        _ => Err("Nicht unterstützt: geändert werden nur .docx- und .odt-Dateien.".into()),
+        _ => Err("Nicht unterstützt: --search/--replace ändert nur .docx- und .odt-Dateien; Zellen in .xlsx und .ods ändert --cell.".into()),
     }
 }
 
@@ -445,7 +452,7 @@ fn read_entry(archive: &mut ZipArchive<File>, name: &str) -> Outcome<Vec<u8>> {
 }
 
 /// An XML part as text. Its byte order mark is returned apart, so that it can be put back.
-fn read_part(archive: &mut ZipArchive<File>, name: &str) -> Outcome<(bool, String)> {
+pub(crate) fn read_part(archive: &mut ZipArchive<File>, name: &str) -> Outcome<(bool, String)> {
     let text = String::from_utf8(read_entry(archive, name)?)
         .map_err(|_| format!("Der Teil {name} ist nicht UTF-8."))?;
     let (bom, text) = match text.strip_prefix('\u{feff}') {
@@ -466,7 +473,7 @@ fn read_part(archive: &mut ZipArchive<File>, name: &str) -> Outcome<(bool, Strin
 }
 
 /// Why a package may not be changed, or `None`: signatures, macros and encryption would break.
-fn refusal(
+pub(crate) fn refusal(
     archive: &mut ZipArchive<File>,
     flavor: Flavor,
     names: &[String],
@@ -492,14 +499,19 @@ fn refusal(
     })
 }
 
-struct Opened {
-    flavor: Flavor,
-    archive: ZipArchive<File>,
-    names: Vec<String>,
+pub(crate) struct Opened {
+    pub(crate) flavor: Flavor,
+    pub(crate) archive: ZipArchive<File>,
+    pub(crate) names: Vec<String>,
 }
 
-fn open(path: &Path) -> Outcome<Opened> {
-    let flavor = flavor_of(path)?;
+#[cfg(test)]
+thread_local! {
+    /// Test seam: what another program does to the file while it is being read.
+    static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn open(path: &Path, flavor: Flavor) -> Outcome<Opened> {
     let meta = fs::symlink_metadata(path)
         .map_err(|_| "Die Datei ist nicht vorhanden oder nicht lesbar.")?;
     if meta.file_type().is_symlink() {
@@ -522,6 +534,10 @@ fn open(path: &Path) -> Outcome<Opened> {
         .map_err(|_| "Geschützte oder beschädigte Office-Datei.".to_string())?;
     if let Some(bad) = names.iter().find(|n| unsafe_name(n)) {
         return Err(format!("Unsicherer Pfad im Archiv: {bad}"));
+    }
+    #[cfg(test)]
+    if let Some(act) = MEANWHILE.take() {
+        act(path);
     }
     Ok(Opened {
         flavor,
@@ -559,9 +575,9 @@ fn scan(
     Ok((hits, changed))
 }
 
-struct Temporary {
-    path: PathBuf,
-    kept: bool,
+pub(crate) struct Temporary {
+    pub(crate) path: PathBuf,
+    pub(crate) kept: bool,
 }
 
 impl Drop for Temporary {
@@ -572,10 +588,11 @@ impl Drop for Temporary {
     }
 }
 
-/// The package with these parts replaced and everything else copied as it is.
+/// The package with these parts replaced or left out and everything else copied as it is.
 fn write_copy(
     source: &mut ZipArchive<File>,
     changed: &HashMap<String, Vec<u8>>,
+    removed: &[&str],
     target: File,
 ) -> Outcome<File> {
     let failed =
@@ -587,6 +604,9 @@ fn write_copy(
     for index in 0..source.len() {
         let entry = source.by_index_raw(index).map_err(failed)?;
         let name = entry.name().map_err(failed)?.into_owned();
+        if removed.contains(&name.as_str()) {
+            continue;
+        }
         match changed.get(&name) {
             Some(bytes) => {
                 let mut options =
@@ -614,6 +634,7 @@ fn check_copy(
     original: &mut ZipArchive<File>,
     copy: &Path,
     changed: &HashMap<String, Vec<u8>>,
+    removed: &[&str],
 ) -> Outcome<()> {
     let broken = |what: &str| {
         format!(
@@ -622,13 +643,20 @@ fn check_copy(
     };
     let mut written = ZipArchive::new(File::open(copy).map_err(|_| broken("nicht lesbar"))?)
         .map_err(|_| broken("Archiv"))?;
-    if written.len() != original.len() {
-        return Err(broken("Zahl der Einträge"));
-    }
-    for index in 0..written.len() {
+    let mut kept = Vec::new();
+    for index in 0..original.len() {
         let old = original
             .by_index_raw(index)
             .map_err(|_| broken("Eintrag"))?;
+        if !old.name().is_ok_and(|name| removed.contains(&&*name)) {
+            kept.push(index);
+        }
+    }
+    if written.len() != kept.len() {
+        return Err(broken("Zahl der Einträge"));
+    }
+    for (index, from) in kept.into_iter().enumerate() {
+        let old = original.by_index_raw(from).map_err(|_| broken("Eintrag"))?;
         let (old_name, old_crc, old_size, old_method) = (
             old.name().map(|n| n.into_owned()),
             old.crc32(),
@@ -653,7 +681,17 @@ fn check_copy(
     Ok(())
 }
 
-fn stamp(meta: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
+pub(crate) type Stamp = (u64, u64, u64, i64, i64);
+
+/// What the file at `path` is now. Taken before it is read, so that `save` notices whatever changed it
+/// from then on; a link is refused by `open`.
+pub(crate) fn stamp_of(path: &Path) -> Outcome<Stamp> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| "Die Datei ist nicht vorhanden oder nicht lesbar.")?;
+    Ok(stamp(&meta))
+}
+
+fn stamp(meta: &fs::Metadata) -> Stamp {
     (
         meta.dev(),
         meta.ino(),
@@ -663,22 +701,16 @@ fn stamp(meta: &fs::Metadata) -> (u64, u64, u64, i64, i64) {
     )
 }
 
-/// One file: with `count_only` only the hits; otherwise the hits are replaced, the copy is checked
-/// and renamed over the file, and the hits are counted again in what was written.
-pub fn process(path: &Path, request: &Request, count_only: bool) -> Outcome<Report> {
-    let mut opened = open(path)?;
-    let first = stamp(&fs::metadata(path).map_err(|_| "Die Datei ist nicht lesbar.")?);
-    if !count_only && let Some(why) = refusal(&mut opened.archive, opened.flavor, &opened.names)? {
-        return Err(format!("{why} Eine Änderung würde sie beschädigen."));
-    }
-    let (before, changed) = scan(&mut opened, request, !count_only)?;
-    if count_only || before == 0 {
-        return Ok(Report {
-            before,
-            replaced: 0,
-            after: if count_only { 0 } else { before },
-        });
-    }
+/// Writes the package with these parts changed or left out beside the file, has `read_back` read what
+/// was written, and only then renames it over the file, which must still be what `first` saw.
+pub(crate) fn save<T>(
+    path: &Path,
+    opened: &mut Opened,
+    first: Stamp,
+    changed: &HashMap<String, Vec<u8>>,
+    removed: &[&str],
+    read_back: impl FnOnce(&Path) -> Outcome<T>,
+) -> Outcome<T> {
     static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let folder = path
         .parent()
@@ -702,15 +734,13 @@ pub fn process(path: &Path, request: &Request, count_only: bool) -> Outcome<Repo
         .mode(0o600)
         .open(&temporary.path)
         .map_err(|e| format!("Neben der Datei kann nichts geschrieben werden: {e}"))?;
-    let target = write_copy(&mut opened.archive, &changed, target)?;
+    let target = write_copy(&mut opened.archive, changed, removed, target)?;
     target
         .sync_all()
         .map_err(|e| format!("Die Kopie konnte nicht gesichert werden: {e}"))?;
     drop(target);
-    check_copy(&mut opened.archive, &temporary.path, &changed)?;
-    // Counted again from what was written, with the same reading.
-    let mut written = open(&temporary.path)?;
-    let (after, _) = scan(&mut written, request, false)?;
+    check_copy(&mut opened.archive, &temporary.path, changed, removed)?;
+    let read = read_back(&temporary.path)?;
     let meta = fs::metadata(path).map_err(|_| "Die Datei ist nicht lesbar.")?;
     if stamp(&meta) != first {
         return Err(
@@ -728,6 +758,30 @@ pub fn process(path: &Path, request: &Request, count_only: bool) -> Outcome<Repo
     if let Ok(directory) = File::open(folder) {
         let _ = directory.sync_all();
     }
+    Ok(read)
+}
+
+/// One file: with `count_only` only the hits; otherwise the hits are replaced, the copy is checked
+/// and renamed over the file, and the hits are counted again in what was written.
+pub fn process(path: &Path, request: &Request, count_only: bool) -> Outcome<Report> {
+    let flavor = flavor_of(path)?;
+    let first = stamp_of(path)?;
+    let mut opened = open(path, flavor)?;
+    if !count_only && let Some(why) = refusal(&mut opened.archive, opened.flavor, &opened.names)? {
+        return Err(format!("{why} Eine Änderung würde sie beschädigen."));
+    }
+    let (before, changed) = scan(&mut opened, request, !count_only)?;
+    if count_only || before == 0 {
+        return Ok(Report {
+            before,
+            replaced: 0,
+            after: if count_only { 0 } else { before },
+        });
+    }
+    // Counted again from what was written, with the same reading.
+    let after = save(path, &mut opened, first, &changed, &[], |copy| {
+        Ok(scan(&mut open(copy, flavor)?, request, false)?.0)
+    })?;
     Ok(Report {
         before,
         replaced: before,
@@ -742,10 +796,60 @@ fn usage(problem: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// `replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`, arguments after `replace`.
+/// The cell mode: every file gets the same cells, each file all of them or none.
+fn change_cells(files: &[&str], wanted: &[Cell], count_only: bool) -> ExitCode {
+    let (mut written, mut errors) = (0, 0);
+    for file in files {
+        match cells::process(Path::new(file), wanted, count_only) {
+            Ok(report) => {
+                for (cell, (before, after)) in wanted.iter().zip(&report.cells) {
+                    let after = after
+                        .as_ref()
+                        .map(|a| format!(" ersetzt=1 danach={a:?}"))
+                        .unwrap_or_default();
+                    written += usize::from(!after.is_empty());
+                    println!("{file}: {}: vorher={before:?}{after}", cell.named);
+                }
+                if let Some(dropped) = report.dropped {
+                    println!(
+                        "{file}: Formelergebnisse entfernt={dropped}; Ergebnisse von Formeln entstehen erst beim Öffnen in einem Tabellenprogramm neu."
+                    );
+                }
+                if report.pivot {
+                    println!(
+                        "{file}: Hinweis: Pivot-Tabellen werden erst beim Aktualisieren im Tabellenprogramm neu berechnet."
+                    );
+                }
+            }
+            Err(message) => {
+                errors += 1;
+                println!("{file}: Fehler: {message} (Datei unverändert)");
+            }
+        }
+    }
+    let changed = if count_only {
+        String::new()
+    } else {
+        format!(" ersetzt={written}")
+    };
+    println!(
+        "Summe: Dateien={} Zellen={}{changed} Fehler={errors}",
+        files.len(),
+        files.len() * wanted.len()
+    );
+    if errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]` or
+/// `replace <file>... --cell <Blatt!Zelle> --text|--number|--formula <value>`, arguments after `replace`.
 pub fn command(args: &[String]) -> ExitCode {
     let (mut files, mut search, mut replacement) = (Vec::new(), None, None);
     let (mut count_only, mut whole_paragraph, mut flags_done) = (false, false, false);
+    let mut wanted: Vec<Cell> = Vec::new();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -753,12 +857,47 @@ pub fn command(args: &[String]) -> ExitCode {
             "--" => flags_done = true,
             "--help" => {
                 println!(
-                    "{USAGE}\n\nPrints per file: vorher=<hits before> ersetzt=<hits replaced> danach=<hits found again in the written file>.\n--count-only changes nothing and prints vorher only. --whole-paragraph matches only a paragraph that is the search (spaces around it do not count).\nFiles: .docx and .odt, named one by one. The search is exact text over the paragraph, also over runs, tabs and spaces; no patterns."
+                    "{USAGE}\n\nText (.docx, .odt): prints per file vorher=<hits before> ersetzt=<hits replaced> danach=<hits found again in the written file>.\n--count-only changes nothing and prints vorher only. --whole-paragraph matches only a paragraph that is the search (spaces around it do not count).\nThe search is exact text over the paragraph, also over runs, tabs and spaces; no patterns.\n\n{}",
+                    cells::HELP
                 );
                 return ExitCode::SUCCESS;
             }
             "--count-only" => count_only = true,
             "--whole-paragraph" => whole_paragraph = true,
+            "--cell" => {
+                let Some(value) = rest.next() else {
+                    return usage("--cell braucht Blatt und Zelle, z. B. Blatt!B2.");
+                };
+                match cells::address(value) {
+                    Some(at) if wanted.iter().any(|cell| cell.at == at) => {
+                        return usage(&format!("Die Zelle {value} ist doppelt genannt."));
+                    }
+                    Some(at) => wanted.push(Cell {
+                        named: value.clone(),
+                        at,
+                        value: None,
+                    }),
+                    None => {
+                        return usage(&format!(
+                            "Keine Zelle: {value}. Erwartet Blatt!B2 oder Blatt!R2C2, wie der Lesebefehl sie nennt."
+                        ));
+                    }
+                }
+            }
+            "--text" | "--number" | "--formula" => {
+                let Some(given) = rest.next() else {
+                    return usage(&format!("{arg} braucht einen Wert."));
+                };
+                let Some(cell) = wanted.last_mut().filter(|cell| cell.value.is_none()) else {
+                    return usage(&format!(
+                        "{arg} gehört hinter ein --cell, je Zelle ein Wert."
+                    ));
+                };
+                match Value::parse(arg, given) {
+                    Ok(value) => cell.value = Some(value),
+                    Err(problem) => return usage(&problem),
+                }
+            }
             "--search" | "--replace" => {
                 let Some(value) = rest.next() else {
                     return usage(&format!("{arg} braucht einen Text."));
@@ -771,6 +910,23 @@ pub fn command(args: &[String]) -> ExitCode {
             }
             other => return usage(&format!("Unbekannte Option {other}.")),
         }
+    }
+    if !wanted.is_empty() {
+        if search.is_some() || replacement.is_some() || whole_paragraph {
+            return usage(
+                "--cell geht nicht zusammen mit --search, --replace oder --whole-paragraph.",
+            );
+        }
+        if !count_only && let Some(cell) = wanted.iter().find(|cell| cell.value.is_none()) {
+            return usage(&format!(
+                "Für {} fehlt --text, --number oder --formula (zum Leeren: --text \"\").",
+                cell.named
+            ));
+        }
+        if files.is_empty() {
+            return usage("Keine Datei genannt.");
+        }
+        return change_cells(&files, &wanted, count_only);
     }
     let Some(search) = search.filter(|s| !s.is_empty()) else {
         return usage("--search fehlt oder ist leer.");
@@ -861,5 +1017,101 @@ pub fn command(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn package(parts: &[(&str, String)]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, xml) in parts {
+            writer
+                .start_file(*name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(xml.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn docx(text: &str) -> Vec<u8> {
+        package(&[(
+            "word/document.xml",
+            format!(
+                "<w:document xmlns:w=\"{W}\"><w:body><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:body></w:document>"
+            ),
+        )])
+    }
+
+    fn xlsx(value: &str) -> Vec<u8> {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let links = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        package(&[
+            (
+                "xl/workbook.xml",
+                format!(
+                    "<workbook xmlns=\"{main}\" xmlns:r=\"{links}\"><sheets><sheet name=\"A\" r:id=\"r1\"/></sheets></workbook>"
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                "<Relationships><Relationship Id=\"r1\" Target=\"sheet.xml\"/></Relationships>"
+                    .into(),
+            ),
+            (
+                "xl/sheet.xml",
+                format!(
+                    "<worksheet xmlns=\"{main}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>{value}</v></c></row></sheetData></worksheet>"
+                ),
+            ),
+        ])
+    }
+
+    /// The other program saves as most do: a new file renamed over the old one.
+    fn saved_by_another(path: &Path) {
+        fs::rename(path.with_extension("newer"), path).unwrap();
+    }
+
+    #[test]
+    fn a_save_by_another_program_while_the_file_is_read_is_not_overwritten() {
+        let folder = std::env::temp_dir().join(format!("lumen-meanwhile-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let text = Request {
+            search: "alt".into(),
+            replacement: "neu".into(),
+            whole_paragraph: false,
+        };
+        let cell = [Cell {
+            named: "A!A1".into(),
+            at: cells::address("A!A1").unwrap(),
+            value: Some(Value::Number("2".into())),
+        }];
+        for (name, held, newer) in [
+            ("a.docx", docx("alt"), docx("alt und neuer")),
+            ("a.xlsx", xlsx("1"), xlsx("1000000")),
+        ] {
+            let path = folder.join(name);
+            fs::write(&path, held).unwrap();
+            fs::write(path.with_extension("newer"), &newer).unwrap();
+            MEANWHILE.set(Some(saved_by_another));
+            let told = if name == "a.docx" {
+                process(&path, &text, false).err()
+            } else {
+                cells::process(&path, &cell, false).err()
+            };
+            assert!(
+                told.as_deref().is_some_and(|t| t.contains("geändert")),
+                "{name}: {told:?}"
+            );
+            assert!(fs::read(&path).unwrap() == newer, "{name}: overwritten");
+            fs::remove_file(&path).unwrap();
+            assert_eq!(
+                fs::read_dir(&folder).unwrap().count(),
+                0,
+                "{name}: leftover"
+            );
+        }
+        fs::remove_dir(&folder).unwrap();
     }
 }

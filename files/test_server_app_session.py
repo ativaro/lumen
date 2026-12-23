@@ -234,6 +234,9 @@ class SessionTest(unittest.TestCase):
         with self.assertRaises(host.SessionError):session.request('/api/documents',{'title':'Lumen'})
         self.assertTrue(session.uncertain);self.assertFalse(session.usable)
         with self.assertRaises(host.SessionError):session.request('/api/documents',{'title':'Lumen'})
+        session.suspend('offline')
+        self.assertFalse(session.check())
+        with self.assertRaises(host.SessionError):session.connect()
         self.assertEqual(len(sent),1)
 
     def test_known_native_conflict_is_not_an_uncertain_write(self):
@@ -403,14 +406,6 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(all(r.get_method()=='GET' for r in self.web_calls[calls:]))
         with self.assertRaises(host.SessionError):session.draft(host.Binding(ORIGIN,DEVICE,USER,'compose'))
 
-    def test_unknown_write_stays_locked_without_an_authoritative_receipt(self):
-        session=self.session();session.connect();session.observe_write();session.suspend('offline')
-        self.assertTrue(session.uncertain)
-        self.assertFalse(session.check())
-        self.assertFalse(session.usable)
-        with self.assertRaises(host.SessionError):session.connect()
-        self.assertFalse(any(r.get_method()=='POST' for r in self.web_calls[1:]))
-
     def test_late_metadata_response_does_not_reopen_closed_session(self):
         session=self.session();session.connect()
         def late(*args,**kwargs):
@@ -461,7 +456,7 @@ class SessionTest(unittest.TestCase):
             with self.assertRaises(host.SessionError):session.connect()
         self.assertEqual(session.state,'revoked')
         # An unconfirmed write does not hide it either.
-        session=self.session();session.connect();session.observe_write()
+        session=self.session();session.connect();session.uncertain=True
         session.close('revoked');session.suspend('revoked');session.suspend('offline')
         self.assertEqual(session.state,'revoked')
 
@@ -490,16 +485,57 @@ class SessionTest(unittest.TestCase):
                         else:self.assertFalse(session.check())
                     self.assertEqual(session.state,state)
 
-    def test_only_a_patient_check_outlives_two_failed_reads(self):
+    def test_a_ready_session_outlives_two_failed_reads_in_every_window(self):
         session=self.session();session.connect()
         self.opener.open.side_effect=OSError('timeout')
         for usable in (True,True,False):
-            self.assertFalse(session.check(patient=True))
+            self.assertFalse(session.check())
             self.assertEqual(session.usable,usable)
-        session=self.session()
-        self.opener.open.side_effect=self.web_request;session.connect()
-        self.opener.open.side_effect=OSError('timeout')
-        self.assertFalse(session.check());self.assertFalse(session.usable)
+        self.assertEqual((session.state,session.can_renew),('offline',True))
+        self.opener.open.side_effect=self.web_request
+        self.assertTrue(session.check());self.assertEqual(session.missed,0)
+        # A session past its time proves nothing any more: the first failed read ends it.
+        self.clock+=901;self.opener.open.side_effect=OSError('timeout')
+        self.assertFalse(session.check());self.assertEqual(session.state,'offline')
+
+    def test_the_window_clock_counts_standby(self):
+        """The Server's session runs on while the computer sleeps, `time.monotonic` does not: the window knows that its
+        session ran out and renews it before it asks the Server anything."""
+        boot,order=[1000.0],[]
+        native,web=self.native_request,self.web_request
+        self.opener.open.side_effect=lambda request,**kwargs:(order.append(request.full_url[len(ORIGIN):]),web(request))[1]
+        def clock(kind):
+            self.assertEqual(kind,host.time.CLOCK_BOOTTIME)
+            return boot[0]
+        with patch.object(host.time,'clock_gettime',clock),patch.object(host.lumen_connect,'request',
+                side_effect=lambda c,path,body=None,**k:(order.append(path),native(c,path,body,**k))[1]):
+            session=host.AppSession(self.config,self.binding,now=lambda:NOW)
+            session.connect();order.clear();self.assertTrue(session.usable)
+            boot[0]+=16*60  # asleep: only the clock that counts standby moved
+            self.assertFalse(session.usable)
+            self.assertTrue(session.check())
+        self.assertEqual(order,['/bridge/apps/session-renew','/api/me'])
+
+    def test_a_page_request_during_the_renewal_after_standby_does_not_void_it(self):
+        session=self.session();session.connect();self.clock=911
+        def renewal(config,path,body=None,**kwargs):
+            if path.endswith('/session-renew'):self.assertFalse(session.usable)  # asked for every request of the page
+            return self.native_request(config,path,body,**kwargs)
+        with patch.object(host.lumen_connect,'request',side_effect=renewal):
+            self.assertTrue(session.check())
+        self.assertTrue(session.usable)
+
+    def test_a_clock_a_little_behind_the_server_neither_locks_nor_lengthens_the_session(self):
+        """Right after standby the clock can be a little behind: the Server's deadlines then look further away."""
+        later=lambda seconds:(NOW+timedelta(seconds=seconds)).isoformat()
+        self.exchange=dict(self.exchange,expires=later(902))
+        def request(config,path,body=None,**kwargs):
+            value=self.native_request(config,path,body,**kwargs)
+            return dict(value,expires=later(32)) if path.endswith('/session-ticket') else value
+        with patch.object(host.lumen_connect,'request',side_effect=request):
+            session=self.session();session.connect();self.clock=860
+            self.assertTrue(session.check())
+        self.assertEqual(session._deadline,860+900)
 
     def test_close_during_ticket_creation_prevents_exchange(self):
         session=self.session();original=self.native_request

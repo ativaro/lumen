@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QEvent, QObject, Signal
 from PySide6.QtWidgets import QApplication
 import lumen_connect_gui as gui
 
@@ -72,6 +72,9 @@ class LaunchTests(unittest.TestCase):
                     self.assertEqual(dialog.open.text(), caption)
                     self.assertFalse(dialog.open.isEnabled())
                     dialog.close()
+                    dialog.deleteLater()
+                    app.sendPostedEvents(dialog, QEvent.DeferredDelete)
+                    self.assertNotIn(dialog, app.topLevelWidgets())
 
     def test_only_fixed_app_after_consent_and_live_claim(self):
         identity=str(uuid4());calls=[]

@@ -126,12 +126,6 @@ class Memory:
     def valid_prepared(self, prepared):
         return self._ask('valid_prepared', prepared=prepared)
 
-    def learn_account(self, text, prepared, event_id, context=None):
-        return self._ask('learn_account', text=text, prepared=prepared, event_id=event_id, context=context)
-
-    def account_learning_status(self, remote, task_id):
-        return self._ask('account_learning_status', remote=remote, task_id=task_id)
-
     def apply(self, items, user_text, directory, source, candidates, revision, context=None, prepared_stamp=None):
         return self._ask('apply', items=items, user_text=user_text, directory=directory, source=source,
                          candidates=candidates, revision=revision, context=context, prepared_stamp=prepared_stamp)

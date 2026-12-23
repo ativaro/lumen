@@ -256,6 +256,69 @@ pub fn package(env: &Env) -> Value {
            "assets":assets})
 }
 
+/// The installer and this short-lived command share one open file description.
+/// On Linux its flock survives the command and is released even on SIGKILL.
+/// Only publish the owner marker once locked, before receiving any bytes.
+pub fn stage_install(
+    env: &Env,
+    folder: &Path,
+    owner: impl std::os::fd::AsFd,
+) -> std::io::Result<()> {
+    use std::fs::{self, File};
+    use std::io::Error;
+
+    fn is_stage(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.starts_with(".lumen-install-"))
+            && path.symlink_metadata().is_ok_and(|m| m.is_dir())
+    }
+
+    const OWNER: &str = ".lumen-download-owner";
+    let parent = folder
+        .parent()
+        .ok_or_else(|| Error::other("missing install root"))?;
+    if ![managed(env), managed_v2(env)]
+        .iter()
+        .any(|path| path.parent() == Some(parent))
+    {
+        return Err(Error::other("unknown install root"));
+    }
+    let pending = folder.join("pending");
+    let actual = rustix::fs::fstat(&owner)?;
+    let expected = pending.symlink_metadata()?;
+    if !is_stage(folder)
+        || !expected.is_file()
+        || expected.nlink() != 1
+        || (expected.dev(), expected.ino()) != (actual.st_dev, actual.st_ino)
+    {
+        return Err(Error::other("invalid install directory"));
+    }
+    rustix::fs::flock(&owner, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    fs::rename(pending, folder.join(OWNER))?;
+    for entry in fs::read_dir(parent)? {
+        let path = entry?.path();
+        if path == folder || !is_stage(&path) {
+            continue;
+        }
+        let Ok(lease) = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path.join(OWNER))
+        else {
+            continue;
+        };
+        if lease
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() == 0)
+            && lease.try_lock().is_ok()
+        {
+            fs::remove_dir_all(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Exercise the verified candidate via the regular engine lifecycle before
 /// the existing installer publishes it by atomic rename. Never open the user's
 /// database, pairing, project or configuration during a package check.

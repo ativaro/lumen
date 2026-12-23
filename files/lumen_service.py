@@ -249,6 +249,11 @@ def engine_package():
                                   stdout=subprocess.PIPE, timeout=30).stdout)
 
 
+def stage_engine(folder, owner):
+    """Keep the installer's ownership descriptor open until its download is done."""
+    run_program([program(), 'engine-package', 'stage', folder], stdin=owner, check=True)
+
+
 def engine_info(environment=None):
     """The OpenCode release the service controls (`version`), Lumen's own engine (`managed`) and the
     program the service would start (`binary`) for this environment."""

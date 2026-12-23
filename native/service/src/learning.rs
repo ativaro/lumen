@@ -3,8 +3,8 @@
 //! `memory_bridge.py`: after a turn the view asks `memory.learn`; a short-lived engine in a private
 //! profile (only the learning skill and the two tools of `lumen-service learning-mcp`) reads the
 //! authorized event, submits at most three evidenced candidates, and the memory applies them under
-//! its current consent and revision (`recall::Memory::apply`). With account memory the paired
-//! server learns instead. Each view learns one event after the other, at most four waiting.
+//! its current consent and revision (`recall::Memory::apply`). Only turns with local memory
+//! enter this queue. Each view learns one event after the other, at most four waiting.
 pub(crate) mod session;
 use crate::engine::{Engines, Spec};
 use crate::notebook::python::{self, Py};
@@ -804,7 +804,6 @@ struct View {
     turn: tokio::sync::Mutex<()>,
     waiting: Cell<usize>,
     generation: Cell<u64>,
-    accounts: RefCell<HashSet<String>>,
 }
 
 /// The events of finished turns until their view asks to learn from them, and each view's queue.
@@ -838,7 +837,6 @@ impl Learning {
         if let Some(view) = views.get(key)
             && Rc::strong_count(view) == 1
             && view.waiting.get() == 0
-            && view.accounts.borrow().is_empty()
             && view.turn.try_lock().is_ok()
         {
             views.remove(key);
@@ -933,17 +931,6 @@ async fn run(
         return;
     }
     if !(1..=6000).contains(&length(strip(&event.text))) {
-        return;
-    }
-    let remote = get(&event.prepared, "remote").is_some_and(Py::truthy);
-    if remote {
-        return account(view, request, t, event, lost, notice).await;
-    }
-    if get(&event.prepared, "revision")
-        .and_then(|r| python::py_str(r).parse::<f64>().ok())
-        .unwrap_or(-1.0)
-        < 0.0
-    {
         return;
     }
     if view.waiting.get() >= 4 {
@@ -1149,90 +1136,6 @@ async fn local(
         return None;
     }
     Some(outcome)
-}
-
-/// Learning with the account memory: the paired server learns; its receipt is asked for every two
-/// seconds for up to a minute.
-async fn account(
-    view: &Rc<View>,
-    request: &Value,
-    t: &Texts,
-    event: Event,
-    lost: &Rc<Cell<bool>>,
-    notice: &dyn Fn(String),
-) {
-    let id = event.message.clone();
-    if id.is_empty() || view.accounts.borrow().contains(&id) {
-        return;
-    }
-    if view.accounts.borrow().len() >= 4 {
-        return notice(
-            t.tr("Gedächtnis ausgelastet · diesen Gedanken bei Bedarf ausdrücklich merken"),
-        );
-    }
-    view.accounts.borrow_mut().insert(id.clone());
-    let started = Instant::now();
-    let (text, prepared, context) = (
-        event.text.clone(),
-        event.prepared.clone(),
-        event.context.clone(),
-    );
-    let event_id = id.clone();
-    let mut result = blocking(request, move |store, ctx| {
-        Memory::open(store, ctx)?.learn_account(&text, &prepared, &event_id, &context)
-    })
-    .await;
-    let message = loop {
-        if lost.get() {
-            view.accounts.borrow_mut().remove(&id);
-            return;
-        }
-        let Ok(receipt) = &result else {
-            break t.tr("Server-Lernstatus nicht verfügbar · nichts automatisch wiederholt");
-        };
-        let count = |k: &str| get(receipt, k).map(python::py_str).unwrap_or_default();
-        break match s(receipt, "state") {
-            "queued" | "running" => {
-                notice(t.tr("Lumen prüft deine Aussage auf dem Server …"));
-                if started.elapsed() < Duration::from_secs(60) {
-                    tokio::time::sleep(Duration::from_secs(2)).await;
-                    if lost.get() {
-                        continue;
-                    }
-                    let remote = get(&event.prepared, "remote").cloned().unwrap_or(Py::None);
-                    let task = s(receipt, "task_id").to_owned();
-                    result = blocking(request, move |store, ctx| {
-                        Memory::open(store, ctx)?.account_learning_status(&remote, &task)
-                    })
-                    .await;
-                    continue;
-                }
-                t.tr("Lernprüfung auf dem Server noch offen · im Server-Gedächtnis überprüfbar")
-            }
-            "completed" => {
-                let saved = count("saved");
-                let pending = count("pending");
-                let nonzero = |n: &str| n != "0" && !n.is_empty();
-                if nonzero(&saved) {
-                    t.tr_args("{0} Erinnerungen auf dem Server gespeichert", &[&saved])
-                } else if nonzero(&pending) {
-                    t.tr_args(
-                        "{0} Gedächtnisvorschläge warten im Server-Gedächtnis",
-                        &[&pending],
-                    )
-                } else {
-                    t.tr("Geprüft · keine neue Erinnerung übernommen")
-                }
-            }
-            "disabled" => t.tr("Lernen im Serverkonto ausgeschaltet · nichts übertragen"),
-            "local" => t.tr("Nur lokales Modell erlaubt · nichts zum Server-Lernen übertragen"),
-            _ => t.tr(
-                "Lernfreigabe geändert oder Lernen fehlgeschlagen · nichts automatisch wiederholt",
-            ),
-        };
-    };
-    view.accounts.borrow_mut().remove(&id);
-    notice(message);
 }
 
 /// A private temporary folder (0700) below the view's `TMPDIR`, removed when dropped.

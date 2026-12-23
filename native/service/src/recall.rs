@@ -2263,60 +2263,6 @@ impl<'a> Memory<'a> {
         Ok(notes.is_empty() || valid(self.ctx, config.as_ref(), &notes)?)
     }
 
-    pub fn learn_account(
-        &self,
-        body: &str,
-        prepared: &Py,
-        event_id: &str,
-        context: &Py,
-    ) -> Result<Py> {
-        let settings = options(self.store)?;
-        if !on(&settings, "enabled")
-            || !on(&settings, "learn")
-            || !same(
-                &or(prepared, "stamp", Py::None),
-                &stamp(self.store, self.ctx)?,
-            )
-        {
-            return Ok(dict(vec![("state", text("stopped"))]));
-        }
-        if s(&setting(self.store, "modelPolicy", empty())?, "privacy") == "local" {
-            return Ok(dict(vec![("state", text("local"))]));
-        }
-        let remote = or(prepared, "remote", Py::None);
-        let preferences = or(&remote, "preferences", Py::None);
-        if !preferences.truthy() || !on(&preferences, "enabled") || !on(&preferences, "learn") {
-            return Ok(dict(vec![("state", text("disabled"))]));
-        }
-        let config = self.ctx.active()?;
-        let Some(config) =
-            config.filter(|c| same(&text(&scope(c)), &or(&remote, "connection", Py::None)))
-        else {
-            return Err(refused("Die Serververbindung wurde geändert."));
-        };
-        learning(self.ctx, &config, &remote, body, event_id, context)
-    }
-
-    pub fn account_learning_status(&self, remote: &Py, task_id: &str) -> Result<Py> {
-        let config = self.ctx.active()?;
-        let Some(config) =
-            config.filter(|c| same(&text(&scope(c)), &or(remote, "connection", Py::None)))
-        else {
-            return Err(refused("Die Serververbindung wurde geändert."));
-        };
-        let identity = canonical_uuid(&text(task_id))?;
-        let result = self.ctx.request(
-            &config,
-            &format!("/bridge/memory-learning/{identity}"),
-            None,
-            4,
-        )?;
-        if self.ctx.active()?.as_ref() != Some(&config) {
-            return Err(refused("Die Serververbindung wurde geändert."));
-        }
-        learning_receipt(&result)
-    }
-
     #[allow(clippy::too_many_arguments)] // Python's `apply` signature.
     pub fn apply(
         &self,
@@ -3025,67 +2971,6 @@ fn account_memory_valid(ctx: &Ctx, remote: &Py) -> Result<bool> {
     Ok(matches!(get(&result, "valid"), Some(Py::Bool(true))) && ctx.read_config()? == current)
 }
 
-/// `knowledge_context.learning_receipt`.
-fn learning_receipt(result: &Py) -> Result<Py> {
-    let identity = canonical_uuid(get(result, "task_id").ok_or_else(|| value_error("'task_id'"))?)?;
-    let state = s(result, "state");
-    let counts: Vec<Option<i128>> = ["saved", "pending"]
-        .iter()
-        .map(|k| is_int(get(result, k)).filter(|n| (0..=3).contains(n)))
-        .collect();
-    if !["queued", "running", "completed", "skipped", "failed"].contains(&state)
-        || counts.iter().any(Option::is_none)
-    {
-        return Err(value_error("Invalid learning receipt"));
-    }
-    Ok(dict(vec![
-        ("task_id", text(&identity)),
-        ("state", text(state)),
-        ("saved", or(result, "saved", Py::None)),
-        ("pending", or(result, "pending", Py::None)),
-    ]))
-}
-
-/// `knowledge_context.learning`: the server learns from the event under the account's consent.
-fn learning(
-    ctx: &Ctx,
-    config: &Map<String, Value>,
-    remote: &Py,
-    body: &str,
-    event_id: &str,
-    context: &Py,
-) -> Result<Py> {
-    let user = ctx.request(config, "/bridge/me", None, 3)?;
-    let granted = capabilities(&user, "capabilities")?;
-    if !(granted.contains("memory") && granted.contains("tasks"))
-        || !features(&user).contains("memory_learning_v1")
-    {
-        return Err(value_error(
-            "Server-Lernen ist für dieses Gerät nicht verfügbar.",
-        ));
-    }
-    let event = canonical_uuid(&text(event_id.strip_prefix("msg_").unwrap_or(event_id)))?;
-    let mut request = dict(vec![
-        ("event_id", text(&event)),
-        ("text", text(body)),
-        (
-            "preferences_revision",
-            or(&or(remote, "preferences", empty()), "revision", Py::None),
-        ),
-    ]);
-    if context.truthy() {
-        request.set("previous_answer", context.clone());
-    }
-    if ctx.read_config()? != *config {
-        return Err(value_error("Die Serververbindung wurde geändert."));
-    }
-    let result = ctx.request(config, "/bridge/memory-learning", Some(&request), 4)?;
-    if ctx.read_config()? != *config {
-        return Err(value_error("Die Serververbindung wurde geändert."));
-    }
-    learning_receipt(&result)
-}
-
 /// A Python value as JSON (for events and engine requests).
 pub fn value(py: &Py) -> Value {
     match py {
@@ -3126,10 +3011,20 @@ pub struct TurnMemory {
     pub fresh: Py,
     /// What the memory answered (`prepare`), for the sources view and the learning.
     pub payload: Py,
-    /// The memory was on: the turn may be learned from.
+    /// Memory was enabled for this turn, including account memory.
     pub enabled: bool,
     /// Verified account preference for this turn, if the paired server supplied it.
     pub account_enabled: Option<bool>,
+}
+
+impl TurnMemory {
+    /// Only a local preparation has a writable revision. Account context is read-only
+    /// for a device turn, even when the account permits learning on the server.
+    pub fn can_learn_locally(&self) -> bool {
+        self.enabled
+            && !on(&self.payload, "remote")
+            && is_int(get(&self.payload, "revision")).is_some_and(|n| n >= 0)
+    }
 }
 
 /// `assistant_backend.session_memory_changed`: a conversation continues unless memory it already
@@ -3529,14 +3424,6 @@ pub fn answer(request: &Py, ctx: &Ctx) -> Result<Py> {
         "memory.valid_prepared" => {
             Py::Bool(memory.valid_prepared(&or(request, "prepared", empty()))?)
         }
-        "memory.learn_account" => memory.learn_account(
-            s(request, "text"),
-            &or(request, "prepared", empty()),
-            s(request, "event_id"),
-            &or(request, "context", empty()),
-        )?,
-        "memory.account_learning_status" => memory
-            .account_learning_status(&or(request, "remote", empty()), s(request, "task_id"))?,
         "memory.apply" => memory.apply(
             &or(request, "items", Py::None),
             &or(request, "user_text", Py::None),

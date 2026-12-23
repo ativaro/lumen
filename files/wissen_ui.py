@@ -222,8 +222,8 @@ def build(w):
     from memory_review_ui import review as review_memories
     ol.addWidget(button(tr('Gedächtnisvorschläge prüfen …'),lambda:w.safe(review_memories,w)))
     w.reuse_solutions.toggled.connect(lambda _:w.safe(w.configure_memory));w.auto_memory.toggled.connect(lambda _:w.safe(w.configure_memory))
-    ol.addWidget(label(tr('Mit Serververbindung gelten Gedächtnis, Lernfreigabe, Übernahme und KI-Anbieter deines Serverkontos. „Gedächtnis verwenden“ und „Aus Gesprächen lernen“ können den Zugriff auf diesem Desktop zusätzlich ausschalten. Die beiden weiteren Optionen gelten für den lokalen Offlinebetrieb.'),'muted'))
-    ol.addWidget(label(tr('Beim Server-Lernen werden nur neue Aussagen und die vorherige Antwort übertragen; vorhandene lokale Erinnerungen bleiben lokal. Bei „nur lokales Modell“ wird nichts zum Server-Lernen übertragen.'),'muted'))
+    ol.addWidget(label(tr('Ohne Serverkopplung kann Lumen auf diesem Gerät aus Gesprächen lernen, wenn du es hier einschaltest.'),'muted'))
+    ol.addWidget(label(tr('Mit Serverkopplung kann „Dieses Gerät“ freigegebene Erinnerungen lesen. Es lernt aus diesen Gesprächen nichts automatisch. Für Gespräche auf dem Server gelten deine Kontoeinstellungen.'),'muted'))
     from server_memory_view import show_server_memory
     ol.addWidget(button(tr('Gemeinsames Gedächtnis und Lernfreigabe öffnen …'),lambda:w.safe(show_server_memory,w)))
     from memory_sync_ui import configure as configure_memory_sync

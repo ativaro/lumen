@@ -180,7 +180,7 @@ and answers `{"result": …}` or a refusal as `notes.*` refuses (`kind`, `errno`
 | `memory.options` / `memory.status` / `memory.model` | the options / the meaning search's state (`disabled`, `not_installed`, `ready`, `hybrid`, `indexing`, …) / `{"version","files":{path: SHA-256},"home"}` |
 | `memory.stamp` | `{"stamp":[enabled, privacy revision, server mirror's stamp(, project folders)],"server":"<the mirror's stamp>"}` |
 | `memory.open` / `memory.identity` with `path` / `memory.record` with `note` | `{"namespace","root","identity"}` / the portable ID / the note's record |
-| `memory.configure` (`enabled`, `learn`, `expected`, `solutions`, `automatic`), `memory.scan`, `memory.migrate` (`dry_run`), `memory.remember`, `memory.write`, `memory.restore`, `memory.forget`, `memory.share`, `memory.allow`, `memory.eligible` (`directory`, `query`, `limit`), `memory.prepare` (`query`, `directory`), `memory.valid_prepared`, `memory.learn_account`, `memory.account_learning_status`, `memory.apply`, `memory.propose`, `memory.proposals`, `memory.review`, `memory.project_info`, `memory.project_configure`, `memory.shared` (`path`, the view's `root` and `identity`) | as the methods of `lumen_memory.Memory` returned them |
+| `memory.configure` (`enabled`, `learn`, `expected`, `solutions`, `automatic`), `memory.scan`, `memory.migrate` (`dry_run`), `memory.remember`, `memory.write`, `memory.restore`, `memory.forget`, `memory.share`, `memory.allow`, `memory.eligible` (`directory`, `query`, `limit`), `memory.prepare` (`query`, `directory`), `memory.valid_prepared`, `memory.apply`, `memory.propose`, `memory.proposals`, `memory.review`, `memory.project_info`, `memory.project_configure`, `memory.shared` (`path`, the view's `root` and `identity`) | as the methods of `lumen_memory.Memory` returned them |
 | `memory.changed` (`invalidate`), `memory.save_record` (`note`, `meta`, `records`) | for the replication (`files/memory_sync.py`) and the Notes' moves, which hold `memory-state.lock` themselves |
 | `memory.verify` with `home` | the mode a search on an empty index answers (`hybrid` once the model works) |
 
@@ -199,13 +199,13 @@ once the session is known.
 `model` and the view's `engine`, `store`, `policy` and `texts` answers `{"event":"memory","notice":…}`
 lines and last `{"event":"end"}`. Each view learns one turn after the other, at most four waiting;
 closing the connection ends it. Locally, the view's engine names its configuration (`GET /config`); under
-a local-only policy the model's provider must be confirmed at a loopback address (as for a turn) before use. OpenCode 2 uses the same account and model in a temporary learning session
-with its own configuration and limited tools. The service removes this session when done
-and cleans up interrupted sessions on restart. The older engine uses a private temporary
-profile. A learning turn (60 s)
-lets the model read the event and submit at most three candidates, which the memory applies under its
-current consent and revision. With account memory the server learns (`/bridge/memory-learning`, 4 s;
-its receipt every two seconds for up to a minute). `lumen-service learning-mcp <event.json>` serves the
+a local-only policy the model's provider must be confirmed at a loopback address (as for a turn) before
+learning starts. OpenCode 2 uses a separate temporary session with the original account in the
+Lumen profile. The learning turn (60 s) may use only the skill and `lumen_learning_*` to read the
+event and submit up to three candidates under the current consent and revision. Only local memory
+has a writable revision. A paired “This device” turn can read account memory but never queues
+learning, even if the account is unavailable. Server conversations follow the account settings.
+`lumen-service learning-mcp <event.json>` serves the
 two tools (`lumen_memory_learning_context`, `lumen_memory_learn`) as `bin/lumen_mcp.py`'s transport
 did: at most 20 lines of at most 32768 characters, the same JSON-RPC answers, `result.json` (0600)
 beside the event, every call refused once learning was switched off or the stamp changed.

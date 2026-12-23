@@ -18,6 +18,21 @@ Editor, Cookie und CSRF bleiben erhalten. Die Erneuerung enthält keine
 Inhaltsänderung und wiederholt keine Schreibaufträge. Server, Konto, Gerät,
 App und aktuelle Freigaben werden erneut geprüft. Abmeldung, Sitzungsrotation
 und Widerruf können nicht dadurch rückgängig gemacht werden. Ein unbekannter
-Schreibausgang bleibt gesperrt. Das gilt ebenso für Projekte, Code, Audio Studio, Vault, Inbox und Photos. Der allgemeine
+Ausgang eines Schreibauftrags, den das Programm selbst sendet, bleibt gesperrt.
+Was die Seite selbst schreibt, sperrt nichts: Das Fenster sendet nie etwas erneut,
+und die Seite verhält sich wie im Browser.
+
+Die Fensteruhr zählt den Standby mit; nach dem Aufwachen wird deshalb vor der
+ersten Anfrage erneuert. Ein einzelner Aussetzer sperrt nichts: Erst der dritte
+fehlgeschlagene Sitzungsabruf in Folge sperrt das Fenster. Es versucht es dann
+alle fünf Sekunden selbst, solange die Sitzung erneuerbar ist, und kommt ohne
+Klick zurück; die Seite wird dabei nur eingefroren. Audio Studio, Vault und eine
+laufende Besprechung werden beim Sperren verworfen und danach neu geladen.
+Abgelehnter Zugang, ein anderes Konto, ein getrenntes Gerät, Cookie-,
+Zertifikats- und Rendererfehler sperren wie bisher ohne eigene Versuche. Nach
+einem Versionswechsel lädt das Fenster die Seite nicht von sich aus neu, wie ein
+offener Browser-Tab; „Neu laden“ der Seite selbst bringt die neue Version.
+
+Das gilt ebenso für Projekte, Code, Audio Studio, Vault, Inbox und Photos. Der allgemeine
 Compose-Starter bleibt lokal; der isolierte Compose-Text-Pilot ist kein normaler
 Server-App-Einstieg.

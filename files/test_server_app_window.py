@@ -89,6 +89,8 @@ class PrivateHostFixture(unittest.TestCase):
                 raw_body=self.rfile.read(int(self.headers.get('Content-Length','0')))
                 body=raw_body if self.command=='PUT' else json.loads(raw_body or b'{}')
                 status=200;cookie=False
+                # An outage ends the connection without an answer, as while the Server restarts.
+                if cls.gone or cls.page_gone and self.path.startswith('/?app='):self.close_connection=True;return
                 if self.path=='/bridge/me':
                     status=cls.device_status or 200
                     data=dict(id=cls.native_user,device_id=cls.native_device,capabilities=cls.native_areas,
@@ -130,6 +132,7 @@ class PrivateHostFixture(unittest.TestCase):
                 elif self.path=='/bridge/apps/session-renew':
                     status=503 if cls.renewal_unavailable else 403 if cls.revoked or not self.headers.get('Authorization') or body!={'app':cls.app_kind,'session_hash':hashlib.sha256(('c'*43).encode()).hexdigest()} else 200
                     data=dict(user_id=USER,device_id=DEVICE,app=cls.app_kind,expires=(datetime.now(timezone.utc)+timedelta(seconds=899)).isoformat())
+                    if status==200:cls.lapsed=False
                 elif self.path=='/api/auth/desktop/exchange':
                     if (body['app']!=cls.app_kind or body['user_id']!=USER or body['device_id']!=DEVICE
                             or hashlib.sha256(body['verifier'].encode()).hexdigest()!=cls.challenge
@@ -143,11 +146,10 @@ class PrivateHostFixture(unittest.TestCase):
                     if cls.hold_check:
                         cls.check_started.set();cls.release_check.wait(timeout=10)
                     status=403 if cls.revoked or 'lumen_session='+'c'*43 not in self.headers.get('Cookie','') else 200
-                    status=cls.me_status or status
+                    status=401 if cls.lapsed else cls.me_status or status  # the Server refuses a session past its time
                     data=dict(user=dict(id=USER,device_id=DEVICE,desktop_app=cls.app_kind,device_kind='desktop',
                                         capabilities=[{'notes':'notes','compose':'translate','projects':'projects','code':'code','audio':'media','vault':'vault_sync','inbox':'inbox','photos':'photos','chat':'chat'}[cls.app_kind]],admin=False,csrf='fixture'))
                     data['user'].update(profile)
-                elif self.path=='/api/note-drafts/tags':data=dict(body=body['body'],tags=[])
                 elif self.path=='/api/translate':
                     if cls.hold_write:
                         cls.write_started.set();cls.release_write.wait(timeout=10)
@@ -204,6 +206,7 @@ class PrivateHostFixture(unittest.TestCase):
         self.pair();self.addCleanup(shutil.rmtree,lumen_connect.CONFIG.parent,True)
         type(self).renewal_unavailable=False
         type(self).revoked=False;type(self).hold_write=False;type(self).me_status=None;type(self).device_status=None
+        type(self).gone=False;type(self).page_gone=False;type(self).lapsed=False
         type(self).native_user=USER;type(self).native_areas=['translate'];type(self).native_revision=7
         type(self).native_device=DEVICE;type(self).hold_upload=False
         type(self).drive_files=[];type(self).uploads={};type(self).upload_requests=[];type(self).upload_metadata=[]
@@ -587,23 +590,6 @@ class WindowTest(PrivateHostFixture):
         self.wait(lambda:window.stack.currentWidget() is window.view)
         self.assertEqual(self.js(window,"document.querySelector('.note-rich-text').textContent"),'Own unsaved Notes text')
 
-    def test_notes_tag_draft_post_can_resume_but_document_write_stays_uncertain(self):
-        window=self.import_window(drive=False,pilot=True,app='notes');self.note_input(window)
-        self.js(window,"fetch('/api/note-drafts/tags',{method:'POST',headers:{'Content-Type':'application/json'},"
-                       "body:JSON.stringify({body:'Own draft',action:'list'})}).then(()=>window.tagsChecked=true)")
-        self.wait(lambda:self.js(window,'window.tagsChecked') is True)
-        self.assertFalse(window.session._write_seen)
-        self.pause(window);self.assertFalse(window.session.uncertain);window.verify()
-        self.wait(lambda:window._worker is None and window._live and window.stack.currentWidget() is window.view)
-        self.assertEqual(self.js(window,"document.querySelector('.note-rich-text').textContent"),'Own unsaved Notes text')
-        self.js(window,"fetch('/api/documents/"+FILE+"',{method:'PATCH',headers:{'Content-Type':'application/json'},"
-                       "body:'{}'}).then(()=>window.documentWritten=true)")
-        self.wait(lambda:self.js(window,'window.documentWritten') is True)
-        self.assertTrue(window.session._write_seen)
-        self.pause(window);self.assertTrue(window.session.uncertain);window.verify()
-        self.wait(lambda:window._worker is None)
-        self.assertFalse(window._live);self.assertFalse(window.session.usable)
-
     def theme_property(self, value):
         previous=self.app.property('lumenDesign')
         self.addCleanup(lambda:self.app.setProperty('lumenDesign',previous))
@@ -706,16 +692,19 @@ class WindowTest(PrivateHostFixture):
                 self.assertEqual(self.import_window(drive=False,pilot=True,app='projects').windowTitle(),title)
 
     def test_the_texts_of_a_blocked_window_speak_the_language_of_the_desktop(self):
-        for chosen,unavailable,unclear,ended in (
-                ('de','App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.',
+        for chosen,trying,unavailable,unclear,ended in (
+                ('de','Keine Verbindung zum Server. Lumen versucht es selbst weiter.',
+                 'App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.',
                  'Schreibbestätigung unklar. Kein erneutes Senden; Auftrag zuerst auf dem Server prüfen.',
                  'Sitzung beendet. Entwurf kopieren und die App erneut öffnen.'),
-                ('en','App session unavailable. Entries are not sent again.',
+                ('en','No connection to the server. Lumen keeps trying on its own.',
+                 'App session unavailable. Entries are not sent again.',
                  'Write confirmation unclear. Nothing is sent again; check the task on the server first.',
                  'Session ended. Copy the draft and reopen the app.')):
             with self.subTest(language=chosen),self.desktop_language(chosen):
                 window=self.import_window(drive=False,pilot=True,app='compose')
-                window.block('offline');self.assertEqual(window.status.text(),unavailable)
+                window.block('offline');self.assertEqual(window.status.text(),trying)
+                window.block('cookie');self.assertEqual(window.status.text(),unavailable)
                 window.session.uncertain=True;window.block('offline');self.assertEqual(window.status.text(),unclear)
                 window.session.uncertain=False
                 self.assertEqual(self.ended_text(window),ended)
@@ -1329,7 +1318,7 @@ class WindowTest(PrivateHostFixture):
         self.assertEqual(window.session.draft(window.session.binding),'')
 
     def pause(self,window):
-        window.block('offline')
+        window.block('offline');window.timer.stop()  # resumed by hand here; the window's own attempts are tested apart
         self.wait(lambda:window.page.lifecycleState()==QWebEnginePage.LifecycleState.Frozen)
 
     def test_same_cookie_resumes_after_fresh_identity_check_without_new_ticket(self):
@@ -1390,15 +1379,6 @@ class WindowTest(PrivateHostFixture):
             self.assertFalse(window._live)
         finally:window.profile=original
 
-    def test_started_write_without_acknowledgement_stays_locked_without_replay(self):
-        window=self.window();type(self).hold_write=True
-        self.js(window,"fetch('/api/translate',{method:'POST',headers:{'Content-Type':'application/json'},"
-                       "body:JSON.stringify({text:'Nicht doppelt senden'})}).catch(()=>{})")
-        self.wait(lambda:self.write_started.is_set())
-        self.pause(window);window.verify();self.wait(lambda:window._worker is None)
-        self.assertTrue(window.session.uncertain);self.assertFalse(window._live)
-        self.assertEqual(sum(c['path']=='/api/translate' and c['method']=='POST' for c in self.calls),1)
-
     def test_tls_callback_rejects_and_uncertain_write_keeps_host_locked(self):
         window=self.window()
         class Error:
@@ -1407,7 +1387,7 @@ class WindowTest(PrivateHostFixture):
         error=Error();window._certificate(error)
         self.assertTrue(error.rejected);self.assertFalse(window._live)
         self.assertIs(window.stack.currentWidget(),window.status_page)
-        window.session.observe_write();window.block('offline')
+        window.session.uncertain=True;window.block('offline')
         self.assertTrue(window.session.uncertain)
         window.verify();self.wait(lambda:window._worker is None)
         self.assertFalse(window._live)

@@ -1,4 +1,5 @@
-//! `lumen-document replace` end to end: the program is started, the files are built here and read back.
+//! `lumen-document replace` and `create` end to end: the program is started, the files are built here and
+//! read back.
 //! No office suite is needed; the documents are small hand-written ZIP packages.
 use std::fs;
 use std::io::{Cursor, Read, Write};
@@ -65,6 +66,10 @@ fn run(args: &[&str]) -> Run {
         .stdin(Stdio::null())
         .output()
         .unwrap();
+    finished(done)
+}
+
+fn finished(done: std::process::Output) -> Run {
     Run {
         out: String::from_utf8_lossy(&done.stdout).into_owned(),
         err: String::from_utf8_lossy(&done.stderr).into_owned(),
@@ -979,6 +984,7 @@ fn without_arguments_and_with_help_every_command_is_listed() {
             "blocks ",
             "view ",
             "replace ",
+            "create ",
             "pdf-info",
             "pdf-export",
             "search",
@@ -1067,4 +1073,1249 @@ fn a_paragraph_as_word_writes_it_with_marks_links_and_revisions_between_the_runs
             .replace(">weg </w:t>", "></w:t>")
             .replace(">12</w:t>", "></w:t>")
     );
+}
+
+// ---- cells of .xlsx and .ods ----
+
+const SHEET: &str = "xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+const RELS: &str = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"";
+const CALC: &str = "xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" xmlns:calcext=\"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0\"";
+
+const ROWS: &str = "<row r=\"1\" spans=\"1:2\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" s=\"1\"><v>500</v></c></row>\
+<row r=\"2\" spans=\"1:2\"><c r=\"A2\" t=\"s\"><v>1</v></c><c r=\"B2\" s=\"1\"><v>120</v></c></row>\
+<row r=\"4\" spans=\"1:2\"><c r=\"B4\" s=\"1\"><f>SUM(B1:B2)</f><v>620</v></c></row>";
+const YEAR: &str = "<row r=\"1\"><c r=\"A1\" s=\"1\"><f>Haushalt!B4*12</f><v>7440</v></c><c r=\"B1\" t=\"str\"><f>Haushalt!A1&amp;\"!\"</f><v>Miete!</v></c></row>";
+
+struct Book<'a> {
+    /// The rows of "Haushalt" and what follows its `sheetData`.
+    rows: &'a str,
+    after: &'a str,
+    /// The `sheetData` of "Jahr 2026" as a whole element.
+    year: String,
+    /// What follows `sheets` in the workbook.
+    workbook: &'a str,
+    extra: Vec<(&'a str, String)>,
+}
+
+impl Default for Book<'_> {
+    fn default() -> Self {
+        Book {
+            rows: ROWS,
+            after: "",
+            year: format!("<sheetData>{YEAR}</sheetData>"),
+            workbook: "<calcPr calcId=\"191029\"/>",
+            extra: Vec::new(),
+        }
+    }
+}
+
+/// A workbook as Excel writes it, with parts the tool knows nothing about.
+fn xlsx(book: Book) -> Vec<u8> {
+    let types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/calcChain.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml\"/></Types>";
+    let workbook = format!(
+        "<?xml version=\"1.0\"?><workbook {SHEET}><sheets><sheet name=\"Haushalt\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Jahr 2026\" sheetId=\"2\" r:id=\"rId2\"/></sheets>{}</workbook>",
+        book.workbook
+    );
+    let rels = format!(
+        "<?xml version=\"1.0\"?><Relationships {RELS}><Relationship Id=\"rId1\" Type=\"t\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"t\" Target=\"worksheets/sheet2.xml\"/><Relationship Id=\"rId3\" Type=\"t\" Target=\"sharedStrings.xml\"/><Relationship Id=\"rId5\" Type=\"t\" Target=\"calcChain.xml\"/></Relationships>"
+    );
+    let strings = format!(
+        "<sst {SHEET} count=\"2\" uniqueCount=\"2\"><si><t>Miete</t></si><si><t>Strom</t></si></sst>"
+    );
+    let sheet = format!(
+        "<?xml version=\"1.0\"?><worksheet {SHEET}><dimension ref=\"A1:B4\"/><cols><col min=\"4\" max=\"4\" style=\"2\"/></cols><sheetData>{}</sheetData>{}</worksheet>",
+        book.rows, book.after
+    );
+    let year = format!("<worksheet {SHEET}>{}</worksheet>", book.year);
+    let chain =
+        format!("<calcChain {SHEET}><c r=\"B4\" i=\"1\"/><c r=\"A1\" i=\"2\"/></calcChain>");
+    let mut parts: Vec<(&str, Vec<u8>)> = vec![
+        ("[Content_Types].xml", types.into()),
+        ("xl/workbook.xml", workbook.into_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.into_bytes()),
+        ("xl/sharedStrings.xml", strings.into_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.into_bytes()),
+        ("xl/worksheets/sheet2.xml", year.into_bytes()),
+        ("xl/calcChain.xml", chain.into_bytes()),
+        (
+            "xl/charts/chart1.xml",
+            b"<chart><numCache>620</numCache></chart>".to_vec(),
+        ),
+        ("xl/media/logo.png", PICTURE.to_vec()),
+    ];
+    for (name, xml) in book.extra {
+        parts.push((name, xml.into_bytes()));
+    }
+    let refs: Vec<(&str, &[u8], bool)> = parts
+        .iter()
+        .map(|(n, b)| (*n, b.as_slice(), false))
+        .collect();
+    package(&refs)
+}
+
+const TABLES: &str = "<table:table table:name=\"Haushalt\"><table:table-column table:number-columns-repeated=\"20\"/>\
+<table:table-header-rows><table:table-row><table:table-cell office:value-type=\"string\" calcext:value-type=\"string\"><text:p>Posten</text:p></table:table-cell><table:table-cell table:number-columns-spanned=\"2\" table:number-rows-spanned=\"1\" office:value-type=\"string\"><text:p>Verbunden</text:p></table:table-cell><table:covered-table-cell/></table:table-row></table:table-header-rows>\
+<table:table-row><table:table-cell table:style-name=\"ce1\" office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"500\" calcext:value-type=\"currency\"><office:annotation><text:p>Notiz</text:p></office:annotation><text:p>500,00 €</text:p><draw:frame draw:name=\"Bild\"/></table:table-cell><table:table-cell table:formula=\"of:=[.A2]*2\" office:value-type=\"float\" office:value=\"1000\" calcext:value-type=\"float\"><text:p>1000</text:p></table:table-cell></table:table-row>\
+<table:table-row table:style-name=\"ro1\" table:number-rows-repeated=\"5\"><table:table-cell table:style-name=\"ce2\" table:number-columns-repeated=\"4\"/></table:table-row>\
+<table:table-row table:number-rows-repeated=\"1048569\"><table:table-cell table:number-columns-repeated=\"16384\"/></table:table-row></table:table>\
+<table:table table:name=\"Jahr 2026\"><table:table-row><table:table-cell table:formula=\"of:=[$Haushalt.A2]*12\" office:value-type=\"float\" office:value=\"6000\"><text:p>6000</text:p></table:table-cell><table:table-cell table:number-matrix-columns-spanned=\"1\" table:number-matrix-rows-spanned=\"2\" table:formula=\"of:=[$Haushalt.A2:.A3]*10\" office:value-type=\"float\" office:value=\"5000\"><text:p>5000</text:p></table:table-cell></table:table-row>\
+<table:table-row><table:table-cell/><table:table-cell office:value-type=\"float\" office:value=\"70\"><text:p>70</text:p></table:table-cell></table:table-row></table:table>";
+
+fn ods_with(tables: &str, extra: &[(&str, &str)]) -> Vec<u8> {
+    let content = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content {OPEN} {CALC}><office:body><office:spreadsheet>{tables}</office:spreadsheet></office:body></office:document-content>"
+    );
+    let styles = format!("<office:document-styles {OPEN}/>");
+    let manifest = "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"/>";
+    let mut parts: Vec<(&str, &[u8], bool)> = vec![
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.spreadsheet",
+            true,
+        ),
+        ("content.xml", content.as_bytes(), false),
+        ("styles.xml", styles.as_bytes(), false),
+        ("Object 1/content.xml", b"<chart>620</chart>", false),
+        ("META-INF/manifest.xml", manifest.as_bytes(), false),
+    ];
+    for (name, xml) in extra {
+        parts.push((name, xml.as_bytes(), false));
+    }
+    package(&parts)
+}
+
+fn ods() -> Vec<u8> {
+    ods_with(TABLES, &[])
+}
+
+fn cells(files: &[&Path], rest: &[&str]) -> Run {
+    let mut args = vec!["replace"];
+    args.extend(files.iter().map(|f| f.to_str().unwrap()));
+    args.extend(rest);
+    run(&args)
+}
+
+fn said(done: &Run, path: &Path, cell: &str) -> String {
+    let prefix = format!("{}: {cell}: ", path.display());
+    done.out
+        .lines()
+        .find_map(|l| l.strip_prefix(&prefix).map(String::from))
+        .unwrap_or_else(|| panic!("no line for {cell}: {}{}", done.out, done.err))
+}
+
+/// What `blocks`, the command a model reads a sheet with, says about the file.
+fn read_blocks(path: &Path) -> String {
+    let scratch = Dir::new();
+    let format = path.extension().unwrap().to_str().unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_lumen-document"))
+        .args(["blocks", format, scratch.0.to_str().unwrap()])
+        .stdin(fs::File::open(path).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stdout)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+/// The call failed for this file with a message holding `why`, and the file is what it was.
+fn refused(path: &Path, rest: &[&str], why: &str) {
+    let before = fs::read(path).unwrap();
+    let done = cells(&[path], rest);
+    let told = line(&done, path);
+    assert!(
+        done.code == 1 && told.starts_with("Fehler: ") && told.contains("(Datei unverändert)"),
+        "{rest:?}: {}{}",
+        done.out,
+        done.err
+    );
+    assert!(told.contains(why), "{rest:?}: {why} missing in {told}");
+    assert_eq!(fs::read(path).unwrap(), before, "{rest:?}");
+}
+
+#[test]
+fn a_cell_of_an_xlsx_is_changed_and_the_line_carries_the_proof() {
+    let dir = Dir::new();
+    let before = xlsx(Book::default());
+    let file = dir.put("h.xlsx", &before);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let done = cells(&[&file], &["--cell", "Haushalt!B1", "--number", "650.50"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(
+        said(&done, &file, "Haushalt!B1"),
+        "vorher=\"500\" ersetzt=1 danach=\"650.5\""
+    );
+    assert_eq!(
+        done.out.lines().last().unwrap(),
+        "Summe: Dateien=1 Zellen=1 ersetzt=1 Fehler=0"
+    );
+    assert!(
+        part(&file, "xl/worksheets/sheet1.xml").contains("<c r=\"B1\" s=\"1\"><v>650.5</v></c>")
+    );
+    only_changed(
+        &before,
+        &fs::read(&file).unwrap(),
+        &[
+            "xl/workbook.xml",
+            "xl/worksheets/sheet1.xml",
+            "xl/worksheets/sheet2.xml",
+        ],
+    );
+    assert!(read_blocks(&file).contains("Haushalt!B1: 650.5"));
+    assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o640);
+    assert_eq!(dir.names(), ["h.xlsx"]);
+}
+
+#[test]
+fn text_number_and_formula_go_into_one_call_and_shared_strings_stay() {
+    let dir = Dir::new();
+    let file = dir.put("h.xlsx", &xlsx(Book::default()));
+    let strings = part(&file, "xl/sharedStrings.xml");
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "Haushalt!A1",
+            "--text",
+            "00815 & <Söhne>",
+            "--cell",
+            "'Jahr 2026'!C3",
+            "--formula",
+            "=SUM(Haushalt!B1:B2)",
+            "--cell",
+            "Haushalt!A2",
+            "--text",
+            "",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(
+        said(&done, &file, "Haushalt!A1"),
+        "vorher=\"Miete\" ersetzt=1 danach=\"00815 & <Söhne>\""
+    );
+    assert_eq!(
+        said(&done, &file, "'Jahr 2026'!C3"),
+        "vorher=\"\" ersetzt=1 danach=\"[formula; no saved value] SUM(Haushalt!B1:B2)\""
+    );
+    assert_eq!(
+        said(&done, &file, "Haushalt!A2"),
+        "vorher=\"Strom\" ersetzt=1 danach=\"\""
+    );
+    assert_eq!(part(&file, "xl/sharedStrings.xml"), strings);
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains("<c r=\"A1\" t=\"inlineStr\"><is><t xml:space=\"preserve\">00815 &amp; &lt;Söhne&gt;</t></is></c>"), "{sheet}");
+    assert!(sheet.contains("<c r=\"A2\"/>"), "{sheet}");
+    let year = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(
+        year.contains("<row r=\"3\"><c r=\"C3\"><f>SUM(Haushalt!B1:B2)</f></c></row></sheetData>"),
+        "{year}"
+    );
+    assert!(read_blocks(&file).contains("Haushalt!A1: 00815 & <Söhne>"));
+}
+
+#[test]
+fn no_saved_formula_result_survives_a_change_and_the_receipt_says_so() {
+    let dir = Dir::new();
+    let rows = "<row r=\"1\"><c r=\"B1\"><v>500</v></c><c r=\"C1\"><f t=\"array\" ref=\"C1:C2\">B1:B2*2</f><v>1000</v></c><c r=\"D1\"><f t=\"shared\" ref=\"D1:D2\" si=\"0\">B1+1</f><v>501</v></c></row>\
+        <row r=\"2\"><c r=\"B2\"><v>120</v></c><c r=\"C2\"><v>240</v></c><c r=\"D2\"><f t=\"shared\" si=\"0\"/><v>121</v></c></row>";
+    let file = dir.put(
+        "h.xlsx",
+        &xlsx(Book {
+            rows,
+            ..Book::default()
+        }),
+    );
+    let done = cells(&[&file], &["--cell", "Haushalt!B1", "--number", "700"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert!(
+        done.out.contains("Formelergebnisse entfernt=6") && done.out.contains("erst beim Öffnen"),
+        "{}",
+        done.out
+    );
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    for gone in ["<v>1000</v>", "<v>240</v>", "<v>501</v>", "<v>121</v>"] {
+        assert!(!sheet.contains(gone), "{gone} still in {sheet}");
+    }
+    assert!(
+        sheet.contains("<v>700</v>") && sheet.contains("<v>120</v>"),
+        "{sheet}"
+    );
+    assert!(
+        sheet.contains("B1:B2*2</f>") && sheet.contains("<f t=\"shared\" si=\"0\"/>"),
+        "{sheet}"
+    );
+    let year = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(
+        !year.contains("<v>") && !year.contains("t=\"str\""),
+        "{year}"
+    );
+    assert!(
+        part(&file, "xl/workbook.xml").contains("<calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/>")
+    );
+    assert!(read_blocks(&file).contains("Jahr 2026!A1: [formula; no saved value] Haushalt!B4*12"));
+}
+
+#[test]
+fn the_recalculation_flag_is_inserted_in_order_and_a_book_without_formulas_keeps_its_workbook() {
+    let dir = Dir::new();
+    let file = dir.put(
+        "a.xlsx",
+        &xlsx(Book {
+            workbook: "<definedNames/><pivotCaches/>",
+            ..Book::default()
+        }),
+    );
+    assert_eq!(
+        cells(&[&file], &["--cell", "Haushalt!B1", "--number", "1"]).code,
+        0
+    );
+    let workbook = part(&file, "xl/workbook.xml");
+    assert!(
+        workbook.contains("<definedNames/><calcPr fullCalcOnLoad=\"1\"/><pivotCaches/>"),
+        "{workbook}"
+    );
+
+    let before = xlsx(Book {
+        rows: "<row r=\"1\"><c r=\"B1\"><v>500</v></c></row>",
+        year: "<sheetData/>".into(),
+        ..Book::default()
+    });
+    let plain = dir.put("b.xlsx", &before);
+    let done = cells(&[&plain], &["--cell", "Haushalt!B1", "--number", "1"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert!(!done.out.contains("Formel"), "{}", done.out);
+    only_changed(
+        &before,
+        &fs::read(&plain).unwrap(),
+        &["xl/worksheets/sheet1.xml"],
+    );
+}
+
+#[test]
+fn missing_xlsx_cells_and_rows_are_created_in_order_with_the_row_or_column_style() {
+    let dir = Dir::new();
+    let rows = "<row r=\"1\" spans=\"1:2\"><c r=\"A1\"><v>1</v></c></row><row r=\"5\" s=\"1\" customFormat=\"1\"/>";
+    let file = dir.put(
+        "a.xlsx",
+        &xlsx(Book {
+            rows,
+            year: "<sheetData/>".into(),
+            ..Book::default()
+        }),
+    );
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "Haushalt!AA1",
+            "--number",
+            "27",
+            "--cell",
+            "Haushalt!C1",
+            "--number",
+            "3",
+            "--cell",
+            "Haushalt!R3C4",
+            "--number",
+            "0.19",
+            "--cell",
+            "Haushalt!E5",
+            "--number",
+            "-5",
+            "--cell",
+            "Haushalt!B7",
+            "--number",
+            "1e3",
+            "--cell",
+            "Jahr 2026!B2",
+            "--text",
+            "neu",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(
+        said(&done, &file, "Haushalt!R3C4"),
+        "vorher=\"\" ersetzt=1 danach=\"0.19\""
+    );
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    let data = "<sheetData><row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"C1\"><v>3</v></c><c r=\"AA1\"><v>27</v></c></row>\
+        <row r=\"3\"><c r=\"D3\" s=\"2\"><v>0.19</v></c></row>\
+        <row r=\"5\" s=\"1\" customFormat=\"1\"><c r=\"E5\" s=\"1\"><v>-5</v></c></row>\
+        <row r=\"7\"><c r=\"B7\"><v>1000</v></c></row></sheetData>";
+    assert!(sheet.contains(data), "{sheet}");
+    assert!(sheet.contains("<dimension ref=\"A1:AA7\"/>"), "{sheet}");
+    let year = part(&file, "xl/worksheets/sheet2.xml");
+    assert!(
+        year.contains("<sheetData><row r=\"2\"><c r=\"B2\" t=\"inlineStr\">"),
+        "{year}"
+    );
+    assert!(year.contains("</row></sheetData>"), "{year}");
+}
+
+#[test]
+fn a_prefixed_sheet_keeps_its_prefix() {
+    let dir = Dir::new();
+    let sheet = "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData><x:row r=\"1\"><x:c r=\"A1\"><x:v>1</x:v></x:c></x:row></x:sheetData></x:worksheet>";
+    let workbook = format!(
+        "<workbook {SHEET}><sheets><sheet name=\"P\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    );
+    let rels = format!(
+        "<Relationships {RELS}><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+    );
+    let file = dir.put(
+        "p.xlsx",
+        &package(&[
+            ("xl/workbook.xml", workbook.as_bytes(), false),
+            ("xl/_rels/workbook.xml.rels", rels.as_bytes(), false),
+            ("xl/worksheets/sheet1.xml", sheet.as_bytes(), false),
+        ]),
+    );
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "P!A1",
+            "--text",
+            "a",
+            "--cell",
+            "P!B2",
+            "--formula",
+            "A1",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    let now = part(&file, "xl/worksheets/sheet1.xml");
+    assert!(
+        now.contains(
+            "<x:c r=\"A1\" t=\"inlineStr\"><x:is><x:t xml:space=\"preserve\">a</x:t></x:is></x:c>"
+        ),
+        "{now}"
+    );
+    assert!(
+        now.contains("<x:row r=\"2\"><x:c r=\"B2\"><x:f>A1</x:f></x:c></x:row>"),
+        "{now}"
+    );
+}
+
+#[test]
+fn a_formula_replaced_by_a_value_takes_the_calculation_chain_with_it() {
+    let dir = Dir::new();
+    let before = xlsx(Book::default());
+    let file = dir.put("h.xlsx", &before);
+    let done = cells(&[&file], &["--cell", "Haushalt!B4", "--number", "1"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(
+        said(&done, &file, "Haushalt!B4"),
+        "vorher=\"620 [saved value; formula: SUM(B1:B2)]\" ersetzt=1 danach=\"1\""
+    );
+    let now = entries(&fs::read(&file).unwrap());
+    let names: Vec<&str> = now.iter().map(|e| e.0.as_str()).collect();
+    let mut expected: Vec<String> = entries(&before).into_iter().map(|e| e.0).collect();
+    expected.retain(|name| name != "xl/calcChain.xml");
+    assert_eq!(names, expected);
+    assert!(!part(&file, "[Content_Types].xml").contains("calcChain"));
+    assert!(!part(&file, "xl/_rels/workbook.xml.rels").contains("calcChain"));
+    assert!(part(&file, "xl/_rels/workbook.xml.rels").contains("sharedStrings.xml"));
+}
+
+#[test]
+fn xlsx_cells_that_cannot_be_changed_safely_are_refused_and_name_the_reason() {
+    let dir = Dir::new();
+    let rows = "<row r=\"1\"><c r=\"A1\"><f t=\"shared\" ref=\"A1:A2\" si=\"0\">B1</f><v>1</v></c><c r=\"C1\"><f t=\"array\" ref=\"C1:C2\">B1:B2</f><v>1</v></c></row>\
+        <row r=\"2\"><c r=\"A2\"><f t=\"shared\" si=\"0\"/><v>1</v></c><c r=\"C2\"><v>1</v></c></row>";
+    let relations = format!(
+        "<Relationships {RELS}><Relationship Id=\"rId1\" Type=\"t\" Target=\"../tables/table1.xml\"/></Relationships>"
+    );
+    let table =
+        format!("<table {SHEET} name=\"Kosten\" ref=\"G1:H3\"><tableColumns count=\"2\"/></table>");
+    let file = dir.put(
+        "h.xlsx",
+        &xlsx(Book {
+            rows,
+            after: "<mergeCells count=\"1\"><mergeCell ref=\"D1:F1\"/></mergeCells>",
+            extra: vec![
+                ("xl/worksheets/_rels/sheet1.xml.rels", relations),
+                ("xl/tables/table1.xml", table),
+            ],
+            ..Book::default()
+        }),
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!A1", "--number", "2"],
+        "gemeinsame Formel",
+    );
+    refused(&file, &["--cell", "Haushalt!C2", "--number", "2"], "C1:C2");
+    refused(&file, &["--cell", "Haushalt!C1", "--number", "2"], "C1:C2");
+    refused(&file, &["--cell", "Haushalt!E1", "--text", "x"], "D1");
+    refused(&file, &["--cell", "Haushalt!H1", "--text", "x"], "Kosten");
+    refused(
+        &file,
+        &["--cell", "Fehlt!A1", "--text", "x"],
+        "Haushalt, Jahr 2026",
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!B9", "--formula", "of:=SUM([.B1:.B2])"],
+        ".ods",
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!B9", "--formula", "SUM(B1;B2)"],
+        "Komma",
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!B9", "--formula", "SUM(B1,B2"],
+        "Klammern",
+    );
+    // One refused cell leaves the whole file as it was, the other cells included.
+    refused(
+        &file,
+        &[
+            "--cell",
+            "Haushalt!B9",
+            "--number",
+            "1",
+            "--cell",
+            "Haushalt!E1",
+            "--text",
+            "x",
+        ],
+        "D1",
+    );
+    // The top left cell of the merge, the shared dependent and the body of the table are ordinary.
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "Haushalt!D1",
+            "--text",
+            "x",
+            "--cell",
+            "Haushalt!A2",
+            "--number",
+            "2",
+            "--cell",
+            "Haushalt!H2",
+            "--number",
+            "3",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+}
+
+#[test]
+fn an_ods_number_keeps_style_currency_note_and_picture_and_clears_saved_results() {
+    let dir = Dir::new();
+    let before = ods();
+    let file = dir.put("h.ods", &before);
+    let done = cells(&[&file], &["--cell", "Haushalt!R2C1", "--number", "650"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert_eq!(
+        said(&done, &file, "Haushalt!R2C1"),
+        "vorher=\"500,00 €\" ersetzt=1 danach=\"650\""
+    );
+    assert!(
+        done.out.contains("Formelergebnisse entfernt=4") && done.out.contains("erst beim Öffnen"),
+        "{}",
+        done.out
+    );
+    let content = part(&file, "content.xml");
+    let cell = "<table:table-cell table:style-name=\"ce1\" office:currency=\"EUR\" office:value-type=\"currency\" office:value=\"650\" calcext:value-type=\"currency\"><office:annotation><text:p>Notiz</text:p></office:annotation><text:p>650</text:p><draw:frame draw:name=\"Bild\"/></table:table-cell>";
+    assert!(content.contains(cell), "{content}");
+    for gone in [
+        "<text:p>1000</text:p>",
+        "<text:p>6000</text:p>",
+        "<text:p>5000</text:p>",
+        "<text:p>70</text:p>",
+        "office:value=\"70\"",
+    ] {
+        assert!(!content.contains(gone), "{gone} still in {content}");
+    }
+    assert!(
+        content.contains("table:formula=\"of:=[.A2]*2\""),
+        "{content}"
+    );
+    only_changed(&before, &fs::read(&file).unwrap(), &["content.xml"]);
+    assert!(read_blocks(&file).contains("Haushalt!R2C2:  [formula: of:=[.A2]*2]"));
+}
+
+#[test]
+fn repeated_and_missing_ods_rows_and_cells_are_split_and_padded() {
+    let dir = Dir::new();
+    let file = dir.put("h.ods", &ods());
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "Haushalt!C5",
+            "--text",
+            " zwei\nZeilen  und\tTab",
+            "--cell",
+            "Haushalt!T3",
+            "--number",
+            "20",
+            "--cell",
+            "Haushalt!A100000",
+            "--number",
+            "1",
+            "--cell",
+            "'Jahr 2026'!C5",
+            "--formula",
+            "=SUM([.A1:.A2];[$Haushalt.A2])",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    let content = part(&file, "content.xml");
+    let split = "<table:table-row table:style-name=\"ro1\" table:number-rows-repeated=\"1\"><table:table-cell table:style-name=\"ce2\" table:number-columns-repeated=\"2\"/><table:table-cell table:style-name=\"ce2\" office:value-type=\"string\" calcext:value-type=\"string\"><text:p><text:s/>zwei</text:p><text:p>Zeilen <text:s text:c=\"1\"/>und<text:tab/>Tab</text:p></table:table-cell><table:table-cell table:style-name=\"ce2\" table:number-columns-repeated=\"1\"/></table:table-row>";
+    assert!(content.contains(split), "{content}");
+    let read = read_blocks(&file);
+    for found in [
+        "Haushalt!R1C1: Posten",
+        "Haushalt!R2C1: 500,00 €",
+        "Haushalt!R3C20: 20",
+        "Haushalt!R5C3: ",
+        "Haushalt!R100000C1: 1",
+        "Jahr 2026!R5C3:  [formula: of:=SUM([.A1:.A2];[$Haushalt.A2])]",
+    ] {
+        assert!(read.contains(found), "{found} missing in {read}");
+    }
+    // Nothing moved: the sheet is as long as before.
+    let rows: u64 = content
+        .split("</table:table>")
+        .next()
+        .unwrap()
+        .split("<table:table-row")
+        .skip(1)
+        .map(|row| {
+            row.split('>')
+                .next()
+                .unwrap()
+                .split_once("number-rows-repeated=\"")
+                .map_or(1, |(_, rest)| {
+                    rest.split('"').next().unwrap().parse().unwrap()
+                })
+        })
+        .sum();
+    assert_eq!(rows, 1_048_576, "{content}");
+}
+
+#[test]
+fn ods_cells_that_cannot_be_changed_safely_are_refused() {
+    let dir = Dir::new();
+    let file = dir.put("h.ods", &ods());
+    refused(&file, &["--cell", "Haushalt!C1", "--text", "x"], "B1");
+    refused(
+        &file,
+        &["--cell", "'Jahr 2026'!B1", "--number", "1"],
+        "B1:B2",
+    );
+    refused(
+        &file,
+        &["--cell", "'Jahr 2026'!B2", "--number", "1"],
+        "B1:B2",
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!A9", "--formula", "SUM(A1:A2)"],
+        "of:=",
+    );
+    refused(
+        &file,
+        &["--cell", "Haushalt!A9", "--formula", "of:=SUM([.A1],[.A2])"],
+        "of:=",
+    );
+    refused(
+        &file,
+        &["--cell", "Fehlt!A1", "--text", "x"],
+        "Haushalt, Jahr 2026",
+    );
+    // Function names with digits are no cell references.
+    let done = cells(
+        &[&file],
+        &[
+            "--cell",
+            "Haushalt!A9",
+            "--formula",
+            "of:=LOG10([.A2])+ATAN2(1;2)",
+        ],
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+}
+
+#[test]
+fn count_only_shows_what_the_cells_hold_and_changes_nothing() {
+    let dir = Dir::new();
+    for (name, bytes, cell, holds) in [
+        (
+            "h.xlsx",
+            xlsx(Book::default()),
+            "Haushalt!B4",
+            "620 [saved value; formula: SUM(B1:B2)]",
+        ),
+        ("h.ods", ods(), "Haushalt!B2", "1000 [formula: of:=[.A2]*2]"),
+        ("e.ods", ods(), "Haushalt!Z999", ""),
+        ("e.xlsx", xlsx(Book::default()), "Haushalt!Z999", ""),
+    ] {
+        let file = dir.put(name, &bytes);
+        let done = cells(&[&file], &["--cell", cell, "--count-only"]);
+        assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+        assert_eq!(said(&done, &file, cell), format!("vorher={holds:?}"));
+        assert_eq!(
+            done.out.lines().last().unwrap(),
+            "Summe: Dateien=1 Zellen=1 Fehler=0"
+        );
+        assert_eq!(fs::read(&file).unwrap(), bytes, "{name}");
+    }
+    assert_eq!(dir.names().len(), 4);
+}
+
+#[test]
+fn bad_cell_calls_are_refused_before_any_file_is_touched() {
+    let dir = Dir::new();
+    let before = xlsx(Book::default());
+    let file = dir.put("h.xlsx", &before);
+    let calls: &[&[&str]] = &[
+        &["--cell", "Haushalt!B1"],
+        &["--cell"],
+        &["--text", "x"],
+        &["--cell", "Haushalt!B1", "--text", "a", "--number", "1"],
+        &[
+            "--cell",
+            "Haushalt!B1",
+            "--cell",
+            "Haushalt!B2",
+            "--text",
+            "a",
+        ],
+        &["--cell", "B1", "--text", "a"],
+        &["--cell", "Haushalt!1B", "--text", "a"],
+        &["--cell", "Haushalt!A0", "--text", "a"],
+        &["--cell", "Haushalt!XFE1", "--text", "a"],
+        &["--cell", "Haushalt!A1048577", "--text", "a"],
+        &["--cell", "Haushalt!B1", "--number", "1,5"],
+        &["--cell", "Haushalt!B1", "--number", "inf"],
+        &["--cell", "Haushalt!B1", "--number", "NaN"],
+        &["--cell", "Haushalt!B1", "--number", ""],
+        &["--cell", "Haushalt!B1", "--formula", "="],
+        &["--cell", "Haushalt!B1", "--text", "a\u{1}"],
+        &[
+            "--cell",
+            "Haushalt!B1",
+            "--text",
+            "a",
+            "--search",
+            "b",
+            "--replace",
+            "c",
+        ],
+        &["--cell", "Haushalt!B1", "--text", "a", "--whole-paragraph"],
+        &[
+            "--cell",
+            "Haushalt!B1",
+            "--text",
+            "a",
+            "--cell",
+            "Haushalt!R1C2",
+            "--text",
+            "b",
+        ],
+    ];
+    for rest in calls {
+        let done = cells(&[&file], rest);
+        assert_eq!(done.code, 2, "{rest:?}: {}{}", done.out, done.err);
+        assert!(done.err.contains("replace"), "{rest:?}: {}", done.err);
+        assert!(
+            !done.err.contains("Unbekannte Option"),
+            "{rest:?}: {}",
+            done.err
+        );
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn search_is_for_text_documents_and_cell_for_spreadsheets() {
+    let dir = Dir::new();
+    for (name, bytes) in [("h.xlsx", xlsx(Book::default())), ("h.ods", ods())] {
+        let file = dir.put(name, &bytes);
+        refused(&file, &["--search", "Miete", "--replace", "x"], "--cell");
+    }
+    for (name, bytes) in [
+        ("a.docx", docx(&para(&[run_of(OLD)]))),
+        ("a.odt", odt("<text:p>a</text:p>")),
+    ] {
+        let file = dir.put(name, &bytes);
+        refused(&file, &["--cell", "Haushalt!A1", "--text", "x"], "--search");
+    }
+    assert!(run(&["replace", "--help"]).out.contains("--cell"));
+    assert!(run(&["--help"]).out.contains("--cell"));
+}
+
+#[test]
+fn signed_and_macro_spreadsheets_are_refused_unchanged() {
+    let dir = Dir::new();
+    let signed = |name| Book {
+        extra: vec![(name, "<x/>".to_string())],
+        ..Book::default()
+    };
+    for (name, bytes, why) in [
+        (
+            "s.xlsx",
+            xlsx(signed("_xmlsignatures/sig1.xml")),
+            "signiert",
+        ),
+        ("m.xlsx", xlsx(signed("xl/vbaProject.bin")), "Makros"),
+        (
+            "s.ods",
+            ods_with(TABLES, &[("META-INF/documentsignatures.xml", "<s/>")]),
+            "signiert",
+        ),
+        (
+            "m.ods",
+            ods_with(TABLES, &[("Basic/Standard/Module1.xml", "<m/>")]),
+            "Makros",
+        ),
+    ] {
+        let file = dir.put(name, &bytes);
+        refused(&file, &["--cell", "Haushalt!A1", "--text", "x"], why);
+    }
+}
+
+#[test]
+fn an_ods_that_never_had_a_formula_declares_the_formula_namespace_when_it_gets_one() {
+    let dir = Dir::new();
+    let content = format!(
+        "<office:document-content {OPEN}><office:body><office:spreadsheet><table:table table:name=\"Blatt\"><table:table-row><table:table-cell/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"
+    );
+    let file = dir.put(
+        "a.ods",
+        &package(&[("content.xml", content.as_bytes(), false)]),
+    );
+    let done = cells(&[&file], &["--cell", "Blatt!A1", "--formula", "of:=1+1"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    let now = part(&file, "content.xml");
+    assert!(
+        now.starts_with(
+            "<office:document-content xmlns:of=\"urn:oasis:names:tc:opendocument:xmlns:of:1.2\" "
+        ),
+        "{now}"
+    );
+}
+
+#[test]
+fn a_book_whose_only_formula_is_overwritten_promises_no_later_results() {
+    let dir = Dir::new();
+    let file = dir.put(
+        "a.xlsx",
+        &xlsx(Book {
+            year: "<sheetData/>".into(),
+            ..Book::default()
+        }),
+    );
+    let done = cells(&[&file], &["--cell", "Haushalt!B4", "--number", "1"]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert!(!done.out.contains("Formel"), "{}", done.out);
+}
+
+// ---- create ----
+
+fn create(target: &Path, spec: &str) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_lumen-document"))
+        .arg("create")
+        .arg(target)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The program may end before it has read everything.
+    let _ = child.stdin.take().unwrap().write_all(spec.as_bytes());
+    finished(child.wait_with_output().unwrap())
+}
+
+/// The invoices in both notations; `{sum}` and `{over}` are the formulas of the file's kind.
+fn invoices(kind: &str) -> String {
+    let (sum, over) = match kind {
+        "xlsx" => ("SUM(C2:C3)", "Rechnungen!C4*2"),
+        _ => ("of:=SUM([.C2:.C3])", "of:=[$Rechnungen.C4]*2"),
+    };
+    format!(
+        r#"{{"sheets": [
+          {{"name": "Rechnungen", "header": true, "columns": ["text", "date", "EUR", "integer"], "rows": [
+            ["Nummer", "Datum", "Betrag", "Stück"],
+            ["R-2026-001 Beispielhandel Nord & Söhne", {{"date": "2026-01-31"}}, 1234.5, 3],
+            ["R-2026-002", {{"date": "2026-02-28"}}, 65, null, true],
+            ["Summe", null, {{"formula": "{sum}"}}]
+          ]}},
+          {{"name": "Über <\"uns\">", "rows": [[{{"formula": "{over}"}}, "  zwei  Leerzeichen\nneue Zeile"]]}}
+        ]}}"#
+    )
+}
+
+#[test]
+fn a_table_is_created_read_by_blocks_and_changed_by_replace() {
+    for kind in ["xlsx", "ods"] {
+        let dir = Dir::new();
+        let file = dir.0.join(format!("neu.{kind}"));
+        let done = create(&file, &invoices(kind));
+        assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+        let range = if kind == "ods" { "R1C1:R4C5" } else { "A1:E4" };
+        assert_eq!(
+            line(&done, &file),
+            format!(
+                "Rechnungen: Bereich={range} geschrieben=14 danach=14 (Text=7 Zahl=3 Wahrheitswert=1 Datum=2 Formel=1)"
+            )
+        );
+        assert!(done.out.contains("ohne=2"), "{}", done.out);
+        assert!(
+            done.out
+                .contains("Summe: Dateien=1 angelegt=1 Blätter=2 Zellen=16 Fehler=0"),
+            "{}",
+            done.out
+        );
+        assert_eq!(dir.names(), [format!("neu.{kind}")]);
+        let read = read_blocks(&file);
+        let expected: &[&str] = if kind == "ods" {
+            &[
+                "Rechnungen!R2C2: 31.01.2026",
+                "Rechnungen!R2C3: 1234.5",
+                "Rechnungen!R3C5: TRUE",
+                "Rechnungen!R4C3:  [formula: of:=SUM([.C2:.C3])]",
+                "R1C1:  [formula: of:=[$Rechnungen.C4]*2]",
+                "Leerzeichen neue Zeile",
+            ]
+        } else {
+            &[
+                "Rechnungen!B2: 46053",
+                "Rechnungen!C2: 1234.5",
+                "Rechnungen!E3: 1",
+                "Rechnungen!C4: [formula; no saved value] SUM(C2:C3)",
+                "A1: [formula; no saved value] Rechnungen!C4*2",
+                "zwei  Leerzeichen\\nneue Zeile",
+            ]
+        };
+        for text in expected {
+            // `blocks` prints JSON lines.
+            let text = text.replace('"', "\\\"");
+            assert!(read.contains(&text), "{text} missing in {read}");
+        }
+
+        let changed = cells(
+            &[&file],
+            &[
+                "--cell",
+                "Rechnungen!C2",
+                "--number",
+                "2000",
+                "--cell",
+                "Rechnungen!C5",
+                "--number",
+                "7",
+                "--cell",
+                "Über <\"uns\">!B1",
+                "--text",
+                "neu",
+            ],
+        );
+        assert_eq!(changed.code, 0, "{}{}", changed.out, changed.err);
+        let read = read_blocks(&file);
+        assert!(read.contains("2000") && read.contains("neu"), "{read}");
+    }
+}
+
+#[test]
+fn the_package_carries_the_little_form_a_table_needs() {
+    let dir = Dir::new();
+    let (xlsx, ods) = (dir.0.join("a.xlsx"), dir.0.join("a.ods"));
+    for (file, kind) in [(&xlsx, "xlsx"), (&ods, "ods")] {
+        assert_eq!(create(file, &invoices(kind)).code, 0);
+    }
+    let sheet = part(&xlsx, "xl/worksheets/sheet1.xml");
+    let styles = part(&xlsx, "xl/styles.xml");
+    // A column carries its format, so that cells added later take it, and is as wide as its content.
+    let width = |column: u32| -> f64 {
+        let at = format!("<col min=\"{column}\" max=\"{column}\" width=\"");
+        let from = sheet.split_once(&at).unwrap().1;
+        from.split_once('"').unwrap().0.parse().unwrap()
+    };
+    assert!(width(1) > 35.0 && width(4) < 12.0, "{sheet}");
+    assert!(
+        styles.contains("<b/>") && styles.contains("#,##0.00 &quot;EUR&quot;"),
+        "{styles}"
+    );
+    assert!(styles.contains("dd.mm.yyyy"), "{styles}");
+    let workbook = part(&xlsx, "xl/workbook.xml");
+    assert!(workbook.contains("fullCalcOnLoad=\"1\""), "{workbook}");
+    let types = part(&xlsx, "[Content_Types].xml");
+    for name in [
+        "/xl/workbook.xml",
+        "/xl/styles.xml",
+        "/xl/worksheets/sheet2.xml",
+    ] {
+        assert!(types.contains(name), "{types}");
+    }
+
+    let first = entries(&fs::read(&ods).unwrap()).remove(0);
+    assert_eq!(
+        (first.0.as_str(), first.1),
+        ("mimetype", CompressionMethod::Stored)
+    );
+    assert_eq!(first.2, b"application/vnd.oasis.opendocument.spreadsheet");
+    assert!(part(&ods, "META-INF/manifest.xml").contains("content.xml"));
+    let content = part(&ods, "content.xml");
+    for text in [
+        "xmlns:of=",
+        "fo:font-weight=\"bold\"",
+        "<number:currency-symbol>EUR</number:currency-symbol>",
+        "table:default-cell-style-name=\"EUR\"",
+        "office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"1234.5\"",
+        "office:value-type=\"date\" office:date-value=\"2026-01-31\"",
+        "office:value-type=\"boolean\" office:boolean-value=\"true\"",
+    ] {
+        assert!(content.contains(text), "{text} missing in {content}");
+    }
+}
+
+#[test]
+fn given_formula_results_are_saved_and_said_to_be_unchecked() {
+    let spec = r#"{"sheets": [{"name": "A", "columns": ["EUR"], "rows": [
+        [5],
+        [{"formula": "SUM(A1)", "result": 7.5}],
+        [{"formula": "UPPER(\"x\")", "result": "X"}],
+        [{"formula": "1>0", "result": true}],
+        [{"formula": "TODAY()", "result": {"date": "2026-01-31"}}]]}]}"#;
+    let dir = Dir::new();
+    for kind in ["xlsx", "ods"] {
+        let file = dir.0.join(format!("a.{kind}"));
+        // In .ods a cell stands in square brackets.
+        let spec = match kind {
+            "xlsx" => spec.to_string(),
+            _ => spec.replace("SUM(A1)", "SUM([.A1])"),
+        };
+        let done = create(&file, &spec);
+        assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+        assert!(
+            done.out
+                .contains("übernommen=4 (nicht nachgerechnet) ohne=0"),
+            "{}",
+            done.out
+        );
+        let (name, expected): (&str, &[&str]) = if kind == "xlsx" {
+            (
+                "xl/worksheets/sheet1.xml",
+                &[
+                    "<f>SUM(A1)</f><v>7.5</v>",
+                    "t=\"str\"><f>UPPER(&quot;x&quot;)</f><v>X</v>",
+                    "t=\"b\"><f>1&gt;0</f><v>1</v>",
+                    "<f>TODAY()</f><v>46053</v>",
+                ],
+            )
+        } else {
+            (
+                "content.xml",
+                &[
+                    "table:formula=\"of:=SUM([.A1])\" office:value-type=\"currency\" office:currency=\"EUR\" office:value=\"7.5\"",
+                    "office:value-type=\"string\"><text:p>X</text:p>",
+                    "office:boolean-value=\"true\"",
+                    "office:date-value=\"2026-01-31\"",
+                ],
+            )
+        };
+        let content = part(&file, name);
+        for text in expected {
+            assert!(content.contains(text), "{text} missing in {content}");
+        }
+    }
+}
+
+#[test]
+fn text_that_looks_like_an_amount_stays_text_and_the_receipt_points_at_it() {
+    let dir = Dir::new();
+    let file = dir.0.join("a.xlsx");
+    let done = create(
+        &file,
+        r#"{"sheets": [{"name": "A", "header": true, "columns": ["EUR"], "rows": [["Betrag 2026"], [1], ["4.123,45"], ["offen"]]}]}"#,
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert!(
+        done.out.contains("(Text=3 Zahl=1)")
+            && done.out.contains(
+                "Hinweis: A: Text mit Ziffern in Spalte mit Zahlen- oder Datumsformat: A3;"
+            ),
+        "{}",
+        done.out
+    );
+}
+
+#[test]
+fn an_existing_file_is_never_overwritten_and_nothing_is_left_behind() {
+    let dir = Dir::new();
+    let spec = invoices("xlsx");
+    let held = dir.put("a.xlsx", b"mine");
+    let done = create(&held, &spec);
+    assert_eq!(done.code, 1, "{}{}", done.out, done.err);
+    assert_eq!(
+        line(&done, &held),
+        "Fehler: Die Datei ist schon vorhanden und wird nicht überschrieben. (keine Datei angelegt)"
+    );
+    assert_eq!(fs::read(&held).unwrap(), b"mine");
+    let link = dir.0.join("l.xlsx");
+    std::os::unix::fs::symlink(dir.0.join("nirgends"), &link).unwrap();
+    assert_eq!(create(&link, &spec).code, 1);
+    assert_eq!(create(&dir.0.join("fehlt/a.xlsx"), &spec).code, 1);
+    assert_eq!(dir.names(), ["a.xlsx", "l.xlsx"]);
+    // A new file has the rights any new file of the user gets.
+    let new = dir.0.join("b.xlsx");
+    assert_eq!(create(&new, &spec).code, 0);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(mode(&new), mode(&held));
+}
+
+#[test]
+fn wrong_requests_name_the_place_and_create_nothing() {
+    let sheet = |inner: &str| format!(r#"{{"sheets": [{{"name": "A", {inner}}}]}}"#);
+    let cell = |cell: &str| sheet(&format!(r#""rows": [[1, {cell}]]"#));
+    let named = |name: &str| format!(r#"{{"sheets": [{{"name": "{name}", "rows": []}}]}}"#);
+    let cases = [
+        ("{".to_string(), "JSON"),
+        (r#"{"sheets": []}"#.into(), "mindestens ein Blatt"),
+        (r#"{"sheet": []}"#.into(), "„sheet“"),
+        (sheet(r#""colums": []"#), "„colums“"),
+        (sheet(r#""rows": [1]"#), "A: Zeile 1"),
+        (sheet(r#""columns": ["euro"], "rows": []"#), "„euro“"),
+        (
+            cell(r#"{"formual": "A1"}"#),
+            "A!B1: Unbekannter Schlüssel „formual“",
+        ),
+        (cell(r#"{"result": 1}"#), "formula"),
+        (cell(r#"[1]"#), "A!B1:"),
+        (cell(r#"{"date": "2026-02-30"}"#), "Kein Datum"),
+        (cell(r#"{"date": "31.01.2026"}"#), "Kein Datum"),
+        (cell(r#"{"date": "1900-02-28"}"#), "01.03.1900"),
+        (cell(r#"{"formula": "of:=[.A1]"}"#), "Schreibweise"),
+        (
+            cell(r#"{"formula": "A1", "result": {"formula": "A1"}}"#),
+            "„formula“",
+        ),
+        (cell(r#""\u0001""#), "Steuerzeichen"),
+        (named(&"x".repeat(32)), "31 Zeichen"),
+        (named("a/b"), "Blattname"),
+        (named("'a"), "Blattname"),
+        (
+            r#"{"sheets": [{"name": "A", "rows": []}, {"name": "a", "rows": []}]}"#.into(),
+            "doppelt",
+        ),
+        (" ".repeat(16 * 1024 * 1024 + 1), "16 MiB"),
+    ];
+    let dir = Dir::new();
+    let file = dir.0.join("x.xlsx");
+    for (spec, why) in cases {
+        let done = create(&file, &spec);
+        assert_eq!(done.code, 1, "{why}: {}{}", done.out, done.err);
+        let told = line(&done, &file);
+        assert!(
+            told.starts_with("Fehler: ") && told.contains(why),
+            "{why}: {told}"
+        );
+        assert!(dir.names().is_empty(), "{why}: {:?}", dir.names());
+    }
+    // An .ods file knows dates before 1900, and an empty sheet gets a row that can be changed later.
+    let old = dir.0.join("alt.ods");
+    assert_eq!(create(&old, &cell(r#"{"date": "1887-05-01"}"#)).code, 0);
+    let empty = dir.0.join("leer.ods");
+    assert_eq!(create(&empty, &named("A")).code, 0);
+    assert_eq!(
+        cells(&[&empty], &["--cell", "A!B2", "--number", "1"]).code,
+        0
+    );
+
+    for args in [
+        vec!["create"],
+        vec!["create", "a.csv"],
+        vec!["create", "a.xlsx", "b.xlsx"],
+        vec!["create", "--force", "a.xlsx"],
+    ] {
+        let done = run(&args);
+        assert!(
+            done.code == 2 && done.err.contains("usage: lumen-document create"),
+            "{args:?}: {}",
+            done.err
+        );
+    }
+}
+
+#[test]
+fn the_help_names_reading_changing_and_creating_and_its_example_works() {
+    let top = run(&["--help"]).out;
+    for text in ["blocks xlsx", "replace FILE --cell", "create FILE"] {
+        assert!(top.contains(text), "{text} missing in {top}");
+    }
+    let help = run(&["create", "--help"]);
+    assert_eq!(help.code, 0, "{}", help.err);
+    let example = help
+        .out
+        .lines()
+        .find(|line| line.starts_with("{\"sheets\""))
+        .unwrap();
+    let dir = Dir::new();
+    let done = create(&dir.0.join("beispiel.xlsx"), example);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+}
+
+#[test]
+fn newer_functions_are_stored_the_way_the_file_format_names_them() {
+    let dir = Dir::new();
+    let spec = |formula: &str| {
+        let formula = formula.replace('"', "\\\"");
+        format!(r#"{{"sheets":[{{"name":"F","rows":[[{{"formula":"{formula}"}}]]}}]}}"#)
+    };
+
+    // Excel shows `#NAME?` for a newer function without its prefix.
+    let file = dir.0.join("f.xlsx");
+    let done = create(
+        &file,
+        &spec(
+            r#"textjoin("-",TRUE(),B1)&FILTER(B1:B2,C1:C2)&"XOR("&'IFS('!A1&_xlfn.IFS(1,2)&SUM(1)"#,
+        ),
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    let sheet = part(&file, "xl/worksheets/sheet1.xml");
+    let stored = "<f>_xlfn.TEXTJOIN(&quot;-&quot;,TRUE(),B1)&amp;_xlfn._xlws.FILTER(B1:B2,C1:C2)&amp;\
+                  &quot;XOR(&quot;&amp;'IFS('!A1&amp;_xlfn.IFS(1,2)&amp;SUM(1)</f>";
+    assert!(sheet.contains(stored), "{sheet}");
+
+    // The same way for a cell that is changed.
+    let done = run(&[
+        "replace",
+        file.to_str().unwrap(),
+        "--cell",
+        "F!A2",
+        "--formula",
+        "XLOOKUP(1,B1:B2,C1:C2)",
+    ]);
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    assert!(part(&file, "xl/worksheets/sheet1.xml").contains("<f>_xlfn.XLOOKUP(1,"));
+
+    // LET needs its variable names prefixed as well, which is not done here.
+    let done = create(&dir.0.join("let.xlsx"), &spec("LET(x,1,x+1)"));
+    assert_eq!(done.code, 1, "{}", done.out);
+    assert!(done.out.contains("LET und LAMBDA"), "{}", done.out);
+
+    let file = dir.0.join("f.ods");
+    let done = create(
+        &file,
+        &spec(
+            r#"of:=TEXTJOIN("-";TRUE();[.B1])&ifs(1;2)&COM.MICROSOFT.CONCAT([.B1])&STDEV.S([.B1])&XOR(1)&SUM(1)"#,
+        ),
+    );
+    assert_eq!(done.code, 0, "{}{}", done.out, done.err);
+    let content = part(&file, "content.xml");
+    let stored = "table:formula=\"of:=COM.MICROSOFT.TEXTJOIN(&quot;-&quot;;TRUE();[.B1])&amp;\
+                  COM.MICROSOFT.IFS(1;2)&amp;COM.MICROSOFT.CONCAT([.B1])&amp;\
+                  COM.MICROSOFT.STDEV.S([.B1])&amp;XOR(1)&amp;SUM(1)\"";
+    assert!(content.contains(stored), "{content}");
 }

@@ -139,7 +139,7 @@ def download(url, destination, checksum, size):
 
 def install_engine():
     """Install the managed release selected by the desktop service."""
-    from lumen_service import engine_package, program
+    from lumen_service import engine_package, program, stage_engine
     from setup_diagnostics import version_text
     info = engine_package()
     ENGINE_VERSION = info['version']
@@ -163,7 +163,9 @@ def install_engine():
     target.parent.mkdir(parents=True, exist_ok=True)
     arch, size, checksum = assets[platform.machine()]
     report(tr('Kompatible Engine für Lumen einrichten …'))
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.lumen-install-') as tmp, \
+            (Path(tmp)/'pending').open('xb') as owner:
+        stage_engine(tmp, owner)
         archive = Path(tmp)/'engine.tar.gz'; candidate = Path(tmp)/'opencode'
         download(f'https://github.com/anomalyco/opencode/releases/download/v{ENGINE_VERSION}/opencode-linux-{arch}.tar.gz',
                  archive, checksum, size)
