@@ -18,6 +18,7 @@ from PySide6.QtQuickControls2 import QQuickStyle
 from PySide6.QtTest import QTest
 from search_controller import SearchController
 from search_qml import Activation, create_window
+from test_wait import until
 
 app = QGuiApplication([])
 app.setQuitOnLastWindowClosed(False)
@@ -55,8 +56,7 @@ with tempfile.TemporaryDirectory() as root:
         click(button)
         other.show()
         other.requestActivate()
-        QTest.qWait(40)
-        assert other.isActive() and not w.isVisible() and not composer.hasActiveFocus()
+        assert until(lambda: other.isActive() and not w.isVisible() and not composer.hasActiveFocus())
     finally:
         other.close()
         w.hide()
@@ -198,6 +198,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from search_controller import SearchController
 from search_qml import create_window
+from test_wait import until, settled
 app=QGuiApplication([])
 with tempfile.TemporaryDirectory() as tmp:
  c=SearchController(tmp,applications=[]);engine,w=create_window(app,c)
@@ -210,20 +211,25 @@ with tempfile.TemporaryDirectory() as tmp:
   flick=next(i for i in walk(view) if i.metaObject().indexOfProperty('contentY') >= 0)
   def msg(role,text,key):return dict(info=dict(role=role,id=key),parts=[dict(type='text',text=text)])
   history=[msg('user','Question','u1'),msg('assistant','Old answer\\n\\n'*80,'a1'),msg('user','Next','u2')]
-  c.update_messages(history);QTest.qWait(150)
+  def place():return flick.property('contentY'),view.property('messageEnd'),view.property('turnY')
+  def update(messages,shown):
+   c.update_messages(messages);assert until(shown);settled(place)
+  def grown(messages):
+   end=view.property('messageEnd');update(messages,lambda:view.property('messageEnd')>end)
+  update(history,lambda:view.property('messageEnd')>0 and abs(flick.property('contentY')-view.property('turnY'))<2)
   assert abs(flick.property('contentY')-view.property('turnY'))<2
   answer=msg('assistant','New answer\\n\\n'*80,'a2')
-  c.update_messages(history+[answer]);QTest.qWait(100)
+  grown(history+[answer])
   start=flick.property('contentY');maximum=view.property('contentHeight')-view.property('availableHeight')
   assert start>500 and abs(start-view.property('turnY'))<2,(start,view.property('turnY'))
   answer['parts'][0]['text']+='More text\\n\\n'*30
-  c.update_messages(history+[answer]);QTest.qWait(100)
+  grown(history+[answer])
   assert abs(flick.property('contentY')-start)<2,(flick.property('contentY'),start)
   view.setProperty('anchoringTurn',False);flick.setProperty('contentY',120)
   answer['parts'][0]['text']+='Another chunk'
-  c.update_messages(history+[answer]);QTest.qWait(100)
+  grown(history+[answer])
   assert abs(flick.property('contentY')-120)<2,flick.property('contentY')
-  c.update_messages(history+[answer,msg('user','Again','u3'),msg('assistant','Third answer\\n\\n'*80,'a3')]);QTest.qWait(100)
+  update(history+[answer,msg('user','Again','u3'),msg('assistant','Third answer\\n\\n'*80,'a3')],lambda:flick.property('contentY')>start+500)
   assert flick.property('contentY')>start+500
  finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
 """)
@@ -236,6 +242,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from search_controller import SearchController
 from search_qml import create_window
+from test_wait import until, settled
 app=QGuiApplication([])
 with tempfile.TemporaryDirectory() as tmp:
  c=SearchController(tmp,applications=[]);engine,w=create_window(app,c)
@@ -251,20 +258,23 @@ with tempfile.TemporaryDirectory() as tmp:
   assert not button.isVisible()
   def answer(text):return dict(info=dict(role='assistant',id='answer'),parts=[dict(type='text',text=text)])
   text='A paragraph of the answer.\\n\\n'*80
-  c.update_messages([answer(text)]);QTest.qWait(100)
+  def place():return flick.property('contentY'),view.property('messageEnd'),button.isVisible()
+  def reaches(shown):
+   assert until(shown);settled(place)
+  c.update_messages([answer(text)]);reaches(button.isVisible)
   assert button.isVisible() and button.property('text')=='Jump to latest message'
   point=button.mapToScene(QPointF(button.width()/2,button.height()/2)).toPoint()
-  QTest.mouseClick(w,Qt.LeftButton,Qt.NoModifier,point);QTest.qWait(50)
+  QTest.mouseClick(w,Qt.LeftButton,Qt.NoModifier,point);reaches(lambda:not button.isVisible())
   assert not button.isVisible()
   assert abs(flick.property('contentY')-max(0,view.property('messageEnd')-view.property('availableHeight')+12))<2
   text+='A streamed paragraph.\\n\\n'*30
-  c.update_messages([answer(text)]);QTest.qWait(100)
+  c.update_messages([answer(text)]);reaches(button.isVisible)
   assert button.isVisible(), 'More streamed content must remain reachable'
-  flick.setProperty('contentY',0);button.forceActiveFocus();QTest.keyClick(w,Qt.Key_Space);QTest.qWait(50)
+  flick.setProperty('contentY',0);reaches(button.isVisible);button.forceActiveFocus();QTest.keyClick(w,Qt.Key_Space);reaches(lambda:not button.isVisible())
   assert not button.isVisible()
-  w.setWidth(620);w.setHeight(560);QTest.qWait(80);flick.setProperty('contentY',0);QTest.qWait(30)
+  w.setWidth(620);w.setHeight(560);settled(place);flick.setProperty('contentY',0);reaches(lambda:button.isVisible() and button.width()<w.width()-48)
   assert button.isVisible() and button.width()<w.width()-48
-  c.update_messages([answer('Short answer')]);QTest.qWait(100)
+  c.update_messages([answer('Short answer')]);reaches(lambda:not button.isVisible())
   assert not button.isVisible(), 'No jump button for non-scrollable content'
  finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
 """)
@@ -312,6 +322,7 @@ from PySide6.QtQuick import QQuickWindow
 from PySide6.QtTest import QTest
 from search_controller import SearchController
 from search_qml import create_window, Activation
+from test_wait import until
 app=QGuiApplication([]);app.setQuitOnLastWindowClosed(False)
 with tempfile.TemporaryDirectory() as tmp:
  c=SearchController(tmp,applications=[]);engine,w=create_window(app,c);activation=Activation(w,c)
@@ -319,23 +330,24 @@ with tempfile.TemporaryDirectory() as tmp:
  other=QQuickWindow();child=QQuickWindow();child.setTransientParent(w);child.setFlags(Qt.Dialog)
  for surface in (other,child):surface.resize(300,200)
  try:
-  activation.Activate();QTest.qWait(50);assert w.isVisible() and w.isActive()
-  child.show();child.requestActivate();QTest.qWait(50)
+  activation.Activate();assert until(lambda: w.isVisible() and w.isActive())
+  child.show();child.requestActivate();assert until(lambda: app.focusWindow()==child)
+  app.processEvents()  # a hide queued by the focus change would run now
   assert child.isActive() and w.isVisible(), 'A search-owned dialog must not dismiss the search'
-  child.hide();w.requestActivate();QTest.qWait(30)
-  other.show();other.requestActivate();QTest.qWait(50)
-  assert other.isActive() and not w.isVisible(), 'Clicking another window must dismiss the search'
-  activation.Activate();QTest.qWait(50);assert w.isVisible() and w.isActive()
+  child.hide();w.requestActivate();assert until(lambda: app.focusWindow()==w)
+  other.show();other.requestActivate()
+  assert until(lambda: other.isActive() and not w.isVisible()), 'Clicking another window must dismiss the search'
+  activation.Activate();assert until(lambda: w.isVisible() and w.isActive())
   activation.Activate();QTest.qWait(30);assert w.isVisible(), 'Repeated opening must not toggle the search away'
   assert c.query=='Keep this draft' and c.backend.session=='preserved'
   w.close();QTest.qWait(20);assert not w.isVisible()
-  other.requestActivate();QTest.qWait(20)
-  activation.Activate();QTest.qWait(50);assert w.isVisible() and w.isActive()
-  QTest.keyClick(w,Qt.Key_Escape);QTest.qWait(20);assert not w.isVisible()
-  other.requestActivate();QTest.qWait(20)
-  activation.Activate();QTest.qWait(50);assert w.isVisible() and w.isActive()
-  other.show();other.requestActivate();QTest.qWait(50)
-  assert not w.isVisible(), 'Outside focus must still dismiss after reopening'
+  other.requestActivate();assert until(other.isActive)
+  activation.Activate();assert until(lambda: w.isVisible() and w.isActive())
+  QTest.keyClick(w,Qt.Key_Escape);assert until(lambda: not w.isVisible())
+  other.requestActivate();assert until(other.isActive)
+  activation.Activate();assert until(lambda: w.isVisible() and w.isActive())
+  other.show();other.requestActivate()
+  assert until(lambda: not w.isVisible()), 'Outside focus must still dismiss after reopening'
   assert c.query=='Keep this draft' and c.backend.session=='preserved'
  finally:
   child.hide();other.hide();c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)

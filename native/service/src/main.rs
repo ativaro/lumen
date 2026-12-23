@@ -5,7 +5,9 @@
 //! Lumen Notes (`notebook.rs`).
 //! `lumen-service server-programs` is the person's list of MCP programs for her Server, and
 //! `server-programs run`, beside the server connection, passes the Server's requests to them
-//! (`programs.rs`). `lumen-service computer` is the person's switch "Lumen may use this computer";
+//! (`programs.rs`). `lumen-service chat-notices`, beside the same connection, shows chat messages with
+//! the reply field of the notification service (`notices.rs`).
+//! `lumen-service computer` is the person's switch "Lumen may use this computer";
 //! with it on, the same connection runs the Server's commands here, each in a systemd unit of its own
 //! (`computer.rs`).
 //!
@@ -30,6 +32,7 @@ mod launcher;
 mod learning;
 mod memory;
 mod notebook;
+mod notices;
 mod persona;
 mod programs;
 mod recall;
@@ -130,6 +133,18 @@ mod sys {
         }
     }
 
+    /// Blocks until one of the two descriptors has something to read or its other end is gone, and says which.
+    pub fn wait(fds: [std::os::fd::RawFd; 2]) -> [bool; 2] {
+        let mut set = fds.map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        // SAFETY: `set` is a writable array of as many entries as the length passed.
+        unsafe { libc::poll(set.as_mut_ptr(), set.len() as libc::nfds_t, -1) };
+        set.map(|entry| entry.revents != 0)
+    }
+
     pub fn uid() -> u32 {
         // SAFETY: geteuid has no preconditions and cannot fail.
         unsafe { libc::geteuid() }
@@ -217,7 +232,8 @@ fn read(stream: &mut UnixStream) -> (Option<Value>, Vec<u8>) {
 /// What the main thread is given: a connection of this user, or a meaning search a memory
 /// operation of another thread asks for (answered on its channel).
 enum Incoming {
-    Connection(UnixStream),
+    /// The request line already read, and what followed it.
+    Connection(UnixStream, Option<Value>, Vec<u8>),
     Search(Value, std::sync::mpsc::Sender<Value>),
 }
 
@@ -551,16 +567,21 @@ fn serve() -> Result<(), String> {
     // The proof of this run for the requests that carry the person's seat key (`seat.rs`).
     seat::issue_proof(&folder).map_err(failed)?;
     let engines = engines(&folder, socket.clone())?;
-    // A thread waits for connections and hands those of this user over at once; requests that
-    // arrive while the model loads wait in the channel. Others are closed unanswered.
+    // A thread waits for connections and has each of this user read on a short-lived thread of its
+    // own: a client that has not sent its line yet holds nobody else up. Requests that arrive while
+    // the model loads wait in the channel. Connections of others are closed unanswered.
     let (sender, connections) = std::sync::mpsc::channel();
     let _ = INCOMING.set(std::sync::Mutex::new(sender.clone()));
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            if sys::peer(&stream) == Some(uid) && sender.send(Incoming::Connection(stream)).is_err()
-            {
-                break;
+        for mut stream in listener.incoming().flatten() {
+            if sys::peer(&stream) != Some(uid) {
+                continue;
             }
+            let sender = sender.clone();
+            let _ = std::thread::Builder::new().spawn(move || {
+                let (request, leftover) = read(&mut stream);
+                let _ = sender.send(Incoming::Connection(stream, request, leftover));
+            });
         }
     });
     let mut memory = memory::Memory::new();
@@ -576,8 +597,7 @@ fn serve() -> Result<(), String> {
             Ok(Incoming::Search(request, answer)) => {
                 let _ = answer.send(memory.search(request));
             }
-            Ok(Incoming::Connection(mut stream)) => {
-                let (request, leftover) = read(&mut stream);
+            Ok(Incoming::Connection(mut stream, request, leftover)) => {
                 // Notebook requests wait for locks and the disk: each runs on a thread of its own.
                 if let Some(request) = request.as_ref().filter(|r| {
                     r["v"] == json!(VERSION)
@@ -739,6 +759,11 @@ fn main() -> ExitCode {
             _ => Err("usage: lumen-service server-programs [run]".into()),
         };
         return report(done);
+    }
+    if let [command] = &arguments[..]
+        && command == "chat-notices"
+    {
+        return report(notices::run());
     }
     if !arguments.is_empty() {
         eprintln!("usage: lumen-service (Lumen starts it on demand)");

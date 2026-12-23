@@ -94,7 +94,9 @@ class ReturnTest(PrivateHostFixture):
             type(self).lapsed = True  # the Server's session ran out while the computer slept
             asleep[0] = 16 * 60
             window.timer.start()
-            self.wait(lambda: any(call['path'] == '/api/me' for call in self.calls[asked:]) and window._worker is None)
+            # The renewed page is shown a few event rounds after the last request is through.
+            self.wait(lambda: any(call['path'] == '/api/me' for call in self.calls[asked:]) and window._worker is None
+                      and self.here(window))
             first = next(call['path'] for call in self.calls[asked:]
                          if call['path'] in ('/api/me', '/bridge/apps/session-renew'))
             self.assertEqual(first, '/bridge/apps/session-renew')

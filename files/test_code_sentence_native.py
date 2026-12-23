@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QFrame, QListWidget, QMenu,
 from PySide6.QtTest import QTest
 from plan_dialog import PlanDialog, StepDialog
 from lumen_store import Store
+from test_wait import settled
 
 
 class NativeSentenceTest(unittest.TestCase):
@@ -95,8 +96,13 @@ class NativeSentenceTest(unittest.TestCase):
         self.assertEqual(d.steps.item(0).data(Qt.UserRole)['scope'],'system')
 
     def test_action_menu_opens_at_the_focused_action(self):
-        d=self.dialog(self.value());d.show();QTest.qWait(20)
-        button=d.native_sentence.menu_buttons[0];button.setFocus();locations=[]
+        d=self.dialog(self.value());d.show()
+        # The sentence is built anew and laid out over several event rounds after showing; a click before that
+        # opens the menu at the old place, or hits a button that is about to go.
+        def place():
+            first=d.native_sentence.menu_buttons[0]
+            return first,first.mapToGlobal(first.rect().bottomLeft())
+        button=settled(place)[0];button.setFocus();locations=[]
         def close_menu():
             menu=self.app.activePopupWidget()
             if isinstance(menu,QMenu):locations.append(menu.geometry());menu.close()

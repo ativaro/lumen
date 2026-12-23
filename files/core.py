@@ -195,8 +195,9 @@ class FileWorker(QThread):
             while value['status'] in ACTIVE:
                 self.progress.emit(value['current'] or tr('Übertragung wird vorbereitet …'))
                 time.sleep(.3)
+                ended = process.poll() is not None  # before reading: an ended process has written its last state
                 value = store.setting(PREFIX + value['id'])
-                if process.poll() is not None and value['status'] in ACTIVE:
+                if ended and value['status'] in ACTIVE:
                     raise RuntimeError(tr('Transferprozess wurde unterbrochen. Ziel vor erneutem Versuch prüfen.'))
             self.completed.emit(value['done'], value['errors'])
         except Exception as error:

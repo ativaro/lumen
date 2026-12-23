@@ -28,7 +28,10 @@ def tickets(store):
             try: lease = store.acquire('transfer-' + value['id'])
             except BlockingIOError: continue
             try:
-                value.update(update(store, value['id'], status='paused', errors=[tr('Transferprozess wurde unterbrochen. Ziel vor erneutem Versuch prüfen.')]))
+                # Read again: its supervisor may have written its last state and ended since the list was read.
+                value.update(store.setting(PREFIX + value['id'], {}))
+                if value['status'] in ACTIVE:
+                    value.update(update(store, value['id'], status='paused', errors=[tr('Transferprozess wurde unterbrochen. Ziel vor erneutem Versuch prüfen.')]))
             finally: os.close(lease)
     return sorted(values, key=lambda v: v['created'], reverse=True)
 

@@ -114,6 +114,15 @@ class ServiceTest(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(ticks(), before)
 
+    def test_a_client_that_has_not_sent_its_line_holds_nobody_else_up(self):
+        build = lumen_service.ask({'op': 'hello'})['build']
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as silent:
+            silent.connect(str(self.runtime / 'lumen/service.sock'))
+            self.assertEqual(lumen_service.ask({'op': 'hello'}, timeout=1), {'build': build})
+            silent.settimeout(5)
+            silent.shutdown(socket.SHUT_WR)  # it never sends a line: it is still told so
+            self.assertEqual(json.loads(silent.recv(1 << 16))['error'], 'invalid_request')
+
     def test_a_killed_service_is_started_again_by_the_next_request(self):
         lumen_service.ask({'op': 'hello'})
         pid = self.pid()

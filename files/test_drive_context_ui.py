@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch, Mock
@@ -165,21 +166,25 @@ class DriveContextUITest(unittest.TestCase):
         for name,path in zip(('A.txt','B.txt'),paths):
             item=browser.QStandardItem(name);item.setData(path,Qt.UserRole);model.appendRow(item)
         self.window.proxy.setSourceModel(model);self.window.set_file_root(QModelIndex())
+        def settle():
+            # The preview follows the selection after a short delay; a busy machine needs longer than any fixed wait.
+            QTest.qWait(10);end=time.monotonic()+15
+            while self.window.preview_delay.isActive() and time.monotonic()<end:QTest.qWait(10)
         def select(row):
             index=self.window.proxy.mapFromSource(model.index(row,0))
             self.window.view.selectionModel().select(index,QItemSelectionModel.ClearAndSelect|QItemSelectionModel.Rows)
-            QTest.qWait(160)
+            settle()
         with patch.object(self.window.drive,'preview') as preview:
             select(0);preview.assert_called_once_with([paths[0]]);preview.reset_mock()
             QTest.mouseClick(self.window.preview_button,Qt.LeftButton)
             select(1);preview.assert_not_called()
-            QTest.mouseClick(self.window.preview_button,Qt.LeftButton);QTest.qWait(160)
+            QTest.mouseClick(self.window.preview_button,Qt.LeftButton);settle()
             preview.assert_called_once_with([paths[1]]);preview.reset_mock()
-            self.window.preview.hide();self.window.reload_settings();QTest.qWait(160)
+            self.window.preview.hide();self.window.reload_settings();settle()
             preview.assert_called_once_with([paths[1]]);preview.reset_mock()
-            self.window.ask_lumen('open',[]);QTest.qWait(160)
+            self.window.ask_lumen('open',[]);settle()
             select(0);preview.assert_not_called()
-            self.window.assistant_dock.hide();QTest.qWait(160)
+            self.window.assistant_dock.hide();settle()
             preview.assert_called_once_with([paths[0]])
 
     def test_chat_submit_and_clear_keep_drive_context_separate_from_paths(self):

@@ -45,6 +45,17 @@ def unit():
         return False
 
 
+def window(command):
+    """Starts a window and returns its process, which lasts as long as the window. From a systemd unit (the server
+    connection) as a unit of its own: the window would end with the connection, and the connection may have started
+    before the session had a display to hand down. The user manager has it, and the unit stays as long as any program
+    in it does."""
+    if unit() and shutil.which('systemd-run'):
+        command = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--property=ExitType=cgroup', '--',
+                   *command]
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def start(binary, scope=True):
     """A second service started at the same time finds the lock taken and leaves. Started from a systemd
     unit, the service gets a scope of its own: the unit's end would otherwise end the service the views share."""

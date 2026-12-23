@@ -21,6 +21,19 @@ engine's tool server (below).
 - Every connection is checked with `SO_PEERCRED`; one from another user is closed unanswered. The
   binding checks the service's user the same way before it sends anything.
 
+## Chat notifications with a reply field
+
+`lumen-service chat-notices` (`src/notices.rs`) is a child of the server connector (`files/chat_reply.py`)
+on two pipes; nothing on the socket reaches it and no socket request carries reply text. It shows the
+notification of a chat message through `org.freedesktop.Notifications`, with a reply field only where
+`GetCapabilities` names `inline-reply`, and takes a signal only from the connection that answered `Notify`.
+For each answer it makes the key (a number of that notification and the words), asks the connector to send
+it, repeats an unclear try once with the same key and names why one failed. The connector sends it as the
+chat window of this desktop does: through the open window's own session (`chat-reply.sock` in the
+service's runtime folder, with the proof of the running service), or, without a window, through a session
+of its own. A second chat session would end the open window's, so it never takes one beside a window.
+When the input ends, a notification that still has a reply field becomes an ordinary one.
+
 ## Managed engine check
 
 `lumen-service engine-package` reads the same selection as the conversation service without

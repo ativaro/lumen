@@ -96,7 +96,7 @@ def publish(
         (source, 100),
         (external_id, 200),
         (title, 300),
-        (body, 2000),
+        (body, 10000),  # holds a chat message of 8000 characters that did not go (chat_reply.py)
         (scope, 300),
         (target, 4096),
     ):
@@ -145,7 +145,13 @@ def publish(
     return identity
 
 
-def toast(source, identity, ring=0):
+def toast(source, identity, ring=0, chat=None):
+    # A chat message (`chat`: its target, title and words) is shown with a reply field where the desktop has one.
+    if chat:
+        from chat_reply import show
+
+        if show(identity, **chat):
+            return
     # A call rings until `ring`: the popup stays that long, with a ringtone (NotificationToast.qml).
     left = int((ring - time.time()) * 1000)
     call = ["-t", str(left), "-h", "string:category:call.incoming",

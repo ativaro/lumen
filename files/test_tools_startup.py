@@ -40,12 +40,14 @@ class StartupIsolation(unittest.TestCase):
     def test_native_activation_accepts_only_empty_request_without_library(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QWidget
+        from test_wait import until
         root,profile,env=self.pilot_environment();window=QWidget();received=[]
         server=tools_app.listen_window(window,received.append,root=profile/'runtime')
         try:
             for request in ({'unknown':'a'*32},{'path':'/unopened.pdf'},{}):
                 self.assertTrue(tools_app.forward_window(profile/'runtime',request,private=True))
                 QTest.qWait(30)
+            until(lambda:received[-1:]==[{}])  # the last request is the one that passes
             self.assertEqual(received,[{}])
         finally:server.close();window.deleteLater()
 
@@ -61,6 +63,7 @@ class StartupIsolation(unittest.TestCase):
     def test_private_notes_activation_has_explicit_keys_and_no_command_tunnel(self):
         from PySide6.QtTest import QTest
         from PySide6.QtWidgets import QWidget
+        from test_wait import until
         root,profile,env=self.pilot_environment();window=QWidget();received=[]
         server=tools_app.listen_window(window,received.append,root=profile/'runtime',request_keys=('reference','handoff'))
         try:
@@ -68,6 +71,7 @@ class StartupIsolation(unittest.TestCase):
                       {'reference':{}}, {'reference':'x','handoff':'y'}, {'path':'/unopened.pdf'}, {})
             for request in requests:
                 self.assertTrue(tools_app.forward_window(profile/'runtime',request,private=True));QTest.qWait(30)
+            until(lambda:received[-1:]==[{}])
             self.assertEqual(received,[requests[0],requests[1],{}])
         finally:server.close();window.deleteLater()
 

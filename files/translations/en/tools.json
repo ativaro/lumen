@@ -841,5 +841,18 @@
   "Zuerst einen erreichbaren Notizordner wählen.": "Choose an accessible knowledge folder first.",
   "{0} Erinnerung gespeichert · in den Gedächtniseinstellungen überprüfbar": "{0} memory saved · review in Lumen Notes",
   "{0} Erinnerungen gespeichert · in den Gedächtniseinstellungen überprüfbar": "{0} memories saved · review in Lumen Notes",
-  "Öffne Lumen Notes und prüfe den Abgleich.": "Open Lumen Notes and check synchronization."
+  "Öffne Lumen Notes und prüfe den Abgleich.": "Open Lumen Notes and check synchronization.",
+  "Antwort schreiben …": "Write a reply …",
+  "Antwort nicht bestätigt": "Reply not confirmed",
+  "Antwort nicht gesendet": "Reply not sent",
+  "Keine Verbindung zum Lumen Server.": "No connection to the Lumen Server.",
+  "Der Server hat nichts bestätigt. Die Antwort ist vielleicht nicht angekommen.": "The server confirmed nothing. The reply may not have arrived.",
+  "Dieser Rechner ist nicht mehr mit deinem Server verbunden.": "This computer is no longer connected to your server.",
+  "Die Serververbindung wurde inzwischen geändert.": "The server connection has changed in the meantime.",
+  "Diesem Rechner fehlt die Erlaubnis „Chat & Meet“. Du gibst sie auf deinem Server unter Einstellungen → Verbindungen und Geräte → Geräte → Serverdaten.": "This computer is missing the “Chat & Meet” permission. You grant it on your server under Settings → Connections and devices → Devices → Server data.",
+  "Lumen antwortet von diesem Rechner erst mit der Erlaubnis „Gespräche und Serveraufträge“. Du gibst sie auf deinem Server unter Einstellungen → Verbindungen und Geräte → Geräte → Serverdaten.": "Lumen only answers from this computer with the “Conversations and server tasks” permission. You grant it on your server under Settings → Connections and devices → Devices → Server data.",
+  "Dein Server nimmt @Lumen aus einer Mitteilung noch nicht an. Aktualisiere den Lumen Server oder frage im Chat.": "Your server does not accept @Lumen from a notification yet. Update the Lumen Server or ask in the chat.",
+  "Diesen Chat gibt es für dich nicht mehr.": "This chat no longer exists for you.",
+  "Die Antwort ist zu lang (höchstens 8000 Zeichen).": "The reply is too long (8000 characters at most).",
+  "Der Server hat die Antwort nicht angenommen.": "The server did not accept the reply."
 }

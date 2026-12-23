@@ -283,6 +283,19 @@ class AppSession:
             raise SessionError(self.state)
         return result
 
+    def post_keyed(self, path, body):
+        """One write that carries its own key, so that sending it again stores nothing twice: it leaves this session as
+        it is, whatever comes back (`request` ends it on a refusal and locks it on a lost connection, which would shut
+        the window that lends it). {"status": the Server's}, 0 when it went out and nothing came back."""
+        try:
+            self._http(path, body)
+        except urllib.error.HTTPError as error:
+            error.close()
+            return {'status': error.code}
+        except Exception:
+            return {'status': 0}
+        return {'status': 200}
+
     def connect(self):
         if self.uncertain:raise SessionError('uncertain')
         self.close()

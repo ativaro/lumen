@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from lumen_i18n import tr
 from settings_krunner import KRunnerModules
+from test_wait import until
 
 
 def plugin(key, name, description, enabled=True, locked=''):
@@ -176,7 +177,7 @@ class RunnerModulesTest(unittest.TestCase):
         d.favorite.setFocus()
         QTimer.singleShot(5, choose_first)
         QTest.keyClick(d.favorite, Qt.Key_Space)
-        QTest.qWait(25)
+        until(lambda: self.run.call_args.args[0] != ['--list'])
         self.assertEqual(self.run.call_args.args[0], ['--favorite','lumen-runner','add','["pinned"]'])
         self.assertFalse(d.favorite.isEnabled())
         self.reply(dict(modules=[FILES, dict(LUMEN, immutable=True, lockedReason='favorite'), LOCKED],
@@ -232,8 +233,7 @@ class RunnerModulesTest(unittest.TestCase):
         self.assertEqual(d.current_id(), '11')
         self.assertTrue(d.plugins.viewport().rect().contains(d.plugins.visualItemRect(d.plugins.currentItem()).center()))
         d.feedback_timer.start(1)
-        QTest.qWait(20)
-        self.assertFalse(d.status.isVisible())
+        self.assertTrue(until(lambda: not d.status.isVisible()))
         self.assertTrue(d.detail.isVisible())
         self.assertIn('Description', d.detail.text())
         self.assertEqual(d.width(), 338)

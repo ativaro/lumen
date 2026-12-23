@@ -31,7 +31,8 @@ Item {
     property int discussionAttempts: 0
     property date now: new Date()
     readonly property bool inhibited: gaming || locked || settings.notificationsInhibitedUntil > now || settings.notificationsInhibitedByApplication || (settings.inhibitNotificationsWhenFullscreen && settings.fullscreenFocused) || (settings.inhibitNotificationsWhenScreensMirrored && settings.screensMirrored)
-    onInhibitedChanged: { if(primary) N.Server.inhibited=inhibited; if(inhibited) popup.dismiss(); }
+    // A lock hides even a reply being written; anything else waits until it is sent or closed.
+    onInhibitedChanged: { if(primary) N.Server.inhibited=inhibited; if(inhibited && (locked || !popup.replying)) popup.dismiss(); }
     onPrimaryChanged: {if(primary){startedAt=Date.now();Qt.callLater(refresh);}else{ownsPopups=false;popup.dismiss();}}
     onOwnsPopupsChanged:if(ownsPopups){startedAt=Date.now();rebuildTimer.restart()}
     function checkLock() {
@@ -106,7 +107,7 @@ Item {
     function displayNotice(row) {
         if(inhibited || !row.localIdentity) return row;
         const local=localItems.find(item=>item.id===row.localIdentity);
-        return local ? Object.assign({},local,{system:false,localIdentity:row.localIdentity}) : row;
+        return local ? Object.assign({},local,{system:false,localIdentity:row.localIdentity,reply:row.reply}) : row;
     }
     onLocalItemsChanged: {
         if(popup.visible && popup.notice && popup.notice.localIdentity && !inhibited) {
@@ -136,7 +137,11 @@ Item {
                 icon:/^[a-zA-Z0-9_.-]+$/.test(value(N.Notifications.ApplicationIconNameRole)||"") ? value(N.Notifications.ApplicationIconNameRole) : "notifications", title:String(value(N.Notifications.SummaryRole) || "").slice(0,300),
                 body:body.slice(0,2000), updated:new Date(date).getTime()/1000,
                 read:!!value(N.Notifications.ReadRole), archived:false, snoozed:0,
-                attention:value(N.Notifications.UrgencyRole)===N.Notifications.CriticalUrgency, actions:actions};
+                attention:value(N.Notifications.UrgencyRole)===N.Notifications.CriticalUrgency, actions:actions,
+                reply:value(N.Notifications.HasReplyActionRole) ? {
+                    label:String(value(N.Notifications.ReplyActionLabelRole) || tr("Antworten")).slice(0,100),
+                    placeholder:String(value(N.Notifications.ReplyPlaceholderTextRole) || "").slice(0,200),
+                    send:String(value(N.Notifications.ReplySubmitButtonTextRole) || tr("Senden")).slice(0,100)} : null};
             const stamp=row.id+":"+row.updated;
             if(presented[stamp]) retained[stamp]=true;
             const service=value(N.Notifications.NotifyRcNameRole)||"";
@@ -144,11 +149,13 @@ Item {
             const allowed=!settings.popupBlacklistedApplications.includes(app) && !settings.popupBlacklistedServices.includes(service);
             const active=!value(N.Notifications.ExpiredRole) && !value(N.Notifications.DismissedRole);
             if(row.id===toastIdentity && allowed && active) popupValid=true;
+            // A newer message in the same chat replaces the notification and starts its time again.
+            if(row.id===toastIdentity && popup.replying) messages.stopTimeout(idx);
             if(primary && ownsPopups && !presented[stamp]) {
                 retained[stamp]=true;
                 const priority=value(N.Notifications.UrgencyRole)!==N.Notifications.LowUrgency || settings.lowPriorityPopups;
                 // A call that rings keeps the popup.
-                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && active && !(popup.visible && popup.ringing)) {
+                if(!presentedNew && row.updated*1000>=startedAt && !inhibited && allowed && priority && active && !(popup.visible && (popup.ringing || popup.replying))) {
                     popup.present(displayNotice(row)); if(row.localIdentity)host.refresh(); toastIdentity=row.id; popupValid=true; messages.playSoundHint(idx);
                     presentedNew=true;
                 }
@@ -156,8 +163,18 @@ Item {
             if (!row.localIdentity && !settings.historyBlacklistedApplications.includes(app) && !settings.historyBlacklistedServices.includes(service)) rows.push(row);
         }
         presented=retained;
-        if(!popupValid) popup.dismiss();
+        if(!popupValid && !popup.replying) popup.dismiss();
         if(JSON.stringify(systemItems)!==JSON.stringify(rows)) systemItems=rows;
+    }
+    // The words go to the program that sent the notification (NotificationReplied).
+    function answer(text) {
+        for(let i=0; i<messages.rowCount(); i++) {
+            const idx=messages.index(i,0);
+            if(String(messages.data(idx,N.Notifications.IdRole))!==toastIdentity || !messages.data(idx,N.Notifications.HasReplyActionRole)) continue;
+            messages.reply(idx,text,N.Notifications.Close);
+            popup.dismiss(); return;
+        }
+        popup.replyError=tr("Diese Meldung ist nicht mehr verfügbar.");
     }
     function act(identity, system, operation) {
         if(operation==="discuss" && !items.some(row=>row.id===identity && row.scope && row.scope!=="local")) {
@@ -252,7 +269,7 @@ Item {
                     host.gaming=!!result.context.gaming;
                     host.ownsPopups=!!result.context.native && host.presenterConfigured;
                     if(host.primary) N.Server.inhibited=host.inhibited;
-                    if(!host.ownsPopups) popup.dismiss();
+                    if(!host.ownsPopups && !popup.replying) popup.dismiss();
                 }
                 const next=result.items.map(row=>{
                     // `ring` is the end of a call's ringing; it rings while the notice is open.
@@ -271,6 +288,11 @@ Item {
     NotificationToast {
         id: popup; uiLanguage: host.uiLanguage; presenter: host.presenter
         onAction: (identity,operation)=>host.act(identity,popup.notice ? !!popup.notice.system : true,operation)
+        onReply: text=>host.answer(text)
+        onReplyingChanged: if(replying) for(let i=0; i<messages.rowCount(); i++) {
+            const idx=messages.index(i,0);
+            if(String(messages.data(idx,N.Notifications.IdRole))===host.toastIdentity) messages.stopTimeout(idx);
+        }
         onCenterRequested: host.showAll()
     }
     Window {

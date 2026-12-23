@@ -316,4 +316,7 @@ def ingest(scope, row, path=None, account=None, quiet=False):
     if written.rowcount and (previous is None or state["updated"]>previous["updated"]) and not (row["read"] or row["archived"] or row.get("resolved") or state["snoozed"]>time.time()):
         with database(path) as db:
             preference=db.execute("SELECT mode FROM preferences WHERE source='Lumen Server'").fetchone()
-        if not preference or preference["mode"]=="popup":toast("Lumen Server",identity,ring)
+        if not preference or preference["mode"]=="popup":
+            message = chat and "/m:" not in chat
+            toast("Lumen Server",identity,ring,**(
+                dict(chat=dict(target=chat,title=state["title"],body=state["body"])) if message else {}))

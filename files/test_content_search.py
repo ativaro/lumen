@@ -234,28 +234,28 @@ class ContentSearchUITest(unittest.TestCase):
             with patch.dict(os.environ, {'LUMEN_BIN_DIR': str(fake_bin), 'LUMEN_TEST_DECODER_PID': str(marker)}):
                 dialog = ContentSearchDialog(root)
                 dialog.show()
+                def written():
+                    return marker.exists() and marker.read_text()  # the file is there before its number
                 try:
                     dialog.query.setText('Monitor')
                     dialog.start()
                     old_proc = dialog.proc
-                    self.wait(marker.exists)
+                    self.wait(written)
                     child_pid = int(marker.read_text())
                     dialog.cancel()
                     self.assertIsNone(dialog.proc)
                     self.assertFalse(dialog.cancel_button.isVisible())
-                    QTest.qWait(100)
-                    self.assertTrue(ended(child_pid))
+                    self.wait(lambda: ended(child_pid))
                     # Callback from a previous process cannot add results to the current query.
                     dialog.read_results(old_proc)
                     self.assertEqual(dialog.results.topLevelItemCount(), 0)
                     marker.unlink()
                     dialog.start()
-                    self.wait(marker.exists)
+                    self.wait(written)
                     child_pid = int(marker.read_text())
                     os.kill(int(dialog.proc.processId()), 9)
                     self.wait(lambda: dialog.proc is None and dialog.error.isVisible())
-                    QTest.qWait(100)
-                    self.assertTrue(ended(child_pid))
+                    self.wait(lambda: ended(child_pid))
                 finally:
                     dialog.reject()
 

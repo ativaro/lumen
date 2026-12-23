@@ -997,12 +997,13 @@ def desktop_requests(config, tasks=(), *, wait=False):
         previous = _delivery_children.get(key)
         if previous is not None and previous.poll() is None:
             continue
+        # Only the child acknowledges; a crash here leaves a retryable intent, and duplicate children cannot both claim it.
         if option == "--management":
             arguments = [sys.executable, str(Path(__file__).resolve()), "--config-dir", str(ROOT), "manage-action", identity, "--delivery", key]
+            _delivery_children[key] = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
             arguments = [sys.executable, str(Path(__file__).with_name("lumen_connect_gui.py")), "--config-dir", str(ROOT), "--delivery", key, option, identity]
-        # Only the child acknowledges; a crash here leaves a retryable intent, and duplicate children cannot both claim it.
-        _delivery_children[key] = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _delivery_children[key] = lumen_service.window(arguments)
     for key in list(_delivery_children):
         if _delivery_children[key].poll() is not None:
             del _delivery_children[key]

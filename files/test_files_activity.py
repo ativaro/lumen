@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from lumen_store import Store
@@ -117,6 +118,37 @@ class FilesActivityTest(unittest.TestCase):
         result = self.store.setting(transfers.PREFIX + value['id'])
         self.assertEqual(result['status'], 'paused'); self.assertTrue(source.exists())
         self.assertFalse((destination / source.name).exists())
+
+    def test_a_transfer_that_ends_between_two_looks_is_not_called_interrupted(self):
+        from core import FileWorker
+        source = self.root / 'a.txt'; source.write_text('x')
+        for last, expected in (('completed', ([str(source)], [])), (None, ([], True))):
+            def start(store, value):
+                class Ended:
+                    def poll(_):  # the supervisor writes its last state, if it got that far, just as it ends
+                        if last: transfers.update(store, value['id'], status=last, done=[str(source)])
+                        return 0
+                return Ended()
+            heard = []
+            worker = FileWorker('rename', [source], self.root / 'b.txt')
+            worker.completed.connect(lambda done, errors: heard.append((done, errors)))
+            with patch.dict(os.environ, LUMEN_DATA=str(self.store.directory)), patch('lumen_transfers.start', start):
+                worker.run()
+            done, errors = heard[0]
+            self.assertEqual((done, errors if last else len(errors) == 1), expected)
+
+    def test_a_transfer_that_ends_while_the_list_is_read_stays_completed(self):
+        value = transfers.create(self.store, 'rename', [str(self.root / 'a')], str(self.root / 'b'))
+        key = transfers.PREFIX + value['id']
+        take = self.store.acquire
+        for last, expected in (('completed', 'completed'), (None, 'paused')):
+            self.store.set_setting(key, dict(value, status='running', updated=0))
+            def just_ended(name):  # its supervisor is done between reading the list and taking its lease
+                if last: transfers.update(self.store, value['id'], status=last)
+                return take(name)
+            with patch.object(self.store, 'acquire', just_ended):
+                shown = transfers.tickets(self.store)
+            self.assertEqual((shown[0]['status'], self.store.setting(key)['status']), (expected, expected))
 
     def test_preferences_undo_preserves_types_and_rejects_conflict(self):
         from PySide6.QtCore import QSettings

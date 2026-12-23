@@ -78,8 +78,8 @@ root=Path(sys.argv[1]);path=Path(sys.argv[2]);result=root/'result.json'
 values,_=applications(('text/plain',))
 selected=next(a for a in values if a.get_id()=='lumen-open-with-fixture.desktop')
 launch(selected,[str(path)],('text/plain',))
-deadline=time.monotonic()+5
-while not result.exists() and time.monotonic()<deadline:time.sleep(.02)
+deadline=time.monotonic()+15
+while not(result.exists() and result.read_text()) and time.monotonic()<deadline:time.sleep(.02)
 assert json.loads(result.read_text())==[str(path)]
 assert not (root/'NEVER').exists()
 assert not list((root/'config').rglob('mimeapps.list'))

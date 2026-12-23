@@ -41,6 +41,8 @@ var english = {
     "Meldungen gerade nicht erreichbar.": "Notifications are currently unavailable.",
     "Weitere laden": "Load more",
     "Öffnen": "Open",
+    "Antworten": "Reply",
+    "Senden": "Send",
 
     "Aufgaben": "Tasks",
     "Weitere Aufgaben laden": "Load more tasks",

@@ -7,6 +7,7 @@ import unittest
 import time
 from contextlib import closing
 from unittest.mock import patch
+from test_wait import until
 
 import lumen_setup as setup
 from lumen_i18n import language
@@ -536,7 +537,7 @@ class SetupDialogTest(unittest.TestCase):
                 self.assertTrue(proc.waitForStarted(1000))
                 try:
                     proc.findChild(QTimer).start(20)
-                    QTest.qWait(100)
+                    until(lambda: dialog.diagnostic_process is None)
                     self.assertIsNone(dialog.diagnostic_process)
                     report = QApplication.clipboard().text()
                     self.assertEqual(json.loads(report)['engine_version'], 'unavailable')

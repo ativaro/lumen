@@ -253,6 +253,7 @@ class ActualLinkNavigationTest(unittest.TestCase):
             timer.setInterval(5);timer.timeout.connect(answer);timer.start()
             cookie=window.session._cookie
             with patch('interop_open.launch',side_effect=lambda *args:dispatched.append(args)):
+                case.wait(lambda:case.js(window,'!!document.elementFromPoint(30,150)'))  # the page is drawn there
                 QTest.mouseClick(window.view.focusProxy() or window.view,Qt.RightButton,pos=QPoint(30,150))
                 case.wait(lambda:len(dispatched)==1,timeout=30000)
                 selections[0]=1;window.view.setFocus()

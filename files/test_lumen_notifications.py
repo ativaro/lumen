@@ -267,6 +267,9 @@ class NotificationTest(unittest.TestCase):
             notification_sync.synchronize(config, profile, request, path)
             self.assertEqual((target(1), popup.call_count, notification_sync.live()),
                              (f"chat:{user}/{chat}/4", 1, True))
+            # A chat message is shown with its words for the reply field (chat_reply.py).
+            self.assertEqual(popup.call_args.kwargs,
+                             {"chat": {"target": f"chat:{user}/{chat}/4", "title": "Neue Nachricht", "body": ""}})
 
             # A change that leaves a row as it is writes nothing.
             calls.clear()

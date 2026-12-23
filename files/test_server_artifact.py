@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -60,6 +61,28 @@ class ArtifactTest(unittest.TestCase):
                 self.assertEqual(launch.call_args.args[0][-2:],['--artifact',identity])
                 with closing(sqlite3.connect(root/'memory.sqlite3')) as db:
                     self.assertEqual(db.execute('SELECT id FROM desktop_requests').fetchone()[0],identity)
+
+    def test_a_window_from_a_unit_gets_a_unit_of_its_own_and_management_does_not(self):
+        window, managed = str(uuid4()), str(uuid4())
+        child = type('Child', (), {'poll': lambda self: None})()
+        listing = [{'id': window}, {'id': managed, 'app': 'management'}]
+        own = ['systemd-run', '--user', '--quiet', '--collect', '--wait', '--property=ExitType=cgroup', '--']
+        for unit, prefix in ((False, []), (True, own)):
+            with self.subTest(unit=unit), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(client, 'ROOT', Path(directory)), patch.object(client, 'request', return_value=listing), \
+                    patch.object(lumen_service, 'unit', return_value=unit), \
+                    patch.object(lumen_service.shutil, 'which', return_value='/usr/bin/systemd-run'), \
+                    patch.object(client.subprocess, 'Popen', return_value=child) as launch, \
+                    patch.dict(client._delivery_children, {}, clear=True):
+                client.desktop_requests(self.config); client.desktop_requests(self.config)
+                # Each once: what still runs is not started again.
+                shown, headless = [call.args[0] for call in launch.call_args_list]
+                self.assertEqual(shown[:len(prefix) + 1], prefix + [sys.executable])
+                self.assertEqual(Path(shown[len(prefix) + 1]).name, 'lumen_connect_gui.py')
+                self.assertEqual(shown[-2:], ['--artifact', window])
+                # Management opens no window and stays with the connection, as before.
+                self.assertEqual(headless[0], sys.executable)
+                self.assertIn('manage-action', headless)
 
     def test_failed_launch_leaves_a_retryable_intent(self):
         with tempfile.TemporaryDirectory() as directory:

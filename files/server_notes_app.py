@@ -144,6 +144,9 @@ def run(app, activation=None, *, kind='notes'):
                 try:requests.activate(value)
                 except (ValueError,OSError) as error:QMessageBox.warning(window,title,str(error))
             server = listen_window(window, activate, root=root, request_keys=('reference','save_task') if kind=='code' else ('reference','mode','handoff') if kind=='audio' else ('reference','handoff'))
+            if kind == 'chat':
+                from chat_reply import listen
+                listen(window)
             pending = activation
             if kind == 'chat' and pending and 'reference' in pending:
                 # A new Chat window reaches its message by the address alone; a running one is told by the page's hook.

@@ -35,6 +35,7 @@ from PySide6.QtTest import QTest
 from studio_chat import StudioChat
 from search_controller import SearchController
 from search_qml import create_window
+from test_wait import until
 app=QApplication([]);app.setQuitOnLastWindowClosed(False)
 with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend.refresh_sessions'):
  p=StudioChat(tmp);p.resize(960,700);p.show();c=SearchController(tmp,panel=p,applications=[])
@@ -43,17 +44,19 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
   yield i
   for x in i.childItems():yield from walk(x)
  mark=next(i for i in walk(w.contentItem()) if i.objectName()=='lumenThinkingMark')
+ def running():return p.work_mark.timer.isActive() and mark.property('rotation')!=0
+ def stopped():return not p.work_mark.timer.isActive() and mark.property('rotation')==0
  try:
   assert mark.implicitWidth()>0 and not p.work_mark.mark.isNull()
-  p.backend.set_busy(True);QTest.qWait(90)
-  assert p.work_mark.timer.isActive() and mark.property('rotation')!=0
+  p.backend.set_busy(True)
+  assert until(running)
   p.backend.permissions=[dict(id='p',permission='read',patterns=['synthetic'])]
-  p.backend.requestsChanged.emit(p.backend.permissions,[]);QTest.qWait(40)
-  assert not p.work_mark.timer.isActive() and mark.property('rotation')==0
-  p.backend.permissions=[];p.backend.requestsChanged.emit([],[]);QTest.qWait(90)
-  assert p.work_mark.timer.isActive() and mark.property('rotation')!=0
-  mark.setProperty('reduceMotion',True);QTest.qWait(40)
-  assert mark.property('rotation')==0
+  p.backend.requestsChanged.emit(p.backend.permissions,[])
+  assert until(stopped);QTest.qWait(40);assert stopped()
+  p.backend.permissions=[];p.backend.requestsChanged.emit([],[])
+  assert until(running)
+  mark.setProperty('reduceMotion',True)
+  assert until(lambda: mark.property('rotation')==0);QTest.qWait(40);assert mark.property('rotation')==0
   original=p.work_mark.accessibility
   class Reduced:
    def motionPreference(self):return Qt.ReducedMotion
@@ -61,12 +64,12 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
   assert not p.work_mark.timer.isActive() and p.work_mark.angle==0
   p.work_mark.accessibility=original
   mark.setProperty('reduceMotion',False);p.work_mark.update_running();QTest.qWait(60)
-  p.hide();w.hide();QTest.qWait(40)
-  assert not p.work_mark.timer.isActive() and mark.property('rotation')==0
-  p.show();w.show();QTest.qWait(60)
-  assert p.work_mark.timer.isActive() and mark.property('rotation')!=0
-  p.backend.set_busy(False);QTest.qWait(40)
-  assert not p.work_mark.timer.isActive() and mark.property('rotation')==0
+  p.hide();w.hide()
+  assert until(stopped);QTest.qWait(40);assert stopped()
+  p.show();w.show()
+  assert until(running)
+  p.backend.set_busy(False)
+  assert until(stopped);QTest.qWait(40);assert stopped()
   from lumen_halo import LumenHalo
   with patch('lumen_halo.QApplication.styleHints',return_value=object()):
    legacy=LumenHalo();legacy.show();legacy.setActive(True)

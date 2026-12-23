@@ -105,6 +105,9 @@ class FilesLayoutTest(unittest.TestCase):
         self.assertEqual(window.preview.path, document)
         self.assertTrue(window.preview.image.isVisible())
         self.assertFalse(window.preview.pixmap.isNull())
+        # The listing can still grow meanwhile (files.ini is written late) and move the row, so ask for it again.
+        index = window.proxy.mapFromSource(window.fs.index(str(document)))
+        point = window.view.visualRect(index).center()
         QTest.mouseDClick(window.view.viewport(), Qt.LeftButton, Qt.NoModifier, point)
         self.assertIs(window.centralWidget(), surface)
         self.assertFalse(files.isVisible())
@@ -118,7 +121,7 @@ class FilesLayoutTest(unittest.TestCase):
         self.assertEqual(reader.canvas.pixmap.toImage().pixelColor(10, 10).name(), '#cc0000')
         surface.back()
         self.assertTrue(files.isVisible())
-        self.assertEqual(window.view.currentIndex(), index)
+        self.assertEqual(window.view.currentIndex(), window.proxy.mapFromSource(window.fs.index(str(document))))
 
     def test_drive_secondary_actions_remain_reachable_without_wide_minimum(self):
         with patch.object(Drive, 'reload'), patch.object(Drive, 'refresh_roots'), patch.object(Drive, 'conflicts') as conflicts, patch.object(Drive, 'remove') as remove:

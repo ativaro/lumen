@@ -74,7 +74,7 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(search([note],'[status=open]'),[]);self.assertEqual(search([note],'[status=closed]'),[note])
 
     def test_process_wait_keeps_output_bounds_timeout_and_cancellation(self):
-        import sys,threading
+        import sys,threading,time
         from lumen_jobs import Job
         from tools_data import Cancelled
         job=Job(lambda _:None)
@@ -82,12 +82,16 @@ class IndexTest(unittest.TestCase):
         with self.assertRaises(ValueError):job.command([sys.executable,'-c','print("large")'],max_output=2)
         pid=self.home/'pid'
         command=[sys.executable,'-c',f'import os,time;open({str(pid)!r},"w").write(str(os.getpid()));time.sleep(60)']
-        with self.assertRaises(ValueError):job.command(command,timeout=.05)
+        with self.assertRaises(ValueError):job.command(command,timeout=5)  # time to start on a busy machine
         with self.assertRaises(ProcessLookupError):os.kill(int(pid.read_text()),0)
-        pid.unlink();timer=threading.Timer(.08,job.cancelled.set);timer.start()
+        def cancel_when_running():
+            end=time.monotonic()+15
+            while not(pid.exists() and pid.read_text()) and time.monotonic()<end:time.sleep(.01)
+            job.cancelled.set()
+        pid.unlink();canceller=threading.Thread(target=cancel_when_running);canceller.start()
         try:
             with self.assertRaises(Cancelled):job.command(command)
-        finally:timer.cancel();timer.join()
+        finally:canceller.join()
         with self.assertRaises(ProcessLookupError):os.kill(int(pid.read_text()),0)
 
 
