@@ -3,9 +3,10 @@ import gettext
 
 from PySide6.QtCore import Qt, QTimer, SLOT, Slot
 from PySide6.QtDBus import QDBusConnection, QDBusServiceWatcher
-from PySide6.QtWidgets import (QBoxLayout, QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QLabel, QLineEdit,
                                QListView, QListWidget, QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import language, tr
 from settings_process import SettingsProcess
 
@@ -94,34 +95,23 @@ class KeyboardLayouts(QWidget):
             layout.addWidget(widget)
         self.list.currentRowChanged.connect(self.controls)
         self.actions = {}
-        self.edit_row = QBoxLayout(QBoxLayout.LeftToRight)
-        layout.addLayout(self.edit_row)
-        for parent_layout, commands in [
-            (self.edit_row, [('add', 'Hinzufügen …', self.add), ('remove', 'Entfernen', self.remove)]),
-            (self.edit_row, [('up', 'Nach oben', lambda: self.move(-1)), ('down', 'Nach unten', lambda: self.move(1))]),
-            (layout, [('save', 'Übernehmen', self.save), ('reload', 'Neu laden', self.load)])]:
-            buttons = QHBoxLayout()
+        for commands in [
+            [('add', 'Hinzufügen …', self.add), ('remove', 'Entfernen', self.remove),
+             ('up', 'Nach oben', lambda: self.move(-1)), ('down', 'Nach unten', lambda: self.move(1))],
+            [('save', 'Übernehmen', self.save), ('reload', 'Neu laden', self.load)]]:
+            buttons = FlowRow()
+            layout.addLayout(buttons)
             for name, title, action in commands:
                 b = QPushButton(tr(title))
                 b.setAutoDefault(False)
                 b.clicked.connect(action)
                 buttons.addWidget(b)
                 self.actions[name] = b
-            parent_layout.addLayout(buttons)
-            if parent_layout is layout:
-                buttons.addStretch()
-        self.edit_row.setAlignment(Qt.AlignLeft)
         self.actions['save'].setObjectName('primary')
         self.status = QLabel(wordWrap=True, textFormat=Qt.PlainText)
         layout.addWidget(self.status)
         layout.addStretch()
         self.controls()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        width = sum(self.actions[key].sizeHint().width() for key in ('add', 'remove', 'up', 'down'))
-        wrap = event.size().width() < width + 3 * self.layout().spacing()
-        self.edit_row.setDirection(QBoxLayout.TopToBottom if wrap else QBoxLayout.LeftToRight)
 
     def showEvent(self, event):
         super().showEvent(event)

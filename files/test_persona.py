@@ -225,7 +225,7 @@ class PersonaTest(unittest.TestCase):
             editor = PersonaEditor(self.settings, lambda: None)
         try:
             self.assertIn('Lumen-Dienst nicht antwortet', editor.findChildren(QLabel)[0].text())
-            self.assertTrue(editor.apply.isHidden() and editor.preset.isHidden())
+            self.assertTrue(editor.preset.isHidden())
             # The setup summary saves only a changed persona.
             self.assertEqual(editor.value(), editor.initial)
         finally: editor.deleteLater()

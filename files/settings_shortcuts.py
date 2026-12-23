@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QHeaderVi
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 from shiboken6 import getCppPointer, wrapInstance
 
-from desktop_design import PAGE_MARGIN
+from desktop_design import FlowRow, PAGE_MARGIN
 from desktop_settings import SHORTCUTS
 from lumen_i18n import tr
 from settings_autostart import ApplicationPicker
@@ -226,23 +226,18 @@ class GlobalShortcuts(QWidget):
         self.list.setAccessibleName(tr('Globale Tastenkürzel'))
         self.list.setRootIsDecorated(False)
         self.list.setUniformRowHeights(True)
-        self.list.setHeaderLabels([tr('Aktion'), tr('Anwendung'), tr('Tastenkürzel')])
-        self.list.header().setStretchLastSection(False)
-        for i in range(3):
-            self.list.header().setSectionResizeMode(i, QHeaderView.Interactive)
-        self.list.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.list.setColumnWidth(1, 135)
-        self.list.setColumnWidth(2, 160)
+        self.list.setHeaderLabels([tr('Aktion'), tr('Anwendung'), tr('Kürzel')])
+        self.list.header().setSectionResizeMode(QHeaderView.Stretch)  # equal columns: no heading is cut in a narrow window
         layout.addWidget(self.list, 1)
-        buttons = QHBoxLayout()
+        buttons = FlowRow()
         self.edit = QPushButton(tr('Kürzel bearbeiten …'))
         self.add_application = QPushButton(tr('Anwendung hinzufügen …'))
         self.reload = QPushButton(tr('Neu laden'))
         for btn in (self.edit, self.add_application, self.reload):
             btn.setAutoDefault(False)
-            buttons.addWidget(btn)
-        buttons.addStretch()
         layout.addLayout(buttons)
+        for btn in (self.edit, self.add_application, self.reload):
+            buttons.addWidget(btn)
         self.status = label('')
         layout.addWidget(self.status)
         self.search.textChanged.connect(self.filter)

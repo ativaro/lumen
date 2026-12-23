@@ -15,7 +15,7 @@ class HotspotSettings(QWidget):
         super().__init__(parent)
         self.worker = SettingsProcess(self, 'lumen-network-profiles')
         self.state = None
-        self.available = self.busy = self.visited = False
+        self.available = self.busy = self.visited = self.writing = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
@@ -161,7 +161,7 @@ class HotspotSettings(QWidget):
                 tr('Personen in Funkreichweite können sich ohne Passwort verbinden, sobald du den Hotspot einschaltest.'),
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
             return
-        self.busy = True
+        self.busy = self.writing = True
         self.validate()
         target = profile_id or self.new_id
         request = {'ssid': self.ssid.text(), 'security': security, 'confirmOpen': confirm,
@@ -170,6 +170,7 @@ class HotspotSettings(QWidget):
             request['revision'] = previous['revision']
         self.status.setText(tr('Wird gespeichert …'))
         def saved(reply):
+            self.writing = False
             if reply.get('saved') == target or reply.get('created') == target:
                 self.password.clear()
                 self.load(target, tr('Hotspot-Profil gespeichert.'))

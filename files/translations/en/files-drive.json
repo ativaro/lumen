@@ -6,7 +6,7 @@
   "Dateieigenschaften benötigen kde-cli-tools. Bitte über die Lumen-Einrichtung „NAS und Netzwerkordner“ installieren.": "File properties require kde-cli-tools. Please install it via “NAS and network folders” in Lumen setup.",
   "Die Dateieigenschaften konnten nicht geöffnet werden.": "Could not open file properties.",
   "Lumen Files · Einstellungen": "Lumen Files · Settings",
-  "Änderungen mit „Files-Einstellungen übernehmen“ speichern.": "Save changes with “Apply Files settings”.",
+  "Änderungen werden gleich gespeichert.": "Changes are saved right away.",
   "Einstellungen …": "Settings …",
   "Google-Drive-Einstellungen …": "Google Drive settings …",
   "Bitte Google Drive zuerst über die Seitenleiste verbinden.": "Please connect Google Drive from the sidebar first.",

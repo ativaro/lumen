@@ -120,7 +120,7 @@ class SettingsNavigation(QWidget):
         detail_layout.addWidget(self.back, 0, Qt.AlignLeft); detail_layout.addWidget(stack, 1)
         self.content.addWidget(detail)
         results = QWidget(); results_layout = QVBoxLayout(results); results_layout.setContentsMargins(0, 4, 0, 4)
-        self.result_title = label(tr('Suchergebnisse'), 'heading'); results_layout.addWidget(self.result_title)
+        self.result_title = label(tr('Suchergebnisse'), 'settingsTitle'); results_layout.addWidget(self.result_title)
         self.results = QListWidget(); self.results.setObjectName('settingsResults')
         self.results.setAccessibleName(tr('Gefundene Einstellungen')); results_layout.addWidget(self.results)
         self.empty = label(tr('Keine passende Einstellung. Versuche zum Beispiel „Stimme“, „Vorschau“ oder „Tastenkürzel“.'))
@@ -186,10 +186,10 @@ class SettingsNavigation(QWidget):
             up.setAutoDefault(False)
             up.clicked.connect(self.go_back)
             self.overview_layout.addWidget(up, 0, Qt.AlignLeft)
-        heading = label(group['title'], 'heading')
+        heading = label(group['title'], 'settingsTitle')
         heading.setFocusPolicy(Qt.StrongFocus)
         self.overview_layout.addWidget(heading)
-        self.overview_layout.addWidget(label(group['description'], 'settingsDescription'))
+        self.overview_layout.addWidget(label(group['description'], 'settingsSubtitle'))
         self.overview_layout.addSpacing(8)
         for index, section in enumerate(group['sections']):
             entry = SectionButton(section['title'], section['description'])
@@ -235,6 +235,8 @@ class SettingsNavigation(QWidget):
         self.select_group(self.path[0])
         self.back.setText(self.back_caption(self.path))
         self.stack.setCurrentIndex(page); self.content.setCurrentIndex(1); self.view = ('page', page)
+        # A page that was laid out while the window was wider keeps that width until its layout is redone.
+        self.stack.currentWidget().widget().layout().invalidate()
         if target is None:
             self.back.setFocus(Qt.OtherFocusReason)
         if target is not None and is_deleted(target): target = None

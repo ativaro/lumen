@@ -15,14 +15,16 @@ class HardwareView(QWidget):
             try: launch('system')
             except (OSError, ValueError) as error: self.status.setText(str(error))
         open_system.clicked.connect(open_app); layout.addWidget(open_system)
-        self.games = QCheckBox(tr('Bei Spielen und geöffneten Aufnahmeprogrammen Hintergrundarbeit pausieren'))
+        self.games = QCheckBox(tr('Hintergrundarbeit pausieren'))
         self.games.setChecked(Store().setting('modelPolicy', {}).get('pause_on_activity', True)); layout.addWidget(self.games)
         self.games.toggled.connect(self.save)
+        hint = QLabel(tr('Solange ein Spiel oder ein Aufnahmeprogramm offen ist.')); hint.setWordWrap(True); layout.addWidget(hint)
         self.apps = QLineEdit(', '.join(Store().setting('modelPolicy', {}).get('activity_apps', [])))
-        self.apps.setPlaceholderText(tr('Weitere Prozessnamen, z. B. minecraft, supertuxkart'))
+        self.apps.setPlaceholderText(tr('Weitere Programme, z. B. minecraft'))
         self.apps.setAccessibleName(tr('Weitere Spiele oder Aufnahmeprogramme')); self.apps.setMaxLength(500)
         layout.addWidget(self.apps)
-        save_apps = QPushButton(tr('Weitere Programme übernehmen')); save_apps.clicked.connect(self.save_apps); layout.addWidget(save_apps)
+        self.saved_apps = self.apps.text()
+        self.apps.editingFinished.connect(lambda: self.apps_changed() and self.save_apps())
 
     def save(self, value):
         store = Store(); policy = store.setting('modelPolicy', {}); policy['pause_on_activity'] = value
@@ -35,3 +37,7 @@ class HardwareView(QWidget):
             self.status.setText(tr('Prozessnamen: maximal 15 Zeichen, Buchstaben, Zahlen, Punkt, Bindestrich oder Unterstrich.')); return
         store = Store(); policy = store.setting('modelPolicy', {}); policy['activity_apps'] = names
         store.set_setting('modelPolicy', policy); self.status.setText(tr('Zusätzliche Programme gespeichert.'))
+        self.saved_apps = self.apps.text()
+
+    def apps_changed(self):
+        return self.apps.text() != self.saved_apps

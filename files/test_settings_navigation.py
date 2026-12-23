@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QSettings, Qt, QCoreApplication, QEvent
-from PySide6.QtWidgets import QAbstractButton, QApplication, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QTabWidget, QWidget)
 from PySide6.QtTest import QTest
 from app import create_app
 from settings_dialog import SettingsDialog
@@ -17,14 +19,41 @@ def clipped_texts(page):
     """Visible texts of a settings page that its width or height cuts off (the page must be laid out)."""
     cut = []
     for item in page.findChildren(QLabel) + page.findChildren(QAbstractButton):
-        if not item.isVisible():
+        if not item.isVisible() or isinstance(item.parentWidget(), QLineEdit):  # the clear button has no text
             continue
         if isinstance(item, QLabel) and item.wordWrap():
             if item.height() < item.heightForWidth(item.width()):
                 cut.append((item.text()[:60], item.height(), item.heightForWidth(item.width())))
         elif item.width() < item.minimumSizeHint().width():
             cut.append((item.text()[:60], item.width(), item.minimumSizeHint().width()))
-    return cut
+        if item.mapTo(page, item.rect().topRight()).x() >= page.width():  # runs out of the page to the right
+            cut.append((item.text()[:60], 'beyond', page.width()))
+    return cut + overlapping(page)
+
+
+def overlapping(page):
+    """Visible controls of one container that lie on top of each other."""
+    kinds = (QLabel, QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox)
+    name = lambda item: type(item).__name__ + ' ' + str(getattr(item, 'text', lambda: '')())[:30]
+    found = []
+    for parent in [page, *page.findChildren(QWidget)]:
+        if isinstance(parent, kinds): continue
+        shown = [item for item in parent.children() if isinstance(item, kinds) and item.isVisible()]
+        found += [(name(first), 'overlaps', name(second)) for number, first in enumerate(shown)
+                  for second in shown[number + 1:] if first.geometry().intersects(second.geometry())]
+    return found
+
+
+def laid_out(scroll):
+    """What a scroll page cuts off once its layout has settled (status texts arrive after the page opens)."""
+    deadline = time.monotonic() + 15
+    while True:
+        QTest.qWait(10)
+        cut = clipped_texts(scroll.widget())
+        if scroll.horizontalScrollBar().maximum():
+            cut.append(('overflow', scroll.horizontalScrollBar().maximum()))
+        if not cut or time.monotonic() > deadline:
+            return cut
 
 
 class SettingsFixture(unittest.TestCase):
@@ -109,16 +138,6 @@ class SettingsNavigationTest(SettingsFixture):
             with self.subTest(group=index):
                 self.assertEqual([r['title'] for r in self.dialog.navigation.categories[index]['sections']], titles)
 
-    def test_narrow_settings_keep_actions_in_view(self):
-        d = self.dialog
-        d.resize(390, 780)
-        d.show()
-        for page in (1, 3, 0, d.app_pages['notification'], d.app_pages['translate']):
-            with self.subTest(page=page):
-                d.open_page(page)
-                QTest.qWait(30)
-                self.assertEqual(d.stack.currentWidget().horizontalScrollBar().maximum(), 0)
-
     def test_the_interface_language_lives_on_the_page_that_is_named_after_it(self):
         d = self.dialog
         appearance = d.stack.widget(d.appearance_page); defaults = d.stack.widget(0)
@@ -129,11 +148,10 @@ class SettingsNavigationTest(SettingsFixture):
         for page in (appearance, defaults):
             self.assertEqual([b.text() for b in page.findChildren(QPushButton) if b.text() == 'Oberflächensprache'], [])
         d.show()
-        d.ui_language.setCurrentIndex(d.ui_language.findData('en')); d.workdir.setText('/')
-        d.save_lumen()
+        d.workdir.setText('/'); d.workdir.editingFinished.emit()
         self.assertEqual(self.settings.value('workdir'), '/')
         self.assertIsNone(self.settings.value('uiLanguage'))
-        d.save_ui_language()
+        d.ui_language.setCurrentIndex(d.ui_language.findData('en')); d.ui_language.activated.emit(d.ui_language.currentIndex())
         self.assertEqual(self.settings.value('uiLanguage'), 'en')
         self.assertEqual(d.unsaved(), [])
         d.nav_search.setText('Oberflächensprache'); d.navigation.activate_first(); QTest.qWait(10)
@@ -177,30 +195,63 @@ class SettingsNavigationTest(SettingsFixture):
         d.nav_search.setText('Zielsprache'); d.navigation.activate_first()
         self.assertEqual(d.stack.currentIndex(), d.app_pages['translate'])
 
-    def test_the_changed_pages_show_every_text_at_390px_in_every_theme_and_language(self):
+    def test_every_page_shows_every_text_at_390px_in_every_theme_and_language(self):
         from appearance import DEFAULT_DESIGN, apply_design
         self.addCleanup(apply_design, self.app, DEFAULT_DESIGN)
         for language in ('de', 'en'):
             with patch('lumen_i18n.language', return_value=language):
-                d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
-                self.addCleanup(d.deleteLater)
-                pages = (0, d.appearance_page, d.desktop_design_page, d.app_pages['translate'],
-                         d.speech_input_page, d.speech_output_page)
+                windows = [SettingsDialog(assistant_settings=self.settings, files_settings=self.files,
+                                          load_system=False, files_only=files_only) for files_only in (False, True)]
+                for window in windows: self.addCleanup(window.deleteLater)
                 for theme in PANORAMA_THEMES:
                     apply_design(self.app, theme)
-                    d.resize(390, 780); d.show()
-                    for page in pages:
-                        with self.subTest(language=language, theme=theme, page=d.page_info[page]['title']):
-                            d.open_page(page); QTest.qWait(30)
-                            scroll = d.stack.currentWidget()
-                            self.assertEqual(d.width(), 390)
-                            self.assertEqual(scroll.horizontalScrollBar().maximum(), 0)
-                            self.assertEqual(clipped_texts(scroll.widget()), [])
-                    d.navigation.show_category(1); QTest.qWait(150)
-                    with self.subTest(language=language, theme=theme, page='Lumen'):
-                        self.assertEqual(clipped_texts(d.navigation.overview), [])
+                    for d in windows:
+                        d.resize(390, 780); d.show(); self.app.processEvents()
+                        for page in range(d.stack.count()):
+                            with self.subTest(language=language, theme=theme, page=d.page_info[page]['title']):
+                                d.open_page(page)
+                                scroll = d.stack.currentWidget()
+                                self.assertEqual(laid_out(scroll), [])
+                                for tabs in scroll.widget().findChildren(QTabWidget):
+                                    for tab in range(1, tabs.count()):
+                                        tabs.setCurrentIndex(tab)
+                                        self.assertEqual(laid_out(scroll), [], tabs.tabText(tab))
+                                    tabs.setCurrentIndex(0)
+                                self.assertEqual(d.width(), 390)
+                    d = windows[0]
+                    for category in range(len(d.navigation.categories)):
+                        with self.subTest(language=language, theme=theme, category=category):
+                            d.navigation.show_category(category)
+                            self.assertEqual(laid_out(d.navigation.content.currentWidget()), [])
                 with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
-                    d.close()
+                    for window in windows: window.close()
+
+    def test_the_persona_editor_of_a_connected_desktop_fits_390px(self):
+        connection = dict(server='https://lumen.example:9443', device_id='aaaaaaaa-1111-2222-3333-444444444444')
+        for language in ('de', 'en'):
+            with self.subTest(language=language), patch('lumen_i18n.language', return_value=language), \
+                    patch('lumen_connect.read_config', return_value=connection):
+                d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+                self.addCleanup(d.deleteLater); self.addCleanup(d.close)
+                d.resize(390, 780); d.show(); d.open_page(d.persona_page)
+                deadline = time.monotonic() + 60
+                while d.persona_editor.editor is None:
+                    self.assertLess(time.monotonic(), deadline, d.persona_editor.status.text())
+                    QTest.qWait(20)
+                editor = d.persona_editor.editor
+                editor.local_panel.show()  # as with a persona of its own; the stored choice stays
+                for toggle in editor.findChildren(QPushButton):
+                    if toggle.isCheckable(): toggle.setChecked(True)
+                self.assertEqual(laid_out(d.stack.currentWidget()), [])
+
+    def test_a_page_seen_wide_is_laid_out_anew_after_the_window_got_narrow_elsewhere(self):
+        d = self.dialog
+        d.resize(1120, 820); d.show(); self.app.processEvents()
+        d.open_page(d.appearance_page); self.assertEqual(laid_out(d.stack.currentWidget()), [])
+        d.navigation.show_category(1); d.hide()
+        d.resize(390, 780); d.show(); self.app.processEvents()
+        d.open_page(d.appearance_page)
+        self.assertEqual(laid_out(d.stack.currentWidget()), [])
 
     def test_english_notification_and_nested_search(self):
         with patch('lumen_i18n.language', return_value='en'):
@@ -415,7 +466,7 @@ class SettingsNavigationTest(SettingsFixture):
 
     def test_setting_search_opens_hidden_control_and_preserves_unsaved_values(self):
         d = self.dialog; d.show(); self.app.processEvents()
-        d.delay.setValue(700)
+        d.delay.setValue(700); d.delay.editingFinished.emit()  # written on leaving the field
         selected_design = d.appearance.checkedButton()
         d.open_page(3); d.theme_buttons['midnight'].setFocus()
         d.nav_search.setFocus(); d.nav_search.setText('Tipp-Pause')
@@ -424,7 +475,7 @@ class SettingsNavigationTest(SettingsFixture):
         self.assertEqual(d.stack.currentIndex(),1)
         self.assertTrue(d.delay.isVisible()); self.assertEqual(d.delay.value(),700)
         self.assertIs(d.appearance.checkedButton(), selected_design)
-        self.assertEqual(self.files.allKeys(),[])
+        self.assertEqual(self.files.allKeys(),['searchDelay'])
         d.nav_search.setText('Stimme')
         self.assertTrue(any(page==d.speech_output_page for page,target,category in d.navigation.hits))
         d.nav_search.setText('this-does-not-exist')

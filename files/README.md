@@ -39,7 +39,7 @@ Use libraries and collections to keep related files reachable. A reference in a 
 
 ## Work with PDFs
 
-Enable the document workshop in Files settings under PDF editing and apply the setting. Select one or more PDFs and open the workshop from the context menu. Drag pages into order, rotate them or remove them from the working selection. Export selected pages to extract them, or export all pages to combine them into a new PDF.
+Enable the document workshop in Files settings under PDF editing. Select one or more PDFs and open the workshop from the context menu. Drag pages into order, rotate them or remove them from the working selection. Export selected pages to extract them, or export all pages to combine them into a new PDF.
 
 For redaction, mark the area on the page preview and export. Affected pages are rebuilt from their visible content. Optional local OCR with Tesseract can add a new text layer to the result. Inspect the exported file before sharing it. The workshop operates on supported unencrypted PDFs. For reading, bookmarks and annotations, use [Lumen Reader](../READER-SOUND.md#reader).
 

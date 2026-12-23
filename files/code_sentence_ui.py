@@ -1,7 +1,8 @@
 """Native wrapping sentence parts; no browser or second automation model."""
 from html import escape
-from PySide6.QtCore import Qt,QRect,QSize
+from PySide6.QtCore import Qt,QSize
 from PySide6.QtWidgets import QLayout,QPushButton,QLabel,QHBoxLayout,QSizePolicy
+from desktop_design import FlowRow
 from studio_design import icon,font
 
 ICONS={'manual':'input-mouse','read_file':'document-open','filter_text':'view-filter',
@@ -20,28 +21,9 @@ ACTIONS={'read_file':'eine Datei lesen','filter_text':'die Textzeilen filtern',
          'delay':'warten','if_pdf':'PDF-Dateien gesondert behandeln','condition':'eine Bedingung prüfen'}
 
 
-class SentenceFlow(QLayout):
-    def __init__(self,parent=None,spacing=8):
-        super().__init__(parent);self.items=[];self.setContentsMargins(0,0,0,0);self.setSpacing(spacing)
-    def addItem(self,item):self.items.append(item)
-    def count(self):return len(self.items)
-    def itemAt(self,index):return self.items[index] if 0<=index<len(self.items) else None
-    def takeAt(self,index):return self.items.pop(index) if 0<=index<len(self.items) else None
-    def expandingDirections(self):return Qt.Orientations(Qt.Orientation(0))
-    def hasHeightForWidth(self):return True
-    def heightForWidth(self,width):return self.arrange(QRect(0,0,width,0),False)
-    def setGeometry(self,rect):super().setGeometry(rect);self.arrange(rect,True)
-    def sizeHint(self):return self.minimumSize()
+class SentenceFlow(FlowRow):
+    """The sentence may get narrower than its parts: they wrap their own words."""
     def minimumSize(self):return QSize(0,42)
-    def arrange(self,rect,apply):
-        x=rect.x();y=rect.y();height=0;space=self.spacing()
-        for item in self.items:
-            w=item.widget();width=min(max(0,rect.width()),item.sizeHint().width())
-            if x>rect.x() and x+width>rect.right()+1:x=rect.x();y+=height+space;height=0
-            h=w.heightForWidth(width) if w and w.hasHeightForWidth() else item.sizeHint().height()
-            if apply:item.setGeometry(QRect(x,y,width,h))
-            x+=width+space;height=max(height,h)
-        return y+height-rect.y()
 
 
 class SentencePart(QPushButton):

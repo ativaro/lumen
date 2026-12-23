@@ -128,6 +128,22 @@ QPushButton#connectionRow:focus { border-color: palette(highlight); }
 QPushButton#settingsSection { text-align: left; padding: 0; min-height: 72px; border: 1px solid palette(mid); border-radius: 10px; background: palette(base); }
 QPushButton#settingsSection:hover { background: palette(midlight); border-color: palette(highlight); }
 QPushButton#settingsSection:focus { border: 2px solid palette(highlight); }
+/* A settings page is a section of the settings window: Panorama's section and metadata sizes. */
+QLabel#settingsTitle { font-size: 17px; font-weight: 500; background: transparent; }
+QLabel#settingsSubtitle { color: palette(placeholder-text); font-size: 12px; background: transparent; }
+QScrollArea#settingsSheet QTabBar::tab { min-width: 0; }
+/* One plain arrow instead of the system style's dark button block at the end of a choice. */
+SettingsDialog QComboBox::drop-down { border: none; width: 24px; }
+SettingsDialog QComboBox::down-arrow { image: url("@files@/chevron.svg"); width: 12px; height: 8px; }
+/* Numbers and times look like the other entries, with the same arrows.
+   Only fields that got their text inset (see SettingsDialog); dialogs opened from Settings keep the system look. */
+QAbstractSpinBox[inset="true"] { border: 1px solid palette(mid); border-radius: 8px; padding: 6px 28px 6px 8px; background: palette(base); }
+QAbstractSpinBox[inset="true"]:focus { border-color: palette(link); }
+QAbstractSpinBox[inset="true"]::up-button, QAbstractSpinBox[inset="true"]::down-button { subcontrol-origin: border; border: none; width: 24px; height: 14px; background: transparent; }
+QAbstractSpinBox[inset="true"]::up-button { subcontrol-position: top right; }
+QAbstractSpinBox[inset="true"]::down-button { subcontrol-position: bottom right; }
+QAbstractSpinBox[inset="true"]::up-arrow { image: url("@files@/chevron-up.svg"); width: 10px; height: 7px; }
+QAbstractSpinBox[inset="true"]::down-arrow { image: url("@files@/chevron.svg"); width: 10px; height: 7px; }
 QLabel#settingsSectionTitle { font-weight: 600; background: transparent; }
 QLabel#settingsDescription { color: palette(dark); background: transparent; }
 QListWidget#settingsResults { border: none; background: transparent; }

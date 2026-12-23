@@ -14,10 +14,11 @@ def stylesheet(name):
     radius = RADII[name]
     danger = 'palette(text)' if name == 'system' else '#ab3539' if name in ('atelier', 'clear', 'frosted') else '#ffb9b4'
     style = Path(__file__).with_name('files.qss').read_text() + Path(__file__).with_name('gallery.qss').read_text()
+    style = style.replace('@files@', Path(__file__).parent.as_posix())
     style += f"""
 QPushButton {{ border-radius: {radius}px; }}
 QPushButton#toolButton, QPushButton#iconButton {{ border-radius: {min(radius, 12)}px; }}
-QLineEdit, QComboBox, QPlainTextEdit {{ border-radius: {min(radius, 12)}px; }}
+QLineEdit, QComboBox, QPlainTextEdit, QAbstractSpinBox[inset="true"] {{ border-radius: {min(radius, 12)}px; }}
 QFrame#searchSurface {{ border-radius: {radius + 10}px; }}
 QFrame#searchInput {{ border-radius: {radius + 14}px; }}
 QPushButton#searchSend {{ border-radius: {radius + 4}px; }}

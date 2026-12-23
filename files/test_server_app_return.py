@@ -17,6 +17,8 @@ class ReturnTest(PrivateHostFixture):
     def opened(self, app):
         window = self.import_window(drive=False, pilot=True, app=app)  # a real window holds its pairing
         window.timer.start()
+        # The view is shown a few event rounds after the page has loaded; until then the window counts as away.
+        self.wait(lambda: self.here(window))
         return window
 
     def shut(self, window):
@@ -94,9 +96,7 @@ class ReturnTest(PrivateHostFixture):
             type(self).lapsed = True  # the Server's session ran out while the computer slept
             asleep[0] = 16 * 60
             window.timer.start()
-            # The renewed page is shown a few event rounds after the last request is through.
-            self.wait(lambda: any(call['path'] == '/api/me' for call in self.calls[asked:]) and window._worker is None
-                      and self.here(window))
+            self.wait(lambda: any(call['path'] == '/api/me' for call in self.calls[asked:]) and window._worker is None)
             first = next(call['path'] for call in self.calls[asked:]
                          if call['path'] in ('/api/me', '/bridge/apps/session-renew'))
             self.assertEqual(first, '/bridge/apps/session-renew')

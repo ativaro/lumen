@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import tr, worker_process
 from lumen_launch import executable
 from settings_process import SettingsProcess
@@ -67,11 +68,10 @@ class Bluetooth(QWidget):
         self.forget.clicked.connect(self.confirm_forget)
         self.cancel = QPushButton(tr('Kopplung abbrechen'))
         self.cancel.clicked.connect(self.cancel_pair)
-        actions = QHBoxLayout()
+        actions = FlowRow()
+        layout.addLayout(actions)
         for widget in (self.search, self.use, self.cancel, self.forget):
             actions.addWidget(widget)
-        actions.addStretch()
-        layout.addLayout(actions)
         for widget in (self.power, self.search, self.use, self.forget, self.cancel):
             widget.setAutoDefault(False)
         self.status = plain_label()

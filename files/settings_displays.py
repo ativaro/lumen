@@ -1,9 +1,10 @@
 """Choose the desktop's primary output in the existing settings window."""
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon
-from PySide6.QtWidgets import (QBoxLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton,
-    QSizePolicy, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHeaderView, QLabel, QPushButton,
+    QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -39,19 +40,18 @@ class Displays(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        overview = QHBoxLayout()
+        overview = FlowRow()
+        layout.addLayout(overview)
         self.identify = QPushButton(tr('Bildschirme identifizieren'))
         self.identify.setObjectName('identifyDisplays')
         self.identify.setAutoDefault(False)
         self.identify.setEnabled(False)
         self.identify.clicked.connect(self.identify_outputs)
         overview.addWidget(self.identify)
-        overview.addStretch()
         self.refresh = QPushButton(tr('Aktualisieren'))
         self.refresh.setAutoDefault(False)
         self.refresh.clicked.connect(lambda: self.load())
         overview.addWidget(self.refresh)
-        layout.addLayout(overview)
         self.list = QTreeWidget()
         self.list.setRootIsDecorated(False)
         self.list.setSortingEnabled(False)
@@ -66,7 +66,8 @@ class Displays(QWidget):
         self.list.itemActivated.connect(self.edit)
         layout.addWidget(self.list, 1)
 
-        actions = QHBoxLayout()
+        actions = FlowRow()
+        layout.addLayout(actions)
         self.primary = QPushButton(tr('Als Hauptbildschirm verwenden'))
         self.primary.clicked.connect(self.promote)
         self.primary.setEnabled(False)
@@ -75,10 +76,8 @@ class Displays(QWidget):
         self.adjust.setEnabled(False)
         self.adjust.clicked.connect(self.edit)
         actions.addWidget(self.adjust)
-        actions.addStretch()
         for btn in (self.primary, self.adjust):
             btn.setAutoDefault(False)
-        layout.addLayout(actions)
         self.arrange = QPushButton(tr('Bildschirme anordnen …'))
         self.arrange.setAutoDefault(False)
         self.arrange.setEnabled(False)
@@ -91,24 +90,14 @@ class Displays(QWidget):
         self.activation.setAutoDefault(False)
         self.activation.setEnabled(False)
         self.activation.clicked.connect(self.edit_activation)
-        action_bar = QWidget()
-        action_bar.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.layout_actions = QBoxLayout(QBoxLayout.LeftToRight, action_bar)
-        self.layout_actions.setContentsMargins(0, 0, 0, 0)
+        action_bar = FlowRow()
+        layout.addLayout(action_bar)
         for btn in (self.activation, self.arrange, self.mirror):
-            self.layout_actions.addWidget(btn)
-        layout.addWidget(action_bar)
+            action_bar.addWidget(btn)
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        actions = self.layout_actions
-        width = sum(actions.itemAt(i).sizeHint().width() for i in range(actions.count()))
-        actions.setDirection(QBoxLayout.LeftToRight if self.width() >= width + 2 * actions.spacing()
-                             else QBoxLayout.TopToBottom)
 
     def showEvent(self, event):
         super().showEvent(event)

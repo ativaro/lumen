@@ -3,17 +3,10 @@ from lumen_i18n import tr
 from pathlib import Path
 
 from PySide6.QtCore import QObject
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QMessageBox, QSizePolicy,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QLabel, QSizePolicy,
     QSpinBox, QVBoxLayout, QWidget)
 from lumen_store import Store
 from plan_dialog import buttons
-
-
-def page(title, description):
-    widget = QWidget(); layout = QVBoxLayout(widget)
-    heading = QLabel(title); heading.setObjectName('heading'); heading.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed); layout.addWidget(heading)
-    info = QLabel(description); info.setWordWrap(True); info.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed); layout.addWidget(info)
-    return widget, layout
 
 
 class ModelPolicyPage(QObject):
@@ -23,14 +16,15 @@ class ModelPolicyPage(QObject):
         self.model_backend = None
         widget = self.build_models(); widget.setParent(window); self.models_page = widget
 
-    def guarded(self, fn):
-        def call(*_):
-            try: fn()
-            except Exception as exc: QMessageBox.warning(self.window, 'Lumen', str(exc))
-        return call
+    def autosave(self, *_):
+        if not self.dirty(): return
+        try: self.save_models()
+        except Exception as exc: self.model_status.setText(str(exc))
 
     def build_models(self):
-        widget, box = page(tr('Modelle & Ressourcen'), tr('Wähle, welche Modelle Lumen verwenden darf. „Lokaler Dienst“ erzwingt eine Loopback-Adresse; dessen eigene Weiterleitungen bleiben dessen Verantwortung.'))
+        widget = QWidget(); box = QVBoxLayout(widget); box.setContentsMargins(0, 0, 0, 0)  # the settings page brings the title
+        info = QLabel(tr('Wähle, welche Modelle Lumen verwenden darf. „Lokaler Dienst“ erzwingt eine Loopback-Adresse; dessen eigene Weiterleitungen bleiben dessen Verantwortung.'))
+        info.setWordWrap(True); info.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed); box.addWidget(info)
         form = QFormLayout(); box.addLayout(form); policy = self.store.setting('modelPolicy', {})
         self.privacy = QComboBox(); self.privacy.addItem(tr('Konfigurierte Anbieter (auch Cloud)'), 'configured'); self.privacy.addItem(tr('Nur lokaler Dienst'), 'local')
         self.privacy.setCurrentIndex(1 if policy.get('privacy') == 'local' else 0); form.addRow(tr('Verarbeitung'), self.privacy)
@@ -42,8 +36,15 @@ class ModelPolicyPage(QObject):
         self.gpu = QSpinBox(); self.gpu.setRange(1,100); self.gpu.setValue(int(policy.get('gpu_limit',90))); self.gpu.setSuffix(' %'); form.addRow(tr('Hintergrundarbeit pausiert ab GPU-Auslastung'), self.gpu)
         self.pause_background = QCheckBox(tr('Alle Hintergrundaufträge pausieren')); self.pause_background.setChecked(policy.get('pause_background',False)); box.addWidget(self.pause_background)
         self.model_status = QLabel(tr('GPU-Prüfung verwendet NVIDIA-SMI, wenn verfügbar. 100 % deaktiviert die GPU-Grenze.')); self.model_status.setWordWrap(True); box.addWidget(self.model_status)
-        buttons(box, [(tr('Verfügbare Modelle laden'), self.load_models), (tr('Speichern'), self.guarded(self.save_models))]); box.addStretch()
-        self.saved_entries = self.entries(); return widget
+        buttons(box, [(tr('Verfügbare Modelle laden'), self.load_models)]); box.addStretch()
+        self.saved_entries = self.entries()
+        self.privacy.activated.connect(self.autosave)
+        self.pause_background.clicked.connect(self.autosave)
+        for control in (self.timeout, self.gpu):
+            control.editingFinished.connect(self.autosave)
+        for control in self.model_controls.values():
+            control.activated.connect(self.autosave); control.lineEdit().editingFinished.connect(self.autosave)
+        return widget
 
     def entries(self):
         return (self.privacy.currentData(), tuple(c.currentText().strip() for c in self.model_controls.values()),

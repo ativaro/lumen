@@ -138,7 +138,7 @@ class WindowFrames(QWidget):
             form.addRow(tr(label), box)
             box.currentIndexChanged.connect(self.refresh)
         for key, label in [('tips', 'Hinweise zu Titelleistenknöpfen anzeigen'),
-                           ('closeOnMenu', 'Doppelklick auf das Fenstermenü schließt das Fenster')]:
+                           ('closeOnMenu', 'Menü-Doppelklick schließt das Fenster')]:
             check = QCheckBox(tr(label))
             layout.addWidget(check)
             self.fields[key] = check

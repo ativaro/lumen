@@ -12,8 +12,9 @@ import uuid
 from PySide6.QtCore import QProcess, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget)
+    QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget)
 from google_drive import DriveDialog, DrivePaths, GoogleDrive
+from desktop_design import FlowRow
 from lumen_i18n import tr
 
 PROVIDERS = {'drive': 'Google Drive', 'onedrive': 'OneDrive', 'dropbox': 'Dropbox', 'webdav': 'WebDAV'}
@@ -218,10 +219,10 @@ class AccountsWidget(QWidget):
         layout.addWidget(text(tr('Verbinde deine Cloud-Dateien mit Lumen Files. Jedes Konto bleibt getrennt; du kannst mehrere Konten desselben Anbieters hinzufügen.')))
         self.list = QListWidget(); self.list.setAccessibleName(tr('Verbundene Online-Konten'))
         self.list.setMinimumHeight(180); layout.addWidget(self.list)
-        actions = QHBoxLayout(); layout.addLayout(actions)
+        actions = FlowRow(); layout.addLayout(actions)
         self.open_button = button(tr('In Lumen Files öffnen'), self.open_selected); actions.addWidget(self.open_button)
         self.remove_button = button(tr('Konto entfernen …'), self.remove_selected); actions.addWidget(self.remove_button)
-        actions.addStretch(); actions.addWidget(button(tr('Aktualisieren'), self.refresh))
+        actions.addWidget(button(tr('Aktualisieren'), self.refresh))
         form = QFormLayout(); layout.addLayout(form)
         self.provider = QComboBox()
         for key, name in PROVIDERS.items(): self.provider.addItem(name, key)

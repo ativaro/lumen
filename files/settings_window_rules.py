@@ -1,9 +1,10 @@
 """Window rules for applications with a regular system window."""
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QToolButton,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -216,13 +217,13 @@ class WindowRules(QWidget):
         layout.addWidget(self.list, 1)
         self.detail = QLabel(wordWrap=True, textFormat=Qt.PlainText)
         layout.addWidget(self.detail)
-        buttons = QHBoxLayout()
+        buttons = FlowRow()
+        layout.addLayout(buttons)
         self.add = QPushButton(tr('Neue Regel …'))
         self.add.setObjectName('primary')
         self.edit = QPushButton(tr('Bearbeiten …'))
-        self.more = QToolButton()
-        self.more.setText(tr('Weitere Aktionen'))
-        self.more.setPopupMode(QToolButton.InstantPopup)
+        self.more = QPushButton(tr('Weitere Aktionen'))  # the look of its neighbours
+        self.more.setAutoDefault(False)
         menu = QMenu(self.more)
         self.more.setMenu(menu)
         self.earlier = menu.addAction(tr('Höhere Priorität'))
@@ -234,8 +235,6 @@ class WindowRules(QWidget):
             button.setAutoDefault(False)
             buttons.addWidget(button)
         buttons.addWidget(self.more)
-        buttons.addStretch()
-        layout.addLayout(buttons)
         self.placements = QPushButton(tr('Bildschirm pro App …'))
         self.placements.setAutoDefault(False)
         self.placements.clicked.connect(self.open_placements)

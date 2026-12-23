@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -43,7 +44,8 @@ class SessionScripts(QWidget):
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.detail)
-        actions = QHBoxLayout()
+        actions = FlowRow()
+        layout.addLayout(actions)
         self.add = QPushButton(tr('Skript hinzufügen …'))
         self.switch = QPushButton()
         self.remove = QPushButton(tr('Austragen …'))
@@ -51,8 +53,6 @@ class SessionScripts(QWidget):
         for button in (self.add, self.switch, self.remove, self.reload):
             button.setAutoDefault(False)
             actions.addWidget(button)
-        actions.addStretch()
-        layout.addLayout(actions)
         self.status = QLabel()
         self.status.setWordWrap(True)
         self.status.setTextFormat(Qt.PlainText)

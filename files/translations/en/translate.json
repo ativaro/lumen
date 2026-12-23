@@ -64,7 +64,6 @@
   "Texte und Übersetzungen finden …": "Find texts and translations …",
   "Texte übersetzen, den Schreibstil ändern oder nur Fehler korrigieren. PDFs werden als neue Datei exportiert. Das konfigurierte Lumen-Modell wird erst nach deinem Start verwendet.": "Translate text, change its style or just correct mistakes. PDFs are exported as new files. The configured Lumen model is used only when you start processing.",
   "Compose-Vorgaben gespeichert. Gilt für neue Texte nach dem nächsten Start.": "Compose defaults saved. They apply to new texts after the next launch.",
-  "Compose-Vorgaben übernehmen": "Save Compose defaults",
   "Compose: PDF-Layoutübersetzung": "Compose: PDF layout translation",
   "Ungültige Übersetzung für die PDF.": "Invalid translation for the PDF.",
   "Zielsprache": "Target language",

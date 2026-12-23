@@ -20,7 +20,6 @@ class SetupPreferences(QWidget):
         self.summary = label(''); root.addWidget(self.summary)
         self.details = Details(tr('Persönlichkeit und Gedächtnis anpassen')); root.addWidget(self.details)
         self.persona = PersonaEditor(settings, voice_callback, self)
-        self.persona.apply.hide()
         self.memory = QComboBox(); self.memory.setAccessibleName(tr('Gedächtnis'))
         self.memory.addItem(tr('Aus · nichts dauerhaft merken'), (False, False))
         self.memory.addItem(tr('Vorhandene Erinnerungen verwenden'), (True, False))

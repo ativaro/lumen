@@ -96,8 +96,7 @@ class RenameTest(unittest.TestCase):
                     observed['group'] = dialog.nav.currentItem().text()
                     observed['navigation'] = hasattr(dialog, 'navigation')
                     observed['buttons'] = [button.text() for button in dialog.findChildren(QPushButton)]
-                    dialog.hidden.setChecked(True)
-                    dialog.save_files()
+                    dialog.hidden.click()
                     reload.assert_not_called()
                     dialog.open_page(dialog.desktop_design_page)
                 except Exception as error:

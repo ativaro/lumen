@@ -1,10 +1,11 @@
 """Manage application startup in the Lumen settings window."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHeaderView,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from desktop_design import FlowRow
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -59,15 +60,14 @@ class StartupApps(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        tools = QHBoxLayout()
+        tools = FlowRow()
+        layout.addLayout(tools)
         self.add = QPushButton(tr('Programm hinzufügen …'))
         self.add.clicked.connect(self.choose_app)
         tools.addWidget(self.add)
-        tools.addStretch()
         self.system = QCheckBox(tr('Systemeinträge anzeigen'))
         self.system.toggled.connect(lambda: self.render())
         tools.addWidget(self.system)
-        layout.addLayout(tools)
         self.list = QTreeWidget()
         self.list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.list.setMinimumHeight(self.list.minimumSizeHint().height())
@@ -85,14 +85,13 @@ class StartupApps(QWidget):
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
-        actions = QHBoxLayout()
+        actions = FlowRow()
         self.switch = QPushButton(tr('Einschalten'))
         self.switch.clicked.connect(self.toggle)
         actions.addWidget(self.switch)
         self.remove = QPushButton(tr('Entfernen …'))
         self.remove.clicked.connect(self.confirm_remove)
         actions.addWidget(self.remove)
-        actions.addStretch()
         self.reload = QPushButton(tr('Aktualisieren'))
         self.reload.clicked.connect(self.load)
         actions.addWidget(self.reload)

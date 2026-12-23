@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QFormLayout, QComboBox, QLin
 from lumen_i18n import tr
 from lumen_service import persona_catalogue, persona_preview
 from settings_navigation import Details, label
-from desktop_design import PAGE_SPACING
+from desktop_design import PAGE_SPACING, scroll_past
 
 
 def load(settings):
@@ -93,6 +93,7 @@ class PersonaSettingsPage(QWidget):
         self.status.hide()
         self.editor = PersonaEditor(self.settings, self.voice_callback, self, prepared=(job.raw, job.override, data))
         self.editor.saved.connect(self.saved)
+        self.editor.save_on_change()
         self.layout().addWidget(self.editor)
 
     def dirty(self):
@@ -127,7 +128,7 @@ class PersonaEditor(QWidget):
         if connection_error:self.source.setText(connection_error)
         self.account=QPushButton(tr('Konto-Persona auf dem Server bearbeiten'));self.account.setAutoDefault(False)
         self.account.clicked.connect(self.open_account);self.account.setVisible(bool(self.connection));outer.addWidget(self.account,0,Qt.AlignLeft)
-        self.override=QCheckBox(tr('Auf diesem Desktop eine eigene Persona verwenden'));self.override.setChecked(self.original_override)
+        self.override=QCheckBox(tr('Eigene Persona für diesen Desktop'));self.override.setChecked(self.original_override)
         self.override.setVisible(bool(self.connection));outer.addWidget(self.override)
         self.local_panel=QWidget();outer.addWidget(self.local_panel)
         root=QVBoxLayout(self.local_panel);root.setContentsMargins(0,0,0,0);root.setSpacing(PAGE_SPACING);root.setAlignment(Qt.AlignTop)
@@ -156,8 +157,6 @@ class PersonaEditor(QWidget):
         root.addWidget(label(tr('Gilt für Lumen, Suche und Files. Gedächtnis und Werkzeugfreigaben bleiben unabhängig. Die Stimme wählst du separat.'), 'settingsDescription'))
         voice = QPushButton(tr('Stimme & Vorlesen').replace('&', '&&')); voice.setAutoDefault(False); voice.setObjectName('quiet')
         voice.clicked.connect(voice_callback); root.addWidget(voice, 0, Qt.AlignLeft)
-        self.apply = QPushButton(tr('Persönlichkeit übernehmen')); self.apply.setAutoDefault(False)
-        self.apply.clicked.connect(self.commit); outer.addWidget(self.apply, 0, Qt.AlignLeft)
         self.set_values(self.initial, preview)
         self.preset.activated.connect(self.choose_preset)
         self.override.toggled.connect(self.scope_changed);self.scope_changed()
@@ -171,19 +170,29 @@ class PersonaEditor(QWidget):
     def dirty(self):
         return self.catalogue is not None and self.entries() != self.saved_entries
 
+    def save_on_change(self):
+        """Write each choice as it is made (the settings window); the setup assistant writes when it finishes."""
+        def write(*_):
+            if self.dirty(): self.commit()
+        self.preset.activated.connect(write)  # after choose_preset, which fills the fields
+        self.override.clicked.connect(write)
+        for item in self.fields.values():
+            (item.editingFinished if isinstance(item, QLineEdit) else item.activated).connect(write)
+        for choice in self.findChildren(QComboBox):
+            scroll_past(choice)
+
     def unavailable(self):
         """Without the service the page opens with a notice and changes nothing; the stored persona stays."""
         self.catalogue = self.initial = None
         outer = QVBoxLayout(self); outer.setContentsMargins(0, 0, 0, 0); outer.setAlignment(Qt.AlignTop)
         outer.addWidget(label(tr('Die Persönlichkeit ist gerade nicht verfügbar, weil der Lumen-Dienst nicht antwortet. Deine gespeicherte Persona bleibt unverändert. Bitte die Einstellungen später erneut öffnen.'), 'settingsDescription'))
-        # The setup summary reads these; they stay hidden and empty.
-        self.preset, self.apply = QComboBox(self), QPushButton(self)
-        self.preset.hide(); self.apply.hide()
+        # The setup summary reads this; it stays hidden and empty.
+        self.preset = QComboBox(self)
+        self.preset.hide()
 
     def scope_changed(self):
         local=not self.connection or self.override.isChecked()
         self.local_panel.setVisible(local)
-        self.apply.setText(tr('Lokale Persönlichkeit übernehmen') if self.connection and local else tr('Kontovorgabe verwenden') if self.connection else tr('Persönlichkeit übernehmen'))
 
     def open_account(self):
         from lumen_connect import read_config
