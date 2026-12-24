@@ -121,7 +121,7 @@ class ServerConversationTest(unittest.TestCase):
             finally:backend.set_busy(False);backend.shutdown();self.wait(lambda:not _workers)
 
     def test_other_http_failures_remain_uncertain(self):
-        for status,path in ((503,'/bridge/tasks'),(413,'/bridge/context/capability')):
+        for status,path in ((409,'/bridge/tasks'),(413,'/bridge/context/capability')):
             with self.subTest(status=status,path=path),tempfile.TemporaryDirectory() as tmp,patch.dict(os.environ,LUMEN_DATA=tmp),patch('lumen_connect.read_config',return_value=dict(server='https://synthetic.invalid',token='synthetic')):
                 backend=DesktopBackend(tmp);backend.settings=QSettings(tmp+'/settings.ini',QSettings.IniFormat)
                 backend.execution='server'
@@ -138,6 +138,88 @@ class ServerConversationTest(unittest.TestCase):
                     self.assertTrue(backend.remote_key)
                     self.assertIn(backend.remote_key,backend.pending())
                 finally:backend.shutdown();self.wait(lambda:not _workers)
+
+    def test_a_disturbed_server_is_given_the_task_again_with_the_same_key(self):
+        """A 5xx while the task is handed over is "later", not "failed": nothing is reported, the Server is asked whether it
+        has the task, and the same request goes again. A stop while it waits sends nothing more."""
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LUMEN_DATA=tmp), \
+                    patch('lumen_connect.read_config', return_value=dict(server='https://synthetic.invalid', token='synthetic')):
+                backend = DesktopBackend(tmp); backend.settings = QSettings(tmp+'/settings.ini', QSettings.IniFormat)
+                backend.execution = 'server'
+                from desktop_backend import connection
+                backend.binding = connection()[1]; backend.server_origin = 'https://synthetic.invalid'
+                errors, said, posts, receipts = [], [], [], []
+                backend.failed.connect(errors.append); backend.statusChanged.connect(said.append)
+                down = [503, 502]; receipt_down = [500]; task = str(uuid4())
+                def request(config, path, body=None, **_):
+                    if path == '/bridge/me': return dict(id=str(uuid4()))
+                    if path.startswith('/bridge/task-receipts/'):
+                        receipts.append(path)
+                        if receipt_down: raise HTTPError(config['server']+path, receipt_down.pop(), 'private', {}, None)
+                        return None
+                    if path == '/bridge/tasks':
+                        posts.append(body)
+                        if down: raise HTTPError(config['server']+path, down.pop(0), 'private', {}, None)
+                        return dict(id=task)
+                    if path.endswith('/history'): return []
+                    if path == '/bridge/tasks/'+task: return dict(id=task, state='queued')
+                    return dict(items=[])
+                def answered():
+                    self.wait(lambda: not _workers and not backend.submitting and not backend.polling)
+                def due():  # the pause is over
+                    self.assertTrue(backend.timer.isActive()); backend.timer.stop(); backend.poll(); answered()
+                try:
+                    with patch('lumen_connect.request', side_effect=request), task_route(request):
+                        self.assertTrue(backend.send('Synthetic question')); answered()
+                        self.assertTrue(backend.busy); self.assertEqual(errors, [])
+                        self.assertIn('gestört', said[-1])
+                        self.assertIn(backend.remote_key, backend.pending())
+                        if stopped:
+                            backend.stop(); answered(); due()
+                            self.assertEqual(len(posts), 1); self.assertFalse(backend.busy)
+                            continue
+                        due()  # the receipt check is refused with 500: still later
+                        self.assertEqual((len(receipts), len(posts), errors), (1, 1, []))
+                        due()  # no receipt: handed over again, refused with 502
+                        self.assertEqual((len(posts), errors), (2, []))
+                        due()  # and taken
+                        self.wait(lambda: backend.session.endswith(task))
+                        self.assertEqual(len(posts), 3)
+                        self.assertEqual(posts[0], posts[1]); self.assertEqual(posts[0], posts[2])
+                        self.assertEqual((backend.remote_key, backend.pending(), errors), ('', [], []))
+                finally:
+                    backend.set_busy(False); backend.timer.stop(); backend.shutdown(); self.wait(lambda: not _workers)
+
+    def test_a_wait_for_the_ai_provider_says_why_and_until_when(self):
+        """`engine_trace.provider` of the task, as the web shows it (ProviderNote)."""
+        from datetime import datetime
+        today = datetime.now().astimezone().replace(hour=23, minute=59, second=0, microsecond=123456)
+        note = dict(state='waiting', until=today.isoformat(), quote='Overloaded\u202e,\ntry later')
+        for lang, words in [('de', ['Wartet auf den Anbieter. Nächster Versuch: 23:59', 'Der Modellanbieter schreibt: „Overloaded\\u{202E}, try later“']),
+                            ('en', ['Waiting for the provider. Next attempt: 11:59', 'The model provider writes: “Overloaded\\u{202E}, try later”'])]:
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as tmp, patch('lumen_i18n.language', return_value=lang), \
+                    patch('desktop_backend.language', return_value=lang):
+                backend = DesktopBackend(tmp); backend.execution = 'server'
+                said, errors = [], []
+                backend.statusChanged.connect(said.append); backend.failed.connect(errors.append)
+                task = dict(id=str(uuid4()), state='queued', engine_trace=dict(provider=note))
+                try:
+                    with patch.object(backend, '_run'):
+                        backend._apply_response((backend.generation, 'poll', (task, []), False))
+                        for part in words:
+                            self.assertIn(part, said[-1])
+                        self.assertTrue(said[-1].startswith('Server · '))
+                        self.assertTrue(backend.busy)
+                        backend._apply_response((backend.generation, 'poll', (dict(task, engine_trace=None), []), False))
+                        self.assertNotIn('23:59', said[-1])
+                        failed = dict(task, state='failed', error='Synthetic failure',
+                                      engine_trace=dict(provider=dict(note, state='refused', quote='')))
+                        backend._apply_response((backend.generation, 'poll', (failed, []), False))
+                        self.assertIn('Synthetic failure', errors[-1])
+                        self.assertIn('frühestens wieder ab 23:59' if lang == 'de' else 'possible again from 11:59', errors[-1])
+                finally:
+                    backend.timer.stop(); backend.shutdown()
 
     def test_delivery_recovery_followup_cancel_and_privacy(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp}):

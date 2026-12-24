@@ -5,6 +5,7 @@ from uuid import uuid4
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from desktop_design import ask
 from lumen_i18n import tr
 from settings_network_profiles import message
 from settings_process import SettingsProcess
@@ -157,9 +158,9 @@ class HotspotSettings(QWidget):
         security = self.security.currentData()
         previous = self.state or {}
         confirm = security == 'open' and previous.get('security') != 'open'
-        if confirm and QMessageBox.question(self, tr('Offenen Hotspot speichern?'),
+        if confirm and ask(self, tr('Offenen Hotspot speichern?'),
                 tr('Personen in Funkreichweite können sich ohne Passwort verbinden, sobald du den Hotspot einschaltest.'),
-                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+                tr('Speichern')) != QMessageBox.Yes:
             return
         self.busy = self.writing = True
         self.validate()

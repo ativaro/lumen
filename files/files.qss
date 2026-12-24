@@ -149,5 +149,12 @@ QLabel#settingsDescription { color: palette(dark); background: transparent; }
 QListWidget#settingsResults { border: none; background: transparent; }
 QListWidget#settingsResults::item { padding: 10px 12px; border-bottom: 1px solid palette(mid); }
 QListWidget#settingsResults::item:selected { color: palette(text); background: palette(midlight); }
+/* Lists and trees of the settings pages: one rounded surface, a line between the rows, the quiet selection. */
+SettingsDialog QStackedWidget QListWidget, SettingsDialog QStackedWidget QTreeWidget { border: 1px solid palette(mid); border-radius: 8px; background: palette(base); outline: none; }
+SettingsDialog QStackedWidget QListWidget::item { padding: 8px; border-bottom: 1px solid palette(mid); }
+SettingsDialog QStackedWidget QTreeWidget::item { padding: 6px 4px; border-bottom: 1px solid palette(mid); }
+SettingsDialog QStackedWidget QListWidget::item:selected, SettingsDialog QStackedWidget QTreeWidget::item:selected { color: palette(text); background: palette(midlight); }
+/* A question before something that is not simply undone (desktop_design.question_box): its heading, as in Panorama. */
+QMessageBox#panoramaQuestion QLabel#qt_msgbox_label { font-size: 17px; font-weight: 600; }
 
 QLabel#desktopAppTitle { color: palette(text); font-size: 26px; font-weight: 500; }

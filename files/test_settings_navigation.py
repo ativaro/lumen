@@ -5,10 +5,13 @@ import time
 import unittest
 from unittest.mock import patch
 from PySide6.QtCore import QSettings, Qt, QCoreApplication, QEvent
-from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QApplication, QComboBox, QDialog, QFormLayout, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTabWidget, QWidget)
 from PySide6.QtTest import QTest
 from app import create_app
+from appearance import apply_design
+import desktop_design
 from settings_dialog import SettingsDialog
 
 
@@ -70,7 +73,7 @@ class SettingsFixture(unittest.TestCase):
 
     def dispose(self):
         # Entries a test left unsaved would otherwise open the question of the closing window.
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
+        with patch.object(desktop_design, 'ask', return_value=QMessageBox.StandardButton.Discard):
             self.dialog.close()
         self.dialog.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
@@ -195,36 +198,113 @@ class SettingsNavigationTest(SettingsFixture):
         d.nav_search.setText('Zielsprache'); d.navigation.activate_first()
         self.assertEqual(d.stack.currentIndex(), d.app_pages['translate'])
 
+    def test_rows_and_buttons_stand_as_in_panorama(self):
+        d = self.dialog
+        page = next(i for i, info in enumerate(d.page_info) if info and info['title'] == 'Vorgaben für Gespräche')
+        d.show(); d.open_page(page)
+        for width, expected in ((900, Qt.AlignRight | Qt.AlignVCenter), (390, Qt.AlignmentFlag(0))):
+            d.resize(width, 720); self.app.processEvents(); self.app.processEvents()
+            form = d.stack.widget(page).findChildren(QFormLayout)[0]
+            items = [form.itemAt(row, QFormLayout.FieldRole) for row in range(form.rowCount())]
+            choices = [item for item in items if item and isinstance(item.widget(), QComboBox)]
+            self.assertTrue(choices)
+            self.assertEqual({item.alignment() for item in choices}, {expected}, width)
+        # A choice at the right end shows an entry that only arrived after the page was first seen.
+        d.resize(900, 720); d.open_page(page); self.app.processEvents()
+        choice = d.stack.widget(page).findChildren(QFormLayout)[0]
+        choice = next(item.widget() for row in range(choice.rowCount())
+                      if (item := choice.itemAt(row, QFormLayout.FieldRole)) and isinstance(item.widget(), QComboBox))
+        late = 'Ein langer Eintrag, der erst später dazukommt'
+        choice.addItem(late); choice.setCurrentText(late); self.app.processEvents()
+        self.assertGreater(choice.width(), choice.fontMetrics().horizontalAdvance(late))
+        voice = next(i for i, info in enumerate(d.page_info) if info and info['title'] == 'Stimme & Vorlesen')
+        d.open_page(voice); d.resize(900, 720); self.app.processEvents()
+        speaker = d.stack.widget(voice).findChildren(QFormLayout)[0].itemAt(0, QFormLayout.FieldRole)
+        self.assertEqual(speaker.alignment(), Qt.AlignmentFlag(0))  # long names keep the width of the row
+        # A button in a column or alone in its row is only as wide as its words.
+        for title in ('Lumen Compose', 'Modelle & Ressourcen'):
+            index = next(i for i, info in enumerate(d.page_info) if info and info['title'] == title)
+            d.open_page(index); d.resize(900, 720); self.app.processEvents()
+            for button in d.stack.widget(index).findChildren(QPushButton):
+                if button.isVisible():
+                    self.assertLessEqual(button.width(), button.sizeHint().width(), button.text())
+
+    def test_every_choice_at_the_right_end_really_stands_there(self):
+        d = self.dialog; d.resize(900, 720); d.show()
+        elsewhere, long_names = [], []
+        for page in range(d.stack.count()):
+            d.open_page(page); self.app.processEvents(); self.app.processEvents()
+            for form in d.stack.widget(page).findChildren(QFormLayout):
+                for row in range(form.rowCount()):
+                    item = form.itemAt(row, QFormLayout.FieldRole)
+                    control = item and item.widget()
+                    if not control or not control.isVisible():
+                        continue
+                    if isinstance(control, QComboBox) and control.isEditable():
+                        long_names.append(item.alignment())
+                    if item.alignment() & Qt.AlignRight and control.geometry().right() != form.geometry().right():
+                        elsewhere.append((d.page_info[page]['title'], type(control).__name__,
+                                          control.geometry().right(), form.geometry().right()))
+        self.assertEqual(elsewhere, [])
+        self.assertTrue(long_names)  # a field one types into keeps the width of the row: a model's name is long
+        self.assertEqual(set(long_names), {Qt.AlignmentFlag(0)})
+
+    def test_the_rows_of_a_dialog_a_page_opened_are_left_alone(self):
+        d = self.dialog; d.show()
+        opened = QDialog(d.stack.widget(0)); self.addCleanup(opened.deleteLater)
+        form = QFormLayout(opened); form.addRow('Name', QComboBox())
+        before = form.rowWrapPolicy()
+        d.resize(390, 780); self.app.processEvents()
+        self.assertEqual((form.rowWrapPolicy(), form.itemAt(0, QFormLayout.FieldRole).alignment()),
+                         (before, Qt.AlignmentFlag(0)))
+
+    def test_a_question_looks_as_panorama_asks(self):
+        box = desktop_design.question_box(self.dialog, 'Eintrag entfernen?', '„X“ austragen?', 'Entfernen', danger=True)
+        self.addCleanup(box.deleteLater)
+        self.assertEqual((box.objectName(), box.icon()), ('panoramaQuestion', QMessageBox.NoIcon))
+        self.assertEqual((box.text(), box.informativeText()), ('Eintrag entfernen?', '„X“ austragen?'))
+        action = box.button(QMessageBox.Yes)
+        self.assertEqual((action.text(), action.objectName()), ('Entfernen', 'danger'))
+        self.assertEqual(box.defaultButton(), box.button(QMessageBox.Cancel))
+        self.assertIsNone(box.button(QMessageBox.Discard))
+        # The names reach the stylesheet: the warning colour for a removal, the accent for the action.
+        apply_design(self.app, 'graphite'); self.addCleanup(apply_design, self.app, 'system')
+        removing = desktop_design.question_box(self.dialog, 'H?', 't', 'Entfernen', danger=True)
+        saving = desktop_design.question_box(self.dialog, 'H?', 't', 'Speichern')
+        for question in (removing, saving):
+            self.addCleanup(question.deleteLater)
+            question.show(); self.app.processEvents(); question.hide()
+        colour = lambda question, role: question.button(QMessageBox.Yes).palette().color(role).name()
+        self.assertEqual(colour(removing, QPalette.ButtonText), '#ffb9b4')
+        self.assertEqual(colour(saving, QPalette.ButtonText), self.app.palette().color(QPalette.HighlightedText).name())
+
     def test_every_page_shows_every_text_at_390px_in_every_theme_and_language(self):
         from appearance import DEFAULT_DESIGN, apply_design
         self.addCleanup(apply_design, self.app, DEFAULT_DESIGN)
         for language in ('de', 'en'):
             with patch('lumen_i18n.language', return_value=language):
-                windows = [SettingsDialog(assistant_settings=self.settings, files_settings=self.files,
-                                          load_system=False, files_only=files_only) for files_only in (False, True)]
-                for window in windows: self.addCleanup(window.deleteLater)
+                d = SettingsDialog(assistant_settings=self.settings, files_settings=self.files, load_system=False)
+                self.addCleanup(d.deleteLater)
                 for theme in PANORAMA_THEMES:
                     apply_design(self.app, theme)
-                    for d in windows:
-                        d.resize(390, 780); d.show(); self.app.processEvents()
-                        for page in range(d.stack.count()):
-                            with self.subTest(language=language, theme=theme, page=d.page_info[page]['title']):
-                                d.open_page(page)
-                                scroll = d.stack.currentWidget()
-                                self.assertEqual(laid_out(scroll), [])
-                                for tabs in scroll.widget().findChildren(QTabWidget):
-                                    for tab in range(1, tabs.count()):
-                                        tabs.setCurrentIndex(tab)
-                                        self.assertEqual(laid_out(scroll), [], tabs.tabText(tab))
-                                    tabs.setCurrentIndex(0)
-                                self.assertEqual(d.width(), 390)
-                    d = windows[0]
+                    d.resize(390, 780); d.show(); self.app.processEvents()
+                    for page in range(d.stack.count()):
+                        with self.subTest(language=language, theme=theme, page=d.page_info[page]['title']):
+                            d.open_page(page)
+                            scroll = d.stack.currentWidget()
+                            self.assertEqual(laid_out(scroll), [])
+                            for tabs in scroll.widget().findChildren(QTabWidget):
+                                for tab in range(1, tabs.count()):
+                                    tabs.setCurrentIndex(tab)
+                                    self.assertEqual(laid_out(scroll), [], tabs.tabText(tab))
+                                tabs.setCurrentIndex(0)
+                            self.assertEqual(d.width(), 390)
                     for category in range(len(d.navigation.categories)):
                         with self.subTest(language=language, theme=theme, category=category):
                             d.navigation.show_category(category)
                             self.assertEqual(laid_out(d.navigation.content.currentWidget()), [])
-                with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard):
-                    for window in windows: window.close()
+                with patch.object(desktop_design, 'ask', return_value=QMessageBox.StandardButton.Discard):
+                    d.close()
 
     def test_the_persona_editor_of_a_connected_desktop_fits_390px(self):
         connection = dict(server='https://lumen.example:9443', device_id='aaaaaaaa-1111-2222-3333-444444444444')
@@ -243,6 +323,13 @@ class SettingsNavigationTest(SettingsFixture):
                 for toggle in editor.findChildren(QPushButton):
                     if toggle.isCheckable(): toggle.setChecked(True)
                 self.assertEqual(laid_out(d.stack.currentWidget()), [])
+                # Loaded later, its rows are laid out like those of every other page, narrow and wide.
+                choices = [item for form in editor.findChildren(QFormLayout) for row in range(form.rowCount())
+                           if (item := form.itemAt(row, QFormLayout.FieldRole)) and isinstance(item.widget(), QComboBox)]
+                self.assertTrue(choices)
+                self.assertEqual({item.alignment() for item in choices}, {Qt.AlignmentFlag(0)})
+                d.resize(1120, 820); self.app.processEvents()
+                self.assertIn(Qt.AlignRight | Qt.AlignVCenter, {item.alignment() for item in choices})
 
     def test_a_page_seen_wide_is_laid_out_anew_after_the_window_got_narrow_elsewhere(self):
         d = self.dialog

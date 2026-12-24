@@ -434,7 +434,8 @@ class NativeSettingsTest(unittest.TestCase):
             self.assertIn('anderen Fenster', dialog.status.text())
             from unittest.mock import patch
             from PySide6.QtWidgets import QMessageBox
-            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Discard) as question:
+            import desktop_design
+            with patch.object(desktop_design, 'ask', return_value=QMessageBox.StandardButton.Discard) as question:
                 dialog.reject()  # The unsaved entries are still there, so closing asks first.
             question.assert_called_once()
 

@@ -275,6 +275,16 @@ class ChatReplyTest(unittest.TestCase):
         self.assertNotEqual(self.posted(3)[2]['body']['key'], first['key'])
         self.quiet(3)
 
+    def test_a_reply_quotes_the_message_it_answers(self):
+        """So it lands where it was asked: the Server keeps what answers a message of a thread in that thread. A question
+        for Lumen alone may quote nothing."""
+        asked = str(uuid4())
+        self.reply(self.show(place=asked), 'ja')
+        self.assertEqual(self.posted(1)[0]['body']['reply_to'], asked)
+        self.reply(self.show(place=asked), '@Lumen wann?')
+        self.assertIsNone(self.posted(2)[1]['body']['reply_to'])
+        self.quiet(2)
+
     def failure(self, text, reason):
         """The notification that says why, with the words; and the card that keeps them."""
         card = self.next_shown()

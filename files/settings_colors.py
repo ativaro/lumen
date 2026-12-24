@@ -7,6 +7,7 @@ from PySide6.QtCore import QProcess, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (QColorDialog, QComboBox, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+from desktop_design import question_box
 from lumen_i18n import tr
 from settings_color_variant import ColorVariant, scheme_error
 from settings_process import SettingsProcess
@@ -215,16 +216,13 @@ class SystemColors(QWidget):
         self.status.setText(tr('Nach Änderungen hier „Neu laden“ wählen.') if started
                             else tr('Das Programm konnte nicht geöffnet werden.'))
 
-    def confirm(self, title, message):
-        box = QMessageBox(QMessageBox.Question, title, '', QMessageBox.Yes | QMessageBox.Cancel, self)
+    def confirm(self, title, message, accept, danger=False):
+        box = question_box(self, title + '?', message, accept, danger=danger)
         # Applying a system palette can change the defaults for new top-level dialogs.
         # Keep the confirmation legible in the theme of the settings panel.
         background = self.palette().color(QPalette.Window).name()
         foreground = self.palette().color(QPalette.WindowText).name()
         box.setStyleSheet(f'QMessageBox {{ background-color: {background}; }} QLabel {{ color: {foreground}; }}')
-        box.setTextFormat(Qt.PlainText)
-        box.setText(message)
-        box.setDefaultButton(QMessageBox.Cancel)
         return box.exec() == QMessageBox.Yes
 
     def export_scheme(self):
@@ -243,7 +241,7 @@ class SystemColors(QWidget):
     def remove_scheme(self):
         item = self.schemes.get(self.scheme.currentData())
         if item and self.remove.isEnabled() and self.confirm(tr('Farbschema entfernen'),
-                tr('„{0}“ in den Papierkorb verschieben?', self.scheme.currentText())):
+                tr('„{0}“ in den Papierkorb verschieben?', self.scheme.currentText()), tr('In den Papierkorb'), danger=True):
             self.change_library('--scheme-remove', {'scheme': item['id'], 'file': item['file'],
                                                     'removal': item['removal']})
 
@@ -253,7 +251,7 @@ class SystemColors(QWidget):
 
         def finished(reply):
             if 'overwrite' in reply:
-                if self.confirm(tr('Datei ersetzen'), tr('Die vorhandene Datei „{0}“ ersetzen?', Path(request['path']).name)):
+                if self.confirm(tr('Datei ersetzen'), tr('Die vorhandene Datei „{0}“ ersetzen?', Path(request['path']).name), tr('Ersetzen')):
                     self.change_library(op, {**request, 'overwrite': reply['overwrite']})
                     return
                 self.loading = self.writing = False

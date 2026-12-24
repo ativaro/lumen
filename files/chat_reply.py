@@ -49,17 +49,26 @@ def endpoint():
     return lumen_service.channel().parent / 'chat-reply.sock'
 
 
+def _quotable(place):
+    """The message an answer quotes. A notice from an older Server names it by its number, which cannot be quoted."""
+    try:
+        return str(UUID(place))
+    except ValueError:
+        return None
+
+
 def show(identity, target, title, body):
     """The notification of the chat message `target` (`chat:<account>/<chat>/<place>`); False where it cannot be shown
     this way."""
     try:
         config = lumen_connect.read_config()
-        account, chat, _ = target.removeprefix('chat:').split('/')
+        account, chat, place = target.removeprefix('chat:').split('/')
         return _tell(show=dict(
             id=identity, app='Lumen Server', title=title, body=body, open=tr('Öffnen'),
             plain=tr('Eine neue Meldung ist in Lumen Notification bereit.'), reply=tr('Antworten'),
             placeholder=tr('Antwort schreiben …'), lost=tr('Antwort nicht bestätigt'),
-            chat=dict(server=config['server'], device=config['device_id'], account=account, chat=chat)))
+            chat=dict(server=config['server'], device=config['device_id'], account=account, chat=chat,
+                      message=_quotable(place))))
     except (OSError, ValueError, KeyError):
         return False
 
@@ -152,7 +161,9 @@ def deliver(send):
     """One try of one answer: {"status": the Server's} (0: it went out and nothing came back) or {"error": why it never
     went out}."""
     chat = send['chat']
-    body = dict(text=send['text'], reply_to=None, key=send['key'])
+    # The answer quotes the notice's message, so the Server puts it where that was asked, a thread included. Not with
+    # `ask_alone`: what asks Lumen alone may quote nothing.
+    body = dict(text=send['text'], reply_to=None if send['ask_alone'] else chat.get('message'), key=send['key'])
     if send['ask_alone']:
         body['ask_alone'] = True
     try:

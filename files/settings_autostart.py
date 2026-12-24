@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QHeaderView
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QSizePolicy, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from desktop_design import FlowRow
+from desktop_design import FlowRow, ask
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -203,7 +203,7 @@ class StartupApps(QWidget):
             return
         prompt = (tr('Persönlichen Eintrag für „{0}“ entfernen und die Systemvorgabe verwenden?', row['name'])
                   if row['inherited'] else tr('„{0}“ aus dem Autostart entfernen?', row['name']))
-        if QMessageBox.question(self, tr('Autostart'), prompt, QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
+        if ask(self, tr('Eintrag entfernen?'), prompt, tr('Entfernen'), danger=True) == QMessageBox.Yes:
             self.change('--remove', row)
 
     def change(self, action, row):

@@ -25,6 +25,7 @@ QPushButton#searchSend {{ border-radius: {radius + 4}px; }}
 QPushButton#themeChoice {{ border-radius: {radius}px; }}
 QFrame#appCard {{ background: palette(base); border: 1px solid palette(mid); border-radius: {radius}px; }}
 QPushButton#danger, QPushButton#galleryTrash {{ color: {danger}; }}
+QMessageBox#panoramaQuestion QPushButton#danger {{ border-color: {danger}; }}
 
 """
     if name == 'glass':

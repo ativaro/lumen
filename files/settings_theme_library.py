@@ -1,6 +1,7 @@
 import shutil
 from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import QMenu, QInputDialog, QMessageBox, QPushButton
+from desktop_design import ask
 from lumen_i18n import tr
 from settings_theme_picker import ThemePicker
 
@@ -55,9 +56,8 @@ class PackageThemePicker(ThemePicker):
         token = self.removable.get(theme)
         if not token or not self.remove.isEnabled():
             return
-        if QMessageBox.question(self, tr(self.remove_title),
-                                tr('„{0}“ in den Papierkorb verschieben?', self.theme.currentText()),
-                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) == QMessageBox.Yes:
+        if ask(self, tr(self.remove_title) + '?', tr('„{0}“ in den Papierkorb verschieben?', self.theme.currentText()),
+               tr('In den Papierkorb'), danger=True) == QMessageBox.Yes:
             self.change_library('remove', {'theme': theme, 'token': token})
 
     def change_library(self, operation, payload):

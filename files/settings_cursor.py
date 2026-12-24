@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QComboBox, QInputDialog, QMessageBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
+from desktop_design import ask
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -205,8 +206,7 @@ class CursorSettings(QWidget):
         if not token:
             return
         question = tr('„{0}“ in den Papierkorb verschieben?', self.theme.currentText())
-        if QMessageBox.question(self, tr('Zeigerdesign entfernen'), question,
-                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+        if ask(self, tr('Zeigerdesign entfernen') + '?', question, tr('In den Papierkorb'), danger=True) != QMessageBox.Yes:
             return
         self.busy = True
         self.controls()

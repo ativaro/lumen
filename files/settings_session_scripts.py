@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from desktop_design import FlowRow
+from desktop_design import FlowRow, ask
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -136,19 +136,14 @@ class SessionScripts(QWidget):
             self.status.setText(notice_text)
         self.run('--list', [], loaded)
 
-    def confirm(self, message):
-        dialog = QMessageBox(QMessageBox.Question, tr('Sitzungsskripte'), '',
-                             QMessageBox.Yes | QMessageBox.No, self)
-        dialog.setTextFormat(Qt.PlainText)
-        dialog.setText(message)
-        dialog.setDefaultButton(QMessageBox.No)
-        return dialog.exec() == QMessageBox.Yes
+    def confirm(self, message, accept, danger=False):
+        return ask(self, tr('Sitzungsskripte'), message, accept, danger=danger) == QMessageBox.Yes
 
     def choose(self):
         phase = self.phase.currentData()
         file = choose_local_path(self, tr('Lokales Skript auswählen'), str(Path.home()),
                                  tr('Shellskripte (*.sh)') if phase == 'env' else '')
-        if file and self.confirm(tr('„{0}“ für „{1}“ eintragen?', file, self.phase.currentText())):
+        if file and self.confirm(tr('„{0}“ für „{1}“ eintragen?', file, self.phase.currentText()), tr('Eintragen')):
             self.change('--add', [file])
 
     def unregister(self):
@@ -161,7 +156,7 @@ class SessionScripts(QWidget):
             msg = tr('Persönlichen Eintrag für „{0}“ entfernen und die Systemvorgabe verwenden?', row['name'])
         else:
             msg = tr('„{0}“ austragen? Die verknüpfte Datei bleibt erhalten.', row['name'])
-        if self.confirm(msg):
+        if self.confirm(msg, tr('Entfernen'), danger=True):
             args = [row['id'], row['token']]
             if self.phase.currentData() != 'login':
                 args.append(row.get('retain') or '')

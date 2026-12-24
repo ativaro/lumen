@@ -27,14 +27,13 @@ class DesktopServerSettingsTest(SettingsFixture):
             next(b for b in page.findChildren(QPushButton) if b.text()=='App öffnen').click()
             self.assertTrue(launch.call_args.args[0].endswith('lumen-vault'))
 
-    def test_settings_geometry_survives_close_and_files_only_can_close(self):
+    def test_settings_geometry_survives_close_and_there_is_one_settings_window(self):
+        import inspect
         from settings_dialog import SettingsDialog
+        self.assertNotIn('files_only',inspect.signature(SettingsDialog).parameters)
         d=self.dialog;d.resize(1160,810);d.reject()
         later=SettingsDialog(assistant_settings=self.settings,files_settings=self.files,load_system=False)
         self.assertEqual((later.size().width(),later.size().height()),(1160,810));later.close();later.deleteLater()
-        files=SettingsDialog(assistant_settings=self.settings,files_settings=self.files,files_only=True)
-        files.show();files.resize(900,780);files.reject()
-        self.assertFalse(files.isVisible());self.assertTrue(self.settings.contains('windows/settings/files'));files.deleteLater()
 
 
 class ServerHostGeometryTest(PrivateHostFixture):

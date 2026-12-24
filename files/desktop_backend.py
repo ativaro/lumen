@@ -1,6 +1,7 @@
 """Explicit native server conversations over the existing paired-device bridge."""
 import http.client
 import threading
+from datetime import date, datetime
 from uuid import UUID, uuid4, uuid5
 from urllib.error import HTTPError, URLError
 from pathlib import Path
@@ -8,10 +9,10 @@ import os
 import stat
 import json
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QDate, QLocale, QObject, QTime, Signal, Slot
 from assistant_backend import OpenCodeBackend
 from lumen_conversation_binding import connection, has_pairing, PREFIX
-from lumen_i18n import tr
+from lumen_i18n import language, tr
 import seat_notice
 
 # Daemon HTTP workers let a window/process close without cancelling the server job.
@@ -24,6 +25,8 @@ class Reply(QObject):
 TERMINAL = {'completed', 'cancelled', 'failed', 'interrupted'}
 # How long a new conversation waits for the Lumen Server before this device answers instead.
 PROBE_SECONDS = 3
+# A Server that answers the handover of a task with one of these is only disturbed for a moment: the task goes again.
+DISTURBED = (500, 502, 503, 504)
 
 
 def out_of_reach(error):
@@ -48,6 +51,33 @@ def visible(text):
         else:
             parts.append(ch)
     return ''.join(parts)
+
+
+def provider_note(row):
+    """What the Server says of a wait for the AI provider (`engine_trace.provider`), as the web shows it
+    (web/src/conversations.tsx, ProviderNote): when it tries again or from when the provider answers again, and the
+    provider's words. '' where the Server says nothing."""
+    note = (row.get('engine_trace') or {}).get('provider')
+    if not isinstance(note, dict) or note.get('state') == 'waiting' and row.get('state') in TERMINAL:
+        return ''
+    words, day = [], ''
+    try:
+        until = datetime.fromisoformat(str(note.get('until'))).astimezone()
+    except ValueError:
+        pass
+    else:
+        locale = QLocale(language())
+        day = locale.toString(QTime(until.hour, until.minute), QLocale.ShortFormat)
+        if until.date() != date.today():
+            day = locale.toString(QDate(until.year, until.month, until.day), QLocale.ShortFormat) + ' ' + day
+    if note.get('state') == 'waiting':
+        words.append(tr('Wartet auf den Anbieter. Nächster Versuch: {0}', day) if day else tr('Wartet auf den Anbieter'))
+    elif day:
+        words.append(tr('Laut Modellanbieter frühestens wieder ab {0}.', day))
+    quote = visible(' '.join(str(note.get('quote') or '').split()))
+    if quote:
+        words.append(tr('Der Modellanbieter schreibt: „{0}“', quote if len(quote) <= 300 else quote[:299] + '…'))
+    return ' '.join(words)
 
 
 def tool_card(row):
@@ -107,6 +137,8 @@ class DesktopBackend(OpenCodeBackend):
         self.remote_key = ''
         self.cancel_requested = False
         self.submitting = False
+        self.handover = None  # what hands the current task over, to do it again after a disturbed Server
+        self.disturbed = 0  # how often in a row the Server was disturbed during this handover
         self.server_sessions = []
         self.server_cursor = None
         self.history_rows = []
@@ -257,6 +289,8 @@ class DesktopBackend(OpenCodeBackend):
                 error.close()
                 if rejected:
                     return generation, operation, dict(rejected_submission=submission, local_context_error=tr('Die gewählten Inhalte überschreiten das Serverlimit. Bitte weniger oder kleinere Quellen auswählen.')), False
+                if operation in ('submit', 'receipt') and error.code in DISTURBED:
+                    return generation, operation, dict(later=submission), False
                 return generation, operation, None, True
             except Exception:
                 # Never expose bearer headers, provider responses or credentials.
@@ -305,6 +339,14 @@ class DesktopBackend(OpenCodeBackend):
             operation = 'sessions'
         if operation == 'submit' and not error and isinstance(data, dict) and 'seat' in data:
             self._seated(data.pop('seat'))
+        if not error and operation in ('submit', 'receipt') and isinstance(data, dict) and 'later' in data:
+            if data['later'] == (self.binding, self.session, self.remote_key):
+                self.submitting = self.polling = False
+                if not self.cancel_requested:
+                    self.statusChanged.emit(tr('Server · Vorübergehend gestört, Lumen versucht es gleich noch einmal …'))
+                self.timer.start(0 if self.cancel_requested else min(60000, 3000 << min(self.disturbed, 5)))
+                self.disturbed += 1
+            return
         if operation == 'submit':
             if not error and data.get('rejected_submission') is not None and data['rejected_submission'] != (self.binding, self.session, self.remote_key):
                 return
@@ -313,6 +355,7 @@ class DesktopBackend(OpenCodeBackend):
                 self._answer_here()
                 return
             if not error and data.get('local_context_error'):
+                self.handover = None
                 self.remember(self.remote_key,remove=True);self.remote_key='';self.remote_active=False
                 self.polling=False;self.timer.stop();self.set_busy(False)
                 self.failed.emit(data['local_context_error']);self.statusChanged.emit(tr('Auswahl verkleinern und erneut senden.'))
@@ -329,6 +372,7 @@ class DesktopBackend(OpenCodeBackend):
             if operation in ('sessions', 'sessions_more'):
                 self.failed.emit(tr('Serververlauf konnte nicht geladen werden.'))
                 return
+            self.handover = None  # reported as not sent again: nothing hands it over by itself from here on
             self.clear_steps()
             self.permissions.clear()
             self.publish_requests()
@@ -380,6 +424,11 @@ class DesktopBackend(OpenCodeBackend):
             return
         if operation == 'submit' or operation == 'receipt':
             self.polling = False
+            # After a disturbed Server that never got the task, the same request (same key) goes to it again.
+            if data is None and self.handover and self.disturbed and not self.cancel_requested:
+                self.submitting = True
+                self._run('submit', self.handover)
+                return
             if data is None:
                 self.set_busy(False)
                 self.statusChanged.emit(tr('Noch keine Serverbestätigung. Verbindung erneut prüfen oder ein neues Gespräch beginnen.'))
@@ -387,6 +436,7 @@ class DesktopBackend(OpenCodeBackend):
             if self.remote_key:
                 self.remember(self.remote_key, remove=True)
             self.remote_key = ''
+            self.handover, self.disturbed = None, 0
             self.session = PREFIX+self.binding+'/'+str(data['id'])
             self.sessionChanged.emit(self.session)
             self.polling = False
@@ -428,6 +478,7 @@ class DesktopBackend(OpenCodeBackend):
             if was_active:
                 result = row.get('result', '') if state == 'completed' else ('Abgebrochen' if state == 'cancelled' else row.get('error') or tr('Serverauftrag fehlgeschlagen. Details im Server öffnen.'))
                 if state in ('failed', 'interrupted'):
+                    result = '\n'.join(filter(None, (result, provider_note(row))))
                     self.failed.emit(result)
                 self.completed.emit(state == 'completed', result)
             self.refresh_sessions()
@@ -437,6 +488,8 @@ class DesktopBackend(OpenCodeBackend):
             self.remote_active = True
             self.set_busy(True)
             status = tr('Server · Lumen arbeitet …')
+            if state == 'queued' and provider_note(row):
+                status = 'Server · ' + provider_note(row)
             if state == 'waiting_approval':
                 status = (tr('Server · Wartet auf Teilaufträge') if self.waits_for_part
                           else tr('Server · Wartet auf deine Erlaubnis im Browser oder am Handy') if self.answered_elsewhere
@@ -474,6 +527,7 @@ class DesktopBackend(OpenCodeBackend):
         self.remote_key = ''
         self.cancel_requested = False
         self.attempt = None
+        self.handover, self.disturbed = None, 0
         self.waits_for_part = self.answered_elsewhere = False
         self.fell_back = False
         self.history_rows = []
@@ -603,10 +657,12 @@ class DesktopBackend(OpenCodeBackend):
         asks_first = parent is None and not note and not drive_refs
         self.attempt = (text, files, args, kwargs, shown) if asks_first else None
         def submit(request):
+            # Only the first try may give up on the Server: a later one follows a 5xx, maybe after the task was posted.
+            probe = asks_first and not self.disturbed
             try:
-                user = request('/bridge/me', timeout=PROBE_SECONDS) if asks_first else request('/bridge/me')
+                user = request('/bridge/me', timeout=PROBE_SECONDS) if probe else request('/bridge/me')
             except Exception as error:
-                if not asks_first or not out_of_reach(error):
+                if not probe or not out_of_reach(error):
                     raise
                 if isinstance(error, HTTPError):
                     error.close()
@@ -638,6 +694,7 @@ class DesktopBackend(OpenCodeBackend):
             answer, state = request.seated('/bridge/tasks', dict(body, attachments=refs))
             return dict(answer, seat=state)
         self.submitting = True
+        self.handover, self.disturbed = submit, 0
         self._run('submit', submit)
         return True
 

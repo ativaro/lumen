@@ -6,11 +6,12 @@ from unittest.mock import patch
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QMessageBox, QPushButton
+import desktop_design
 import settings_dialog
 from settings_dialog import SettingsDialog, entry
 from test_settings_navigation import SettingsFixture
 
-SAVE, DISCARD, CANCEL = (QMessageBox.StandardButton.Save, QMessageBox.StandardButton.Discard,
+SAVE, DISCARD, CANCEL = (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.Discard,
                          QMessageBox.StandardButton.Cancel)
 MISSING = '/this/folder/does/not/exist'
 
@@ -33,7 +34,7 @@ def set_number(spin, value):
 class Asking(SettingsFixture):
     def setUp(self):
         # Started first, so it ends after the fixture closed the window.
-        patcher = patch.object(QMessageBox, 'question', return_value=DISCARD)
+        patcher = patch.object(desktop_design, 'ask', return_value=DISCARD)
         self.question = patcher.start(); self.addCleanup(patcher.stop)
         super().setUp()
         self.finished = []
@@ -230,13 +231,11 @@ class ClosingWithARefusedEntryTest(Asking):
     def test_the_question_uses_the_wording_of_the_other_dialogs_and_names_the_page(self):
         self.refuse()
         self.dialog.reject()
-        _, title, text, buttons, default = self.asked_about()
-        self.assertEqual(title, 'Änderungen speichern?')
-        self.assertTrue(text.startswith('Änderungen vor dem Schließen speichern?'), text)
+        _, heading, text, accept = self.asked_about()
+        self.assertEqual((heading, accept), ('Änderungen speichern?', 'Speichern'))
+        self.assertEqual(self.question.call_args.kwargs, {'discard': 'Verwerfen'})
         self.assertEqual(text.count('Vorgaben für Gespräche'), 1)
         self.assertNotIn('Dateien und Vorschau', text)
-        self.assertEqual(buttons, SAVE | DISCARD | CANCEL)
-        self.assertEqual(default, CANCEL)
 
     def test_english_wording(self):
         with patch('lumen_i18n.language', return_value='en'):
@@ -244,9 +243,8 @@ class ClosingWithARefusedEntryTest(Asking):
             self.addCleanup(d.deleteLater)
             d.workdir.setText(MISSING)
             d.reject()
-        _, title, text, *_ = self.asked_about()
-        self.assertEqual(title, 'Save changes?')
-        self.assertTrue(text.startswith('Save changes before closing?'), text)
+        _, heading, text, accept = self.asked_about()
+        self.assertEqual((heading, accept), ('Save changes?', 'Save'))
         self.assertIn('Conversation defaults', text)
 
     def test_cancel_keeps_the_window_and_shows_the_page_with_the_entry(self):
@@ -378,18 +376,18 @@ class WaitingForAButtonTest(Asking):
         self.assertEqual(self.finished, [0])
 
 
-class FilesOnlyTest(unittest.TestCase):
-    def test_the_files_window_saves_at_once_and_asks_only_for_a_refused_entry(self):
+class FilesPageTest(unittest.TestCase):
+    def test_the_files_page_saves_at_once_and_asks_only_for_a_refused_entry(self):
         from PySide6.QtCore import QSettings
         import tempfile, os
         from PySide6.QtWidgets import QApplication
         from app import create_app
         QApplication.instance() or create_app()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}), \
-                patch.object(QMessageBox, 'question', return_value=CANCEL) as question:
+                patch.object(desktop_design, 'ask', return_value=CANCEL) as question:
             files = QSettings(tmp + '/f.ini', QSettings.IniFormat)
             dialog = SettingsDialog(assistant_settings=QSettings(tmp + '/a.ini', QSettings.IniFormat),
-                                    files_settings=files, files_only=True)
+                                    files_settings=files, load_system=False)
             dialog.show()
             dialog.hidden.click()
             self.assertTrue(files.value('hidden', type=bool))

@@ -1,4 +1,7 @@
 {
+  "Eintragen": "Add",
+  "Ersetzen": "Replace",
+  "Eintrag entfernen?": "Remove entry?",
   "Hintergrundunschärfe für den Desktop aktivieren": "Enable background blur for the desktop",
   "Gilt auch für andere Fenster, die Unschärfe verwenden.": "Also applies to other windows that request background blur.",
   "Die Hintergrundunschärfe ist auf diesem Desktop nicht verfügbar.": "Background blur is unavailable on this desktop.",

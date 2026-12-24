@@ -112,9 +112,9 @@ else:
             dialog.deleteLater(); QTest.qWait(10)
         paths.config.write_text('[drive]\ntype=onedrive\ndescription=Work\ntoken={"refresh_token":"synthetic"}\ndrive_id=1\ndrive_type=business\n')
         widget = AccountsWidget(); self.assertEqual(widget.list.count(), 1)
-        with patch.object(AccountPaths, 'mounted', return_value=True), patch.object(QMessageBox, 'question') as ask:
+        with patch.object(AccountPaths, 'mounted', return_value=True), patch('online_accounts.ask') as ask:
             widget.remove_selected(); ask.assert_not_called(); self.assertTrue(paths.config.exists())
-        with patch.object(AccountPaths, 'mounted', return_value=False), patch.object(QMessageBox, 'question', return_value=QMessageBox.Yes):
+        with patch.object(AccountPaths, 'mounted', return_value=False), patch('online_accounts.ask', return_value=QMessageBox.Yes):
             widget.remove_selected(); self.assertFalse(paths.config.exists()); self.assertEqual(widget.list.count(), 0)
         widget.deleteLater(); QTest.qWait(10)
 

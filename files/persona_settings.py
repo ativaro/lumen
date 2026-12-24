@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QWidget, QVBoxLayout, QFormLayout, QComboBox, QLin
 from lumen_i18n import tr
 from lumen_service import persona_catalogue, persona_preview
 from settings_navigation import Details, label
-from desktop_design import PAGE_SPACING, scroll_past
+from desktop_design import PAGE_SPACING, panorama_page, scroll_past, settings_rows
 
 
 def load(settings):
@@ -95,6 +95,9 @@ class PersonaSettingsPage(QWidget):
         self.editor.saved.connect(self.saved)
         self.editor.save_on_change()
         self.layout().addWidget(self.editor)
+        for form in self.editor.findChildren(QFormLayout):
+            settings_rows(form, self.window().width() < 520)
+        panorama_page(self.editor)
 
     def dirty(self):
         return self.editor is not None and self.editor.dirty()

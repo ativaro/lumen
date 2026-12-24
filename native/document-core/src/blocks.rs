@@ -239,7 +239,9 @@ fn normalise(source: &mut dyn Read, scratch: &Path, target: &Path, most: &str) -
 fn recognise(scratch: &Path) -> Outcome<String> {
     let picture = scratch.join("ocr.png");
     let mut command = tool("tesseract")?;
-    command.arg(&picture).env("OMP_THREAD_LIMIT", "2");
+    // A caller that reads several files at once on few cores sets one thread each.
+    let threads = std::env::var_os("OMP_THREAD_LIMIT").unwrap_or_else(|| "2".into());
+    command.arg(&picture).env("OMP_THREAD_LIMIT", threads);
     let read = run(command.args(["stdout", "-l", "deu+eng", "--psm", "3"]), 45);
     let _ = std::fs::remove_file(picture);
     let text = String::from_utf8(read?).map_err(|error| error.to_string())?;

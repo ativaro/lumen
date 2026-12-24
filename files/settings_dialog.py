@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
     QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QStackedWidget, QTabWidget, QTimeEdit, QVBoxLayout, QWidget)
 from assistant_backend import OpenCodeBackend
+import desktop_design
 from desktop_design import FlowRow, NAV_WIDTH, PAGE_MARGIN, PAGE_SPACING, scroll_past
 
 
@@ -84,7 +85,7 @@ class Draft:
 class SettingsDialog(QDialog):
     preferencesChanged = Signal(str, list)
 
-    def __init__(self, parent=None, files_settings=None, assistant_settings=None, page=None, load_system=True, application=None, files_only=False):
+    def __init__(self, parent=None, files_settings=None, assistant_settings=None, page=None, load_system=True, application=None):
         super().__init__(parent)
         from window_frost import prepare_frost_window
         prepare_frost_window(self)
@@ -93,7 +94,6 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(320, 540)
         self.assistant = assistant_settings if assistant_settings is not None else QSettings('Lumen', 'Assistant')
         self.files = files_settings if files_settings is not None else QSettings('Lumen', 'Files')
-        self._geometry_key='windows/settings/files' if files_only else 'windows/settings/lumen'
         self.job = None
         self.engine = None
         self.desktop = {}
@@ -106,21 +106,10 @@ class SettingsDialog(QDialog):
         self.status = text(tr('Änderungen werden gleich gespeichert. Seiten mit „Übernehmen“ ändern deinen Desktop erst nach dem Klick.'))
         root.addWidget(self.status)
         bottom = QHBoxLayout()
-        if not files_only:
-            bottom.addWidget(button(tr('Systemzustand neu laden'), self.reload))
+        bottom.addWidget(button(tr('Systemzustand neu laden'), self.reload))
         bottom.addStretch()
         bottom.addWidget(button(tr('Schließen'), self.reject))
         root.addLayout(bottom)
-        if files_only:
-            self.setWindowTitle(tr('Lumen Files · Einstellungen'))
-            self.resize(720, 720)
-            self.status.setText(tr('Änderungen werden gleich gespeichert.'))
-            self.build_files()
-            root.insertWidget(0, self.stack, 1)
-            self.scroll_past_controls()
-            from window_geometry import restore
-            restore(self,self.assistant,self._geometry_key,(820,800))
-            return
         self.build_lumen()
         self.build_files()
         from settings_shortcuts import GlobalShortcuts
@@ -377,9 +366,8 @@ class SettingsDialog(QDialog):
                        self.toolbars, self.frames, self.colors, self.cursor, self.wallpaper, self.sound_theme,
                        self.icons, self.plasma_style, self.app_style, self.gtk_style, self.keyboard_layouts, self.pointer):
             self.draft_system_page(widget)
-        self.forms = self.stack.findChildren(QFormLayout)
-        for form in self.forms:  # In a narrow window every label sits above its field.
-            form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for form in self.stack.findChildren(QFormLayout):  # In a narrow window every label sits above its field.
+            desktop_design.settings_rows(form)
             for row in range(form.rowCount()):
                 caption = form.itemAt(row, QFormLayout.LabelRole)
                 if caption and isinstance(caption.widget(), QLabel) and not caption.widget().text():
@@ -391,10 +379,11 @@ class SettingsDialog(QDialog):
         for action in self.stack.findChildren(QPushButton):  # Enter in an entry presses no button.
             action.setAutoDefault(False); action.setDefault(False)
         self.scroll_past_controls()
+        desktop_design.panorama_page(self.stack)
         destination = self.app_pages.get({'radio': 'meetings', 'sound': 'system'}.get(application, application), page)
         if destination is not None: self.open_page(destination)
         from window_geometry import restore
-        restore(self,self.assistant,self._geometry_key,(1120,820))
+        restore(self,self.assistant,'windows/settings/lumen',(1120,820))
         if load_system:
             snapshot_pages = (self.desktop_design_page, panels_index, services_index)
             def load_page(index):
@@ -418,8 +407,7 @@ class SettingsDialog(QDialog):
         number.findChild(QLineEdit).setTextMargins(8, 0, 0, 0)
 
     def open_page(self, index, target=None):
-        if hasattr(self, 'navigation'):  # the Files window has a single page
-            self.navigation.open_page(index, target)
+        self.navigation.open_page(index, target)
 
     def open_destination(self, arguments):
         from settings_destinations import requested_page
@@ -948,8 +936,9 @@ class SettingsDialog(QDialog):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not hasattr(self, 'choices'): return
-        for form in getattr(self, 'forms', ()):
-            form.setRowWrapPolicy(QFormLayout.WrapAllRows if self.width() < 520 else QFormLayout.WrapLongRows)
+        for form in self.stack.findChildren(QFormLayout):  # asked anew: some pages build their rows when first opened
+            if form.parentWidget().window() is self:  # not the rows of a dialog a page opened
+                desktop_design.settings_rows(form, self.width() < 520)
         available = self.width() - 2 * PAGE_MARGIN
         if available >= 710:
             available -= NAV_WIDTH + PAGE_SPACING
@@ -1377,12 +1366,11 @@ class SettingsDialog(QDialog):
         if not pending:
             return True
         names = ', '.join(dict.fromkeys(self.page_info[item.page]['title'] for item in pending))
-        answer = QMessageBox.question(self, tr('Änderungen speichern?'),
-            tr('Änderungen vor dem Schließen speichern?') + '\n\n' + tr('Nicht gespeichert: {0}', names),
-            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+        answer = desktop_design.ask(self, tr('Änderungen speichern?'), tr('Nicht gespeichert: {0}', names),
+                                    tr('Speichern'), discard=tr('Verwerfen'))
         if answer == QMessageBox.Discard:
             return True
-        if answer == QMessageBox.Save:
+        if answer == QMessageBox.Yes:
             for item in pending:
                 item.save()
             self.close_after_saving(pending, result)
@@ -1420,7 +1408,7 @@ class SettingsDialog(QDialog):
         if hasattr(self, 'troubleshooter'): self.troubleshooter.stop()
         if pages is not None:pages.shutdown()
         from window_geometry import remember
-        remember(self,self.assistant,self._geometry_key)
+        remember(self,self.assistant,'windows/settings/lumen')
         super().done(result)
 
 

@@ -91,6 +91,8 @@ def connect(binary, path, deadline):
             if not started:
                 start(binary)
                 started = True
+                # Its time to come up counts from here, not from whatever held this process until now.
+                deadline = max(deadline, time.monotonic() + 1)
             if time.monotonic() >= deadline:
                 raise TimeoutError('Lumen service did not start') from None
             time.sleep(.01)
@@ -162,20 +164,23 @@ def ensure(timeout=3, revive=False):
     running service is asked for its build; one from another build is told to quit and the new one starts.
     `revive` starts a service that has ended since. Returns what `exchange` needs."""
     global _checked
-    deadline, binary, path = time.monotonic() + timeout, program(), channel()
+    binary, path = program(), channel()
     info = os.stat(binary)
     installed = (str(path), binary, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
     if installed != _checked:
         with open(binary, 'rb') as stream:
             build = hashlib.file_digest(stream, 'sha256').hexdigest()
+        # The service's time starts now: reading the program, with a busy window in between, took ours.
+        deadline = time.monotonic() + timeout
         if exchange(binary, path, {'op': 'hello'}, deadline).get('build') != build:
             exchange(binary, path, {'op': 'quit'}, deadline)
             if exchange(binary, path, {'op': 'hello'}, deadline).get('build') != build:
                 raise ValueError('The Lumen service does not run the installed program')
         _checked = installed
     elif revive:
-        exchange(binary, path, {'op': 'hello'}, deadline)
-    return binary, path, deadline
+        exchange(binary, path, {'op': 'hello'}, time.monotonic() + timeout)
+    # And the request's time is its own, whatever the check before it took.
+    return binary, path, time.monotonic() + timeout
 
 
 def ask(request, timeout=3, limit=2 * MAX_INPUT, payload=b''):

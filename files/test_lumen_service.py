@@ -114,6 +114,20 @@ class ServiceTest(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(ticks(), before)
 
+    def test_the_time_to_answer_counts_for_the_service_not_for_this_process(self):
+        """A busy window holds up the reading of the program and the start of the service, as on the first load of
+        „Persönlichkeit“ („Der Lumen-Dienst antwortet nicht“): neither is the service failing to answer."""
+        digest, start = hashlib.file_digest, lumen_service.start
+        def slow_digest(*arguments):
+            time.sleep(.6)
+            return digest(*arguments)
+        def slow_start(binary, **options):
+            start(binary, **options)
+            time.sleep(.6)
+        with patch.object(lumen_service.hashlib, 'file_digest', slow_digest), \
+                patch.object(lumen_service, 'start', slow_start):
+            self.assertIn('build', lumen_service.ask({'op': 'hello'}, timeout=.5))
+
     def test_a_client_that_has_not_sent_its_line_holds_nobody_else_up(self):
         build = lumen_service.ask({'op': 'hello'})['build']
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as silent:

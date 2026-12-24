@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -76,6 +77,13 @@ class PackagingTest(unittest.TestCase):
         failed = subprocess.run(command, capture_output=True)
         self.assertNotEqual(failed.returncode, 0)
         self.assertEqual(first, archive.read_bytes())
+
+    def test_the_font_for_pdfs_without_their_own_is_installed_with_lumen(self):
+        for name in ('packaging/arch/PKGBUILD', 'packaging/arch/native-build-deps.sh'):
+            recipe = (REPO/name).read_text()
+            required = re.search(r'^(?:depends|native_packages)=\((.*?)\)$', recipe, re.M | re.S)[1]
+            self.assertRegex(required, r"(^|[\s'])ttf-liberation([\s']|$)", name)
+            self.assertNotIn('ttf-liberation:', recipe, name + ' lists it as optional')
 
     def test_every_vendored_file_is_committed(self):
         """A clean checkout builds offline: cargo checks every file a vendored crate's checksum lists."""

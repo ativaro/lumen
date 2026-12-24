@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
                                QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
-from desktop_design import FlowRow
+from desktop_design import FlowRow, ask
 from lumen_i18n import tr
 from settings_process import SettingsProcess
 
@@ -355,8 +355,8 @@ class WindowRules(QWidget):
         row = self.selected()
         if not row or not self.remove.isEnabled():
             return
-        if QMessageBox.question(self, tr('Fensterregel entfernen'), tr('Die Regel „{0}“ entfernen?', row['name']),
-                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) == QMessageBox.Yes:
+        if ask(self, tr('Fensterregel entfernen') + '?', tr('Die Regel „{0}“ entfernen?', row['name']),
+               tr('Entfernen'), danger=True) == QMessageBox.Yes:
             self.change('remove', row, None)
 
     def change(self, op, row, rule):

@@ -14,7 +14,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QVBoxLayout, QWidget)
 from google_drive import DriveDialog, DrivePaths, GoogleDrive
-from desktop_design import FlowRow
+from desktop_design import FlowRow, ask
 from lumen_i18n import tr
 
 PROVIDERS = {'drive': 'Google Drive', 'onedrive': 'OneDrive', 'dropbox': 'Dropbox', 'webdav': 'WebDAV'}
@@ -285,8 +285,8 @@ class AccountsWidget(QWidget):
         if not paths: return
         if paths.mounted():
             self.status.setText(tr('Dieses Konto ist in der Sitzung eingebunden. Bitte Übertragungen abschließen und vom Desktop abmelden. Nach der nächsten Anmeldung kannst du es hier entfernen.')); return
-        if QMessageBox.question(self, tr('Konto entfernen'), tr('„{0}“ aus Lumen entfernen? Cloud-Dateien bleiben erhalten. Die Zugriffsfreigabe kannst du zusätzlich beim Anbieter widerrufen.', paths.label),
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes: return
+        if ask(self, tr('Konto entfernen') + '?', tr('„{0}“ aus Lumen entfernen? Cloud-Dateien bleiben erhalten. Die Zugriffsfreigabe kannst du zusätzlich beim Anbieter widerrufen.', paths.label),
+               tr('Entfernen'), danger=True) != QMessageBox.Yes: return
         try:
             # A second Files window may have mounted the account while confirmation was open.
             if paths.mounted():

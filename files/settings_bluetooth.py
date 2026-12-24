@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget)
 
-from desktop_design import FlowRow
+from desktop_design import FlowRow, question_box
 from lumen_i18n import tr, worker_process
 from lumen_launch import executable
 from settings_process import SettingsProcess
@@ -198,12 +198,9 @@ class Bluetooth(QWidget):
         if not d or self.dialog:
             return
         args = self.args('forget', d)
-        box = QMessageBox(self)
-        box.setWindowTitle(tr('Kopplung entfernen'))
-        box.setTextFormat(Qt.PlainText)
-        box.setText(tr('Kopplung mit {0} ({1}) entfernen? Zum erneuten Verbinden musst du das Gerät wieder koppeln.', d['name'], d['address']))
-        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
-        box.setDefaultButton(QMessageBox.Cancel)
+        box = question_box(self, tr('Kopplung entfernen') + '?',
+                           tr('Kopplung mit {0} ({1}) entfernen? Zum erneuten Verbinden musst du das Gerät wieder koppeln.',
+                              d['name'], d['address']), tr('Entfernen'), danger=True)
         self.dialog = box
         self.buttons()
         def done(_):
