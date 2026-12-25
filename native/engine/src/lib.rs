@@ -14,8 +14,8 @@ pub mod frames;
 pub mod python;
 mod response;
 mod v2;
-pub use response::{Observer, answers, asked_at, provider_error, response};
-pub use v2::V2_VERSION;
+pub use response::{Observer, answers, asked_at, provider_error, provider_words, response};
+pub use v2::{SessionSnapshot, TRANSFER_LIMIT, V2_VERSION};
 
 /// The OpenCode release this code is written against.
 pub const VERSION: &str = "1.18.34";
@@ -74,6 +74,7 @@ pub struct Client {
     client: reqwest::Client,
     directory: Option<String>,
     limit: usize,
+    history_limit: Option<usize>,
     page: Option<u32>,
     v2: bool,
 }
@@ -107,6 +108,7 @@ impl Client {
                 .map_err(|_| FAILED)?,
             directory: None,
             limit: 2 * 1024 * 1024,
+            history_limit: None,
             page: None,
             v2: false,
         })
@@ -156,6 +158,21 @@ impl Client {
         path: &str,
         body: Option<Value>,
     ) -> Result<Answer, Error> {
+        let bytes = body
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| FAILED)?;
+        self.exchange_bytes(method, path, bytes, self.limit).await
+    }
+
+    async fn exchange_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Answer, Error> {
         let mut request = self
             .client
             .request(method, self.address(path))
@@ -164,7 +181,7 @@ impl Client {
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")
-                .body(serde_json::to_vec(&body).map_err(|_| FAILED)?);
+                .body(body);
         }
         let mut response = request.send().await.map_err(|_| FAILED)?;
         let status = response.status();
@@ -176,7 +193,7 @@ impl Client {
             .to_owned();
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
-            if data.len() + chunk.len() > self.limit {
+            if data.len() + chunk.len() > limit {
                 return Err(FAILED);
             }
             data.extend_from_slice(&chunk);

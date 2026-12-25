@@ -83,6 +83,27 @@ class StudioTest(unittest.TestCase):
         chat.backend.session = 'two'; chat.backend.sessionChanged.emit('two'); QTest.qWait(30)
         self.assertFalse(first.findChild(QCheckBox).isChecked())
 
+    def test_copy_and_save_take_the_whole_answer_since_the_last_question(self):
+        """Everything Lumen wrote since the question, in order, as the Server's `written`; a summary
+        of the engine is no part of it, and another question's answer is not either."""
+        from search_document import message_rows
+        chat = self.window.chat
+        def message(role, identity, text, **info):
+            return dict(info=dict(role=role, id=identity, **info),
+                        parts=[dict(type='text', text=text), dict(type='text', text='hidden', synthetic=True)])
+        history = [message('user', 'u1', 'First'), message('assistant', 'a0', 'Old answer', parentID='u1'),
+                   message('user', 'u2', 'Second'), message('assistant', 'a1', 'Part one', parentID='u2'),
+                   message('assistant', 's', 'Summary', parentID='u2', summary=True),
+                   message('assistant', 'a2', '  ', parentID='u2'), message('assistant', 'a3', 'Part two', parentID='u2')]
+        chat.backend.session = 'one'; chat.backend.message_id = 'u2'
+        chat.show_messages(history)
+        self.assertEqual(chat.last_answer, 'Part one\n\nPart two')
+        self.assertEqual(message_rows(history)[1], 'Part one\n\nPart two')
+        # Kept without the question's id (the search window's recovery), the answer still ends at the question.
+        for row in history:
+            row['info'].pop('parentID', None)
+        self.assertEqual(message_rows(history)[1], 'Part one\n\nPart two')
+
     def test_notification_discussion_is_a_draft_and_preserves_existing_work(self):
         from unittest.mock import MagicMock
         activation = self.desktop.DesktopActivation()
@@ -385,10 +406,11 @@ class StudioTest(unittest.TestCase):
         self.assertIn('Final answer', surface.answer.toPlainText())
         backend.message_id = 'turn-two'; backend.statusChanged.emit('Working')
         self.assertNotIn('Final answer', stream.toPlainText())
-        backend.messages.append({'info': {'role': 'assistant', 'parentID': 'turn-two'},
+        backend.messages.append({'info': {'role': 'assistant', 'parentID': 'turn-two',
+                                          'error': {'name': 'ProviderError', 'lumen_v2': 'busy'}},
             'parts': [{'type': 'tool', 'tool': 'read', 'state': {'status': 'error', 'error': 'PERMISSION DENIED'}}]})
         backend.messagesChanged.emit(backend.messages)
-        self.assertIn('PERMISSION DENIED', stream.toPlainText())
+        self.assertIn('PERMISSION DENIED', stream.toPlainText()); self.assertNotIn('ProviderError', stream.toPlainText())
         backend.set_busy(False); backend.message_id = ''
         backend.messagesChanged.emit(backend.messages)
         self.assertIn('PERMISSION DENIED', stream.toPlainText())
@@ -549,11 +571,11 @@ class StudioTest(unittest.TestCase):
         cursor = left.textCursor(); cursor.select(QTextCursor.Document); left.setTextCursor(cursor)
         with patch.object(chat, 'capture_knowledge') as capture:
             surface.result_menu.actions()[1].trigger()
-            capture.assert_called_once_with(True, text='Fertig')
+            capture.assert_called_once_with(True, text='Ich prüfe …\n\nFertig')  # the whole answer
         cursor = surface.answer.textCursor(); cursor.setPosition(0); cursor.setPosition(3, QTextCursor.KeepAnchor); surface.answer.setTextCursor(cursor)
         with patch.object(chat, 'capture_knowledge') as capture:
             surface.result_menu.actions()[0].trigger()
-            capture.assert_called_once_with(False, text='Fer')
+            capture.assert_called_once_with(False, text='Ich')
         saved = chat.recovery_state()
         chat.restore_recovery(saved)
         self.assertEqual(chat.answer_task()['id'], first)

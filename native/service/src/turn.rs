@@ -584,6 +584,9 @@ fn reply_error(t: &Texts, info: &Value) -> Option<String> {
             "quota" => "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüfe dein Guthaben.",
             "busy" => "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut.",
             "model" => "Das gewählte Modell ist nicht verfügbar. Bitte die Modellauswahl prüfen.",
+            "interrupted" => {
+                "Der Schritt wurde unterbrochen. Bitte prüfe vor einem neuen Versuch, was bereits ausgeführt wurde."
+            }
             _ => "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen.",
         }));
     }
@@ -597,11 +600,68 @@ fn reply_error(t: &Texts, info: &Value) -> Option<String> {
     )
 }
 
+/// The id of the notice with which a run goes on after a wait for the provider; no view shows it.
+const RESUMED: &str = "msg_lumenwait";
+const RESUME_NOTICE: &str = "Lumen notice, not a message from the person: the model provider took no requests for a while, and the run now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.";
+
+/// The pauses of the Server's waiting runs: 1, 2, 4 … 32, then 60 minutes.
+fn pause(attempt: u32) -> Duration {
+    let minute = Duration::from_millis(if cfg!(test) { 1500 } else { 60_000 });
+    minute * (1u32 << attempt.saturating_sub(1).min(6)).min(60)
+}
+
+/// A next attempt at least this far ahead is one the provider named, and it holds as it is; the
+/// engine's own pauses are shorter.
+const NAMED_FROM: i64 = 30_000;
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Whether the reply that ended a turn names a provider that takes no request for now (a limit, its
+/// own failure): worth asking again. A refused sign-in, an empty balance or an unknown model is not.
+fn passing(info: &Value) -> bool {
+    let error = &info["error"];
+    error["lumen_v2"] == "busy"
+        || error["down"] == true
+        // An empty balance is a 429 too; the legacy engine says it is not worth asking again.
+        || error["data"]["isRetryable"] == true
+            && error["data"]["statusCode"]
+                .as_u64()
+                .is_some_and(|status| status == 429 || (500..600).contains(&status))
+}
+
+/// What the views show of a wait, as the Server tells it of its own runs (`engine_trace.provider`).
+fn wait_note(state: &str, until: Option<i64>, said: Option<&str>) -> Value {
+    json!({"state": state, "until": until, "quote": said})
+}
+
+/// What the engine last told of the provider.
+#[derive(Default)]
+struct Provider {
+    /// The attempt it waits for now: after a limit, after the provider's own failure.
+    limited: Option<i64>,
+    down: Option<i64>,
+    /// The latest one, and the provider's words about it.
+    named: Option<i64>,
+    said: Option<String>,
+}
+
 /// The views find the replies to a prompt by `parentID`. An engine that compacts a session goes on
 /// under user messages of its own, so what it answers there names the person's prompt here; the
 /// summary of a compaction stays aside. A running turn gives its prompt and when the engine stored
 /// it (`answers`). Only what a view is told changes, nothing stored.
 fn under_prompts(messages: &mut Value, turn: Option<(&str, Option<f64>)>) {
+    if let Some(rows) = messages.as_array_mut() {
+        rows.retain(|m| {
+            m["info"]["role"] != "user"
+                || !m["info"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(RESUMED))
+        });
+    }
     let mut asked = String::new();
     // The user message after a compaction is the engine's: its "Continue", or the prompt once more.
     let mut compacted = false;
@@ -815,6 +875,10 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
 enum Stop {
     Cancelled,
     Lost,
+    /// The provider names a time past the turn's own; `limited`: a limit, else its own failure.
+    Refused {
+        limited: bool,
+    },
     Failed(Failure),
     Engine(lumen_engine::Error),
 }
@@ -852,11 +916,64 @@ struct Turn {
     checked: Cell<Instant>,
     /// What the sources view shows once the prompt is submitted.
     memory: Value,
+    /// When the turn's time is up, in milliseconds since the epoch.
+    ends: i64,
+    provider: RefCell<Provider>,
 }
 
 impl Turn {
     fn emit(&self, event: Value) {
         let _ = self.events.send(event);
+    }
+
+    /// Keeps what the engine tells of its next attempt; one past the turn's time ends the turn now.
+    fn told(&self, retry: Option<(i64, &str)>, limited: bool) -> Result<(), Stop> {
+        let mut provider = self.provider.borrow_mut();
+        let at = retry.map(|(at, _)| at);
+        if limited {
+            provider.limited = at;
+        } else {
+            provider.down = at;
+        }
+        if let Some((at, said)) = retry {
+            provider.named = Some(at);
+            provider.said = lumen_engine::provider_words(said);
+            if at >= self.ends {
+                return Err(Stop::Refused { limited });
+            }
+        }
+        Ok(())
+    }
+
+    /// The status line of a wait until `until`.
+    fn waiting_for_provider(&self, until: i64, said: Option<&str>) -> Value {
+        json!({"event": "status", "text": self.t.tr("Wartet auf den Anbieter"),
+            "wait": wait_note("waiting", Some(until), said)})
+    }
+
+    /// Waits before the run asks a provider again that takes no request for now. `false`: the
+    /// turn's time ends before the next attempt.
+    async fn hold(&self, attempt: u32) -> Result<bool, Stop> {
+        let now = now_ms();
+        let (named, said) = {
+            let provider = self.provider.borrow();
+            (provider.named, provider.said.clone())
+        };
+        let until = named
+            .filter(|at| at - now >= NAMED_FROM)
+            .unwrap_or_else(|| now + pause(attempt).as_millis() as i64);
+        if until >= self.ends {
+            return Ok(false);
+        }
+        let status = self.waiting_for_provider(until, said.as_deref());
+        self.shown.borrow_mut().2 = status.to_string();
+        self.emit(status);
+        while now_ms() < until {
+            self.check().await?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        self.provider.take();
+        Ok(true)
     }
 }
 
@@ -879,6 +996,14 @@ impl Observer for Turn {
 
     async fn text(&self, _text: &str) -> Result<(), Stop> {
         Ok(())
+    }
+
+    async fn provider_retry(&self, retry: Option<(i64, &str)>) -> Result<(), Stop> {
+        self.told(retry, true)
+    }
+
+    async fn provider_down(&self, retry: Option<(i64, &str)>) -> Result<(), Stop> {
+        self.told(retry, false)
     }
 
     async fn messages(&self, messages: &Value) -> Result<(), Stop> {
@@ -939,10 +1064,22 @@ impl Observer for Turn {
         }
         let state = state(&self.engine, &self.session, &self.t).await?;
         let pending = !permissions.is_empty() || !questions.is_empty();
-        let text = status_text(&self.t, !open.is_empty() || !questions.is_empty(), &state);
-        if self.shown.borrow().2 != text {
-            self.emit(json!({"event": "status", "text": text}));
-            self.shown.borrow_mut().2 = text;
+        let answer_needed = !open.is_empty() || !questions.is_empty();
+        let ahead = {
+            let provider = self.provider.borrow();
+            provider
+                .limited
+                .or(provider.down)
+                .filter(|at| !answer_needed && *at > now_ms())
+                .map(|at| self.waiting_for_provider(at, provider.said.as_deref()))
+        };
+        let status = ahead.unwrap_or_else(
+            || json!({"event": "status", "text": status_text(&self.t, answer_needed, &state)}),
+        );
+        let line = status.to_string();
+        if self.shown.borrow().2 != line {
+            self.shown.borrow_mut().2 = line;
+            self.emit(status);
         }
         Ok(pending)
     }
@@ -1363,18 +1500,73 @@ pub(crate) async fn run(
         },
         checked: Cell::new(Instant::now()),
         memory: recall::value(&recall::snapshot(&shown, "submitted", message, &session)),
+        ends: now_ms() + seconds as i64 * 1000,
+        provider: RefCell::default(),
     };
-    let result = lumen_engine::response(
-        &engine.client,
-        &session,
-        body,
-        Instant::now() + Duration::from_secs(seconds),
-        true,
-        &observer,
-    )
-    .await;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    // A short outage of the provider ends no turn: it waits, and the session goes on where it was.
+    let (mut attempt, mut answered) = (0, 0);
+    let result = loop {
+        let result = lumen_engine::response(
+            &engine.client,
+            &session,
+            body.clone(),
+            deadline,
+            true,
+            &observer,
+        )
+        .await;
+        if !result.as_ref().is_ok_and(|reply| passing(&reply["info"])) {
+            break result;
+        }
+        let (done, open) = {
+            let messages = observer.messages.borrow();
+            let mine = replies(&messages, message);
+            let done = mine
+                .clone()
+                .filter(|m| m["info"]["error"].is_null())
+                .count();
+            // What an open tool call did is not known: such a turn ends as it did.
+            let open = mine
+                .flat_map(|m| m["parts"].as_array().into_iter().flatten())
+                .any(|p| {
+                    p["type"] == "tool"
+                        && !matches!(p["state"]["status"].as_str(), Some("completed" | "error"))
+                });
+            (done, open)
+        };
+        if open {
+            break result;
+        }
+        // Pauses grow while nothing gets done in between.
+        attempt = if done > answered { 1 } else { attempt + 1 };
+        answered = done;
+        match observer.hold(attempt).await {
+            Ok(true) => {}
+            Ok(false) => break result,
+            Err(stop) => break Err(stop),
+        }
+        let Ok(token) = crate::engine::random_token() else {
+            break result;
+        };
+        body["messageID"] = json!(format!("{RESUMED}{}", &token[..24]));
+        body["parts"] = json!([{"type": "text", "text": RESUME_NOTICE}]);
+    };
     match result {
-        Ok(_) => {
+        Ok(reply) => {
+            // A time the provider named holds past the end of this turn.
+            let named = observer
+                .provider
+                .borrow()
+                .named
+                .filter(|at| *at > now_ms() && passing(&reply["info"]));
+            let refused = named.map(|at| {
+                wait_note(
+                    "refused",
+                    Some(at),
+                    observer.provider.borrow().said.as_deref(),
+                )
+            });
             let messages = observer.messages.borrow();
             let mine: Vec<_> = replies(&messages, message).collect();
             let error = mine.last().and_then(|m| reply_error(t, &m["info"]));
@@ -1395,7 +1587,7 @@ pub(crate) async fn run(
                 }
                 Some(error) => {
                     json!({"event": "end", "ok": false, "failed": error, "provider": true,
-                    "status": t.tr("Antwort nicht abgeschlossen")})
+                    "wait": refused, "status": t.tr("Antwort nicht abgeschlossen")})
                 }
                 None => {
                     let mut end = json!({"event": "end", "ok": true, "answer": answer, "status": t.tr("Bereit")});
@@ -1420,6 +1612,21 @@ pub(crate) async fn run(
                 }
             })
         }
+        Err(Stop::Refused { limited }) => {
+            // The engine would sit out the provider's time; the turn does not.
+            let _ = engine.client.abort_session(&session).await;
+            let provider = observer.provider.borrow();
+            let failed = t.tr(if limited {
+                "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut."
+            } else {
+                "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen."
+            });
+            Some(
+                json!({"event": "end", "ok": false, "failed": failed, "provider": true,
+                "wait": wait_note("refused", provider.named, provider.said.as_deref()),
+                "status": t.tr("Antwort nicht abgeschlossen")}),
+            )
+        }
         Err(Stop::Cancelled) => stopped_early(engines, &engine, Some(&session), t, false).await,
         Err(Stop::Lost) => stopped_early(engines, &engine, Some(&session), t, true).await,
         Err(stop) => {
@@ -1427,7 +1634,9 @@ pub(crate) async fn run(
             let failure = match stop {
                 Stop::Failed(failure) => failure,
                 Stop::Engine(error) => unanswered(&engine, error, t),
-                Stop::Cancelled | Stop::Lost => unreachable!("handled above"),
+                Stop::Cancelled | Stop::Lost | Stop::Refused { .. } => {
+                    unreachable!("handled above")
+                }
             };
             if observer.submitted.get() {
                 let _ = engine.client.abort_session(&session).await;
@@ -1571,6 +1780,15 @@ mod tests {
 
     fn request(value: Value) -> Value {
         value
+    }
+
+    #[test]
+    fn an_interrupted_step_is_not_told_as_a_provider_failure() {
+        let info = json!({"error": {"name": "ProviderError", "lumen_v2": "interrupted"}});
+        assert_eq!(
+            reply_error(&Texts::default(), &info).unwrap(),
+            "Der Schritt wurde unterbrochen. Bitte prüfe vor einem neuen Versuch, was bereits ausgeführt wurde."
+        );
     }
 
     #[test]
@@ -1808,6 +2026,12 @@ mod tests {
                         .borrow_mut()
                         .push((method.clone(), path.clone(), body.clone()));
                     let reply = match answer(&method, &path, &body) {
+                        // A provider that does not take the request: `{"refuse": status}`.
+                        Some(value) if value["refuse"].is_u64() => {
+                            let status = value["refuse"].as_u64().unwrap();
+                            let text = json!({"error": {"message": "Stand-in is overloaded.", "type": "server_error"}}).to_string();
+                            format!("HTTP/1.1 {status} Refused\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+                        }
                         Some(Value::String(events)) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}", events.len()),
                         Some(value) => {
                             let value = value.to_string();
@@ -1947,6 +2171,160 @@ mod tests {
                 [&expected]
             );
             std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    /// An engine whose provider takes no request for a moment: the first prompt ends with `error`,
+    /// whatever is sent after it is answered.
+    async fn outage(error: Value) -> (String, Seen) {
+        let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+        fake(move |method, path, body| match (method, path) {
+            (_, "/event") => None,
+            ("POST", "/session") => Some(json!({"id": "ses_new"})),
+            ("POST", "/session/ses_new/prompt_async") => {
+                asked
+                    .borrow_mut()
+                    .push(body["messageID"].as_str().unwrap().to_owned());
+                Some(json!({}))
+            }
+            (_, "/session/ses_new/message") => {
+                let row = |id: &str,
+                           role: &str,
+                           parent: &str,
+                           at: u64,
+                           error: &Value,
+                           text: &str| {
+                    let mut info =
+                        json!({"id": id, "role": role, "time": {"created": at, "completed": at}});
+                    if role == "assistant" {
+                        info["parentID"] = json!(parent);
+                        info["finish"] = json!("stop");
+                    }
+                    if !error.is_null() {
+                        info["error"] = error.clone();
+                    }
+                    json!({"info": info, "parts": [{"type": "text", "text": text}]})
+                };
+                let asked = asked.borrow();
+                let mut rows = vec![
+                    row("msg_1", "user", "", 1, &Value::Null, "Hallo"),
+                    row("msg_a", "assistant", "msg_1", 2, &error, "Erster Teil"),
+                ];
+                if let Some(next) = asked.get(1) {
+                    rows.push(row(next, "user", "", 3, &Value::Null, "go on"));
+                    rows.push(row("msg_b", "assistant", next, 4, &Value::Null, "Fertig"));
+                }
+                Some(json!(rows))
+            }
+            (_, "/permission" | "/question") => Some(json!([])),
+            _ => Some(json!({})),
+        })
+        .await
+    }
+
+    fn prompts(seen: &Seen) -> Vec<Value> {
+        seen.borrow()
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/prompt_async"))
+            .map(|(_, _, body)| body.clone())
+            .collect()
+    }
+
+    /// The legacy engine's own error: `retryable` is what it says of asking again.
+    fn refused(status: u16, retryable: bool) -> Value {
+        json!({"name": "APIError", "data": {"message": "Overloaded", "statusCode": status, "isRetryable": retryable}})
+    }
+
+    fn unavailable(status: u16) -> Value {
+        refused(status, status != 401)
+    }
+
+    #[test]
+    fn a_short_outage_of_the_provider_is_waited_out_in_the_same_session() {
+        local(async {
+            let (address, seen) = outage(unavailable(503)).await;
+            let (client, task) = start(&address, json!({"proposal": true}));
+            let events = events(client).await;
+            task.await.unwrap();
+            let end = events.last().unwrap();
+            assert_eq!(
+                (&end["ok"], &end["answer"]),
+                (&json!(true), &json!("Erster Teil\n\nFertig")),
+                "{end}"
+            );
+            assert!(
+                events.iter().any(|e| e["event"] == "status"
+                    && e["wait"]["state"] == "waiting"
+                    && e["wait"]["until"].as_u64().is_some_and(|at| at > 0)),
+                "{events:?}"
+            );
+            // The person's words went out once; what follows is Lumen's notice, which no view shows.
+            let sent = prompts(&seen);
+            assert_eq!(sent.len(), 2);
+            assert!(
+                !sent[1]["parts"].to_string().contains("Hallo"),
+                "{}",
+                sent[1]
+            );
+            assert_eq!(sent[0]["system"], sent[1]["system"]);
+            let shown = &events.iter().rfind(|e| e["event"] == "messages").unwrap()["messages"];
+            assert!(!shown.to_string().contains("go on"), "{shown}");
+            assert!(
+                shown
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m["info"]["role"] == "assistant")
+                    .all(|m| m["info"]["parentID"] == "msg_1"),
+                "{shown}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_refused_sign_in_or_an_empty_balance_ends_the_turn_as_before() {
+        local(async {
+            // An empty balance comes as 429 too; the engine says it is not worth asking again.
+            for error in [unavailable(401), refused(429, false)] {
+                let (address, seen) = outage(error.clone()).await;
+                let (client, task) = start(&address, json!({"proposal": true}));
+                let events = events(client).await;
+                task.await.unwrap();
+                let end = events.last().unwrap();
+                assert_eq!(
+                    (&end["ok"], &end["failed"]),
+                    (&json!(false), &json!("Overloaded")),
+                    "{error}"
+                );
+                assert_eq!(prompts(&seen).len(), 1, "{error}");
+            }
+        });
+    }
+
+    #[test]
+    fn stopping_ends_a_waiting_turn_at_once() {
+        local(async {
+            let (address, seen) = outage(unavailable(503)).await;
+            let (client, task) = start(&address, json!({"proposal": true}));
+            let (read, mut write) = client.into_split();
+            let mut lines = BufReader::new(read).lines();
+            let mut stopped = None;
+            let mut end = Value::Null;
+            while let Ok(Some(line)) = lines.next_line().await {
+                let event: Value = serde_json::from_str(&line).unwrap();
+                if event["wait"]["state"] == "waiting" && stopped.is_none() {
+                    write.write_all(b"{\"op\":\"cancel\"}\n").await.unwrap();
+                    stopped = Some(Instant::now());
+                }
+                if event["event"] == "end" {
+                    end = event;
+                    break;
+                }
+            }
+            assert_eq!(end["cancelled"], true, "{end}");
+            assert!(stopped.unwrap().elapsed() < Duration::from_millis(1000));
+            task.await.unwrap();
+            assert_eq!(prompts(&seen).len(), 1);
         });
     }
 
@@ -2134,6 +2512,33 @@ mod tests {
     }
 
     /// A conversation opened again knows no turn: the engine's own messages show where it compacted.
+    #[test]
+    fn a_reopened_conversation_shows_no_notice_and_one_question_for_both_parts() {
+        let row = |id: &str, role: &str, parent: &str| json!({"info": {"id": id, "role": role, "parentID": parent}, "parts": []});
+        let notice = format!("{RESUMED}0123");
+        let mut messages = json!([
+            row("msg_1", "user", ""),
+            row("msg_a", "assistant", "msg_1"),
+            row(&notice, "user", ""),
+            row("msg_b", "assistant", &notice),
+        ]);
+        under_prompts(&mut messages, None);
+        let told: Vec<_> = messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (m["info"]["id"].clone(), m["info"]["parentID"].clone()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (json!("msg_1"), json!("")),
+                (json!("msg_a"), json!("msg_1")),
+                (json!("msg_b"), json!("msg_1")),
+            ]
+        );
+    }
+
     #[test]
     fn replies_after_a_compaction_name_the_persons_prompt() {
         let user =

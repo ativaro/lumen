@@ -356,7 +356,7 @@ class OpenCodeBackend(QObject):
         elif kind == 'messages':
             self.messages = event['messages']; self.messagesChanged.emit(self.messages)
         elif kind == 'requests': self.show_requests(event['permissions'], event['questions'])
-        elif kind == 'status': self.statusChanged.emit(event['text'])
+        elif kind == 'status': self.statusChanged.emit(self.wait_text(event.get('wait')) or event['text'])
         elif kind == 'end':
             self.turn = None; channel.close(); self.note(event)
             if event.get('cancelled'): self.stopped(); return
@@ -368,9 +368,16 @@ class OpenCodeBackend(QObject):
             self.permissions, self.questions = [], []
             self.statusChanged.emit(event['status'])
             if 'failed' in event:
-                self.failed.emit(event['failed']); self.completed.emit(False, event['failed']); return
+                failed = '\n'.join(filter(None, (event['failed'], self.wait_text(event.get('wait')))))
+                self.failed.emit(failed); self.completed.emit(False, failed); return
             if event.get('learn'): self.learn()
             self.completed.emit(True, event['answer'])
+
+    @staticmethod
+    def wait_text(wait):
+        """A wait for the AI provider, told as of a task of the Server (reason and time); '' without one."""
+        from desktop_backend import provider_note  # it builds on this module
+        return provider_note(dict(engine_trace=dict(provider=wait))) if wait else ''
 
     def turn_closed(self, channel):
         """The connection ended without `end`: the service ended or was replaced."""

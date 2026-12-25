@@ -21,6 +21,7 @@
   "Wartet auf Desktop": "Waiting for desktop",
   "Wartet auf Erlaubnis": "Waiting for permission",
   "Server · Wartet auf Teilaufträge": "Server · Waiting for subtasks",
+  "Server · Ein verbundener Dienst fragt nach. Antworte im Browser.": "Server · A connected service is asking. Answer in the browser.",
   "Keine Arbeitsschritte verfügbar.": "No steps available.",
   "Wird geladen …": "Loading…",
   "Ausführung": "Execution",

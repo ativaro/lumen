@@ -8,6 +8,7 @@ from pathlib import Path
 
 from lumen_i18n import tr
 from private_input import AssistantInput
+from search_document import written
 from tool_title import running
 
 from PySide6.QtCore import QEvent, QSettings, Qt, QUrl, Signal
@@ -674,19 +675,14 @@ class ChatPanel(QWidget):
             text = '\n\n'.join(p.get('text', '') for p in parts if p.get('type') == 'text' and not p.get('synthetic'))
             activity = running(parts)
             if role == 'assistant' and text:
-                self.last_answer = text
                 self.answer_turn = info.get('parentID', '')
                 answer_key = (self.backend.session, info.get('id', index))
                 answer_index = len(entries)
             if message.get('presentation'): self.rich_message_index = len(entries)
             if text or message.get('presentation') or (activity and not self.action):
                 entries.append((role, text, [] if self.action else activity))
-        for message in reversed(messages):
-            info = message.get('info', {})
-            if info.get('role') != 'assistant' or (self.action and info.get('parentID') != self.backend.message_id): continue
-            text = '\n\n'.join(p.get('text', '') for p in message.get('parts', []) if p.get('type') == 'text' and not p.get('synthetic'))
-            if text:
-                self.last_answer = text; break
+        self.last_answer = written([m for m in messages
+                                    if not self.action or m.get('info', {}).get('parentID') == self.backend.message_id])
         self.copy.setEnabled(bool(self.last_answer))
         self.save_note_button.setEnabled(bool(self.last_answer));self.remember_button.setEnabled(bool(self.last_answer))
         self.action_more.setEnabled(bool(self.last_answer) and not self.backend.busy)

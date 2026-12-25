@@ -99,6 +99,17 @@ def _tell(**line):
     return True
 
 
+def close(identity):
+    """Takes the notification of a chat message back once it was read. Only the running child has any up: none is
+    started for this. those of an earlier run of the connector stay, as ordinary notifications."""
+    with _lock:
+        if _child is not None and _child.poll() is None:
+            try:
+                _write(_child, dict(close=identity))
+            except OSError:
+                pass  # it ended just now, and takes its reply fields back itself
+
+
 def _follow(child):
     # one after the other, so a slow send delays the next line; a thread each once that is felt.
     pending = b''

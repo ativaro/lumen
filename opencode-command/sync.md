@@ -1,28 +1,28 @@
 ---
-description: Änderungen dieser Session in einem Changelog dokumentieren
+description: Document the changes of this session in a changelog
 ---
 
-Du pflegst die Änderungshistorie des Lumen-Projekts bzw. des Systems, auf dem
-du arbeitest.
+You maintain the change history of the Lumen project or of the system you
+are working on.
 
-Aufgabe: Ergänze bzw. aktualisiere das Changelog (`sync.md`) mit den Änderungen
-aus der aktuellen Session. Falls kein `sync.md` existiert, lege eines neben der
-Projekt-/System-Referenz an.
+Task: add the changes of the current session to the changelog (`sync.md`), or
+update it. If there is no `sync.md`, create one next to the
+project or system reference.
 
-Vorgehen:
-1. Finde die Referenzdateien (z. B. `sync.md` und `system.md`) im aktuellen
-   Arbeitsverzeichnis oder in dessen Elternordner und lies sie, um Stil,
-   Nummerierung und bestehende Abschnitte zu verstehen.
-2. Ermittle, was in dieser Session tatsächlich geändert wurde (Dateien, Pakete,
-   Configs, Dienste). Nutze dazu `git status` falls sinnvoll, neue/geänderte
-   Dateien und die Gesprächshistorie.
-3. Ergänze einen neuen nummerierten Abschnitt `## <N>. <Titel> (<Datum>)` am
-   Ende (vor „Offene Punkte / ToDo"), im gleichen Stil wie die bestehenden
-   Abschnitte: kurz, faktisch, mit exakten Pfaden, Befehlen und Backups.
-4. Aktualisiere bei Bedarf die Referenzdatei, wenn sich Werte geändert haben.
-5. Fasse am Ende in 2–3 Sätzen zusammen, was du dokumentiert hast.
+Steps:
+1. Find the reference files (for example `sync.md` and `system.md`) in the current
+   working directory or its parent folder and read them, to understand the style,
+   the numbering and the existing sections.
+2. Find out what was really changed in this session (files, packages,
+   configs, services). Use `git status` where it helps, new and changed
+   files and the conversation history.
+3. Add a new numbered section `## <N>. <title> (<date>)` at the
+   end (before the section with open points), in the same style as the existing
+   sections: short, factual, with exact paths, commands and backups.
+4. Update the reference file if values have changed.
+5. At the end, sum up in 2–3 sentences what you documented.
 
-Wichtig: Nur tatsächlich erfolgte Änderungen dokumentieren, nichts erfinden.
-Keine Kommentare/Erklärungen, die nicht dem bestehenden Stil entsprechen.
+Important: document only changes that really happened, invent nothing.
+Write in the language of the existing file. No comments or explanations that do not match its style.
 
 $ARGUMENTS

@@ -7,7 +7,8 @@
 //! an outcome means. Nothing is stored.
 //!
 //! Out, once, when it listens: `{"ready": true}`. In, one JSON object a line: `{"show": {"id", "app", "title", "body", "open", "chat", "plain"?, "reply"?,
-//! "placeholder"?, "lost"?}}` and `{"sent": {"n", "status"}}` or `{"sent": {"n", "error"}}`. Out:
+//! "placeholder"?, "lost"?}}`, `{"close": id}` (read elsewhere) and `{"sent": {"n", "status"}}` or
+//! `{"sent": {"n", "error"}}`. Out:
 //! `{"send": {"n", "chat", "text", "key", "ask_alone"}}`, `{"open": {"id", "chat"}}` and
 //! `{"failed": {"chat", "text", "key", "reason"}}`.
 
@@ -202,7 +203,28 @@ impl Notices {
             self.show(show.clone());
         } else if let Some(sent) = value.get("sent") {
             self.sent(sent);
+        } else if let Some(id) = value.get("close") {
+            self.close(id);
         }
+    }
+
+    /// Its message was read: the notification goes, also from the service's history.
+    fn close(&mut self, id: &Value) {
+        let now = service(&self.channel);
+        let channel = &self.channel;
+        self.shown.retain(|number, shown| {
+            if &shown.show["id"] != id {
+                return true;
+            }
+            // Only the service that gave the number knows it as this one.
+            if now.as_ref() == Some(&shown.owner)
+                && let Some(message) = call("CloseNotification")
+            {
+                let _ = channel.send(message.append1(*number));
+            }
+            false
+        });
+        channel.flush();
     }
 
     fn show(&mut self, show: Value) {

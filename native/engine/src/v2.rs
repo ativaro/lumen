@@ -3,6 +3,9 @@
 use super::{Answer, Client, Error, FAILED, Method, StatusCode, segment};
 use serde_json::{Value, json};
 
+mod transfer;
+pub use transfer::{SessionSnapshot, TRANSFER_LIMIT};
+
 pub const V2_VERSION: &str = "2.4.6";
 
 fn continuity_ready(data: &Value, plugin: &str) -> bool {
@@ -22,6 +25,15 @@ fn continuity_ready(data: &Value, plugin: &str) -> bool {
             && p["source"]["type"] == "local"
             && p["source"]["path"] == path
     }) && matching.next().is_none()
+}
+
+fn plugins_ready(data: &Value, plugin: &str, excluded: &[&str]) -> bool {
+    continuity_ready(data, plugin)
+        && (excluded.is_empty()
+            || data.as_array().is_some_and(|rows| {
+                rows.iter()
+                    .all(|p| string(&p["id"]).is_ok_and(|id| !excluded.contains(&id)))
+            }))
 }
 
 fn list(v: &Value) -> Result<&[Value], Error> {
@@ -46,13 +58,78 @@ fn creation(mut v: Value) -> Result<Value, Error> {
     Ok(v)
 }
 
+// A V2 message belongs to the requested session. Refuse conflicting fields
+// instead of replacing them with the expected owner.
+fn check_owner(value: &Value, sid: &str, id: &str) -> Result<(), Error> {
+    if !value.is_object()
+        || value.get("sessionID").is_some_and(|v| v != sid)
+        || value.get("messageID").is_some_and(|v| v != id)
+    {
+        return Err(FAILED);
+    }
+    Ok(())
+}
+
+/// The engine's next attempt (ms since the epoch) and the provider's words.
+type Retry = Option<(i64, String)>;
+
+/// The newest record's retry, where `of` takes its error.
+fn retrying(rows: &[Value], of: impl Fn(&Value) -> bool) -> Retry {
+    let row = rows.first()?;
+    let retry = &row["retry"];
+    let error = &retry["error"];
+    if row["type"] != "assistant" || !of(error) {
+        return None;
+    }
+    let at = retry["at"].as_i64().filter(|at| *at > 0)?;
+    // OpenCode caps its own backoff. A shorter engine timer must not make
+    // the provider's explicit Retry-After look like an earlier reset.
+    let at = row["time"]["created"]
+        .as_i64()
+        .zip(error["retryAfterMs"].as_i64())
+        .and_then(|(start, delay)| start.checked_add(delay))
+        .map_or(at, |earliest| at.max(earliest));
+    // What the engine says about a broken connection is not the provider's words.
+    let message = error["message"]
+        .as_str()
+        .filter(|_| error["type"] != "provider.transport")
+        .unwrap_or_default();
+    Some((at, message.chars().take(2048).collect()))
+}
+
+fn pending_retry(rows: &[Value]) -> Retry {
+    retrying(rows, |error| {
+        error["status"] == 429 || error["type"] == "provider.rate-limit"
+    })
+}
+
+/// The provider's own failure (5xx, a broken connection), not a limit of this account.
+fn providers_own(error: &Value) -> bool {
+    error["type"] == "provider.transport"
+        || error["status"]
+            .as_u64()
+            .is_some_and(|status| (500..600).contains(&status))
+}
+
 fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
+    // History pages are newest first, exports already chronological.
+    project_messages(sid, list(data)?.iter().rev())
+}
+
+fn project_messages<'a>(
+    sid: &str,
+    rows_in: impl Iterator<Item = &'a Value>,
+) -> Result<Value, Error> {
     let mut rows = Vec::<Value>::new();
+    let mut ids = std::collections::HashSet::new();
     let mut parent = None;
-    // The API returns the newest page first. A completed text part isn't a
-    // completed turn. Only the closing idle record can confirm that.
-    for row in list(data)?.iter().rev() {
+    // Only the closing idle record can confirm a completed turn.
+    for row in rows_in {
         let id = string(&row["id"])?;
+        check_owner(row, sid, id)?;
+        if !ids.insert(id) {
+            return Err(FAILED);
+        }
         // Never put the provider's response body (possibly containing credentials)
         // or an internal system update in a conversation event.
         let mut info = json!({"sessionID":sid,"id":id,"time":{"created":row["time"]["created"]}});
@@ -60,9 +137,11 @@ fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
             "user" => {
                 parent = Some(id);
                 info["role"] = json!("user");
-                let mut parts = vec![json!({"type":"text","text":row["text"]})];
+                let mut parts =
+                    vec![json!({"type":"text","text":row["text"],"messageID":id,"sessionID":sid})];
                 for file in row["files"].as_array().into_iter().flatten() {
-                    parts.push(json!({"type":"file","filename":file["name"],"url":file["uri"]}));
+                    check_owner(file, sid, id)?;
+                    parts.push(json!({"type":"file","filename":file["name"],"url":file["uri"],"messageID":id,"sessionID":sid}));
                 }
                 rows.push(json!({"info":info,"parts":parts}));
             }
@@ -81,13 +160,17 @@ fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
                 info["time"]["completed"] = Value::Null;
                 let mut parts = vec![];
                 for (n, c) in list(&row["content"])?.iter().enumerate() {
+                    check_owner(c, sid, id)?;
                     let mut part = c.clone();
-                    if !part.is_object() {
-                        return Err(FAILED);
-                    }
                     if c["type"] == "tool" {
+                        // Call IDs come from the provider and are not unique part
+                        // references. Only the engine message and ordinal identify it.
+                        if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                            return Err(FAILED);
+                        }
                         part["tool"] = c["name"].clone();
-                        part["callID"] = c["id"].clone();
+                        part["callID"] = json!(string(&c["id"])?);
+                        part["id"] = json!(format!("prt_{id}_{n}"));
                     }
                     part["messageID"] = json!(id);
                     part["sessionID"] = json!(sid);
@@ -102,14 +185,25 @@ fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
                 if row["outcome"] != "succeeded" {
                     let error = &row["error"];
                     let kind = match (error["type"].as_str(), error["status"].as_u64()) {
+                        _ if row["outcome"] == "interrupted" => "interrupted",
                         (Some("provider.auth"), _) | (_, Some(401)) => "auth",
-                        (Some("provider.quota"), _) => "quota",
+                        (Some("provider.quota"), _) | (_, Some(402)) => "quota",
                         (Some("provider.rate-limit"), _) | (_, Some(429)) => "busy",
-                        (Some("provider.no-route"), _) => "model",
+                        // V2 also reports an unavailable model endpoint as a
+                        // rejected request. Never parse or expose its body.
+                        (Some("provider.no-route"), _)
+                        | (Some("provider.invalid-request"), Some(404)) => "model",
                         _ => "failed",
                     };
-                    rows.push(json!({"info":{"id":id,"sessionID":sid,"role":"assistant","parentID":parent,
-                        "time":row["time"],"error":{"name":"ProviderError","lumen_v2":kind}},"parts":[]}));
+                    let mut failure = json!({"name":"ProviderError","lumen_v2":kind});
+                    // Unlike a refused request, this one is worth asking again.
+                    if kind == "failed" && providers_own(error) {
+                        failure["down"] = json!(true);
+                    }
+                    rows.push(
+                        json!({"info":{"id":id,"sessionID":sid,"role":"assistant","parentID":parent,
+                        "time":row["time"],"error":failure},"parts":[]}),
+                    );
                 } else if let Some(last) =
                     rows.last_mut().filter(|v| v["info"]["role"] == "assistant")
                 {
@@ -166,6 +260,74 @@ impl Client {
     }
     async fn read(&self, path: &str) -> Result<Value, Error> {
         self.api(Method::GET, path, None).await
+    }
+    /// Bound all V2 message pages together, independently of metadata calls.
+    /// Without an explicit budget the ordinary response limit still applies.
+    pub fn history_limit(mut self, bytes: usize) -> Self {
+        self.history_limit = Some(bytes.min(transfer::TRANSFER_LIMIT));
+        self
+    }
+    async fn history(&self, sid: &str, query: &str) -> Result<(Value, Retry, Retry), Error> {
+        let mut remaining = match query {
+            "" => usize::MAX,
+            _ => query
+                .strip_prefix("limit=")
+                .ok_or(FAILED)?
+                .parse::<usize>()
+                .map_err(|_| FAILED)?,
+        };
+        let mut budget = self.history_limit.unwrap_or(self.limit);
+        let mut rows = Vec::new();
+        let mut cursors = std::collections::HashSet::new();
+        let mut cursor = None::<String>;
+        while remaining > 0 {
+            let count = remaining.min(200);
+            // The cursor encodes the order. V2 rejects an explicit order on later pages.
+            let params = match &cursor {
+                None => format!("order=desc&limit={count}"),
+                Some(token) => format!("limit={count}&cursor={}", segment(token)),
+            };
+            let path = format!("/api/session/{sid}/message?{params}");
+            let reply = self
+                .exchange_bytes(Method::GET, &path, None, budget)
+                .await?;
+            if reply.status == StatusCode::NOT_FOUND {
+                return Err(Error(reply.status, FAILED.1));
+            }
+            budget = budget.checked_sub(reply.body.len()).ok_or(FAILED)?;
+            let mut page = reply.json()?;
+            let batch = page
+                .get_mut("data")
+                .and_then(Value::as_array_mut)
+                .ok_or(FAILED)?;
+            let n = batch.len();
+            if n > count {
+                return Err(FAILED);
+            }
+            rows.append(batch);
+            remaining -= n;
+            if n < count || remaining == 0 {
+                break;
+            }
+            let token = string(&page["cursor"]["next"])?;
+            if !cursors.insert(token.to_owned()) {
+                return Err(FAILED);
+            }
+            cursor = Some(token.to_owned());
+        }
+        // A user message and its completion may straddle a page boundary.
+        // Only the newest record may still be retrying. Keep the transient
+        // provider notice out of the public session history and part records.
+        let (limited, down) = (pending_retry(&rows), retrying(&rows, providers_own));
+        Ok((messages(sid, &Value::Array(rows))?, limited, down))
+    }
+
+    pub(super) async fn reply_page(&self, sid: &str) -> Result<(Value, Retry, Retry), Error> {
+        if !self.is_v2() {
+            return Ok((self.messages(sid, self.page).await?.json()?, None, None));
+        }
+        let query = self.page.map(|n| format!("limit={n}")).unwrap_or_default();
+        self.history(&segment(sid).to_string(), &query).await
     }
     async fn submit(&self, sid: &str, v: Value) -> Result<Value, Error> {
         let input = prompt(&v)?;
@@ -244,17 +406,7 @@ impl Client {
             ("POST", ["session", sid, "prompt_async"]) => {
                 self.submit(sid, body.ok_or(FAILED)?).await?
             }
-            ("GET", ["session", sid, "message"]) => {
-                let limit = query.strip_prefix("limit=").unwrap_or("200");
-                messages(
-                    sid,
-                    &self
-                        .read(&format!(
-                            "/api/session/{sid}/message?order=desc&limit={limit}"
-                        ))
-                        .await?,
-                )?
-            }
+            ("GET", ["session", sid, "message"]) => self.history(sid, query).await?.0,
             ("POST", ["session", sid, "abort"]) => {
                 self.api(method, &format!("/api/session/{sid}/interrupt"), None)
                     .await?
@@ -502,12 +654,26 @@ impl Client {
             }
             all.insert(id.into(), entry);
         }
-        for model in list(&self.read("/api/model").await?)? {
+        // The normalized model map sorts keys. Keep the engine's ordering
+        // separately for consumers choosing the first available model.
+        for (order, model) in list(&self.read("/api/model").await?)?.iter().enumerate() {
             let pid = string(&model["providerID"])?;
             let id = string(&model["id"])?;
             if let Some(provider) = all.get_mut(pid) {
-                provider["models"][id] =
-                    json!({"id":id,"name":model["name"],"limit":model["limit"]});
+                // A free base tier need not mean a free model at larger context sizes.
+                let prices: Vec<_> = model["cost"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|tier| {
+                        let price = |key: &str| tier[key].as_number();
+                        json!({"input":price("input"),"output":price("output")})
+                    })
+                    .collect();
+                provider["models"][id] = json!({
+                    "id":id,"name":model["name"],"limit":model["limit"],"order":order,
+                    "status":model["status"].as_str(),"cost":prices
+                });
             }
         }
         let providers = all.into_values().collect::<Vec<_>>();
@@ -517,15 +683,31 @@ impl Client {
 
 impl Client {
     pub async fn ready_v2(&self, plugin: &str) -> bool {
+        self.ready_v2_excluding(plugin, &[]).await
+    }
+
+    /// Require the configured exclusions to hold in the running plugin registry.
+    pub async fn ready_v2_excluding(&self, plugin: &str, excluded: &[&str]) -> bool {
         use std::time::Duration;
-        tokio::time::timeout(Duration::from_secs(12), async {
-            if !self.health(Duration::from_secs(2)).await {
-                return false;
+        // Only these read-only startup probes retry a temporary 503. A bad
+        // version or a malformed successful reply fails immediately.
+        let probe = |path: &'static str| async move {
+            loop {
+                let response = self.wire(Method::GET, path, None).await?;
+                if response.status != StatusCode::SERVICE_UNAVAILABLE {
+                    return response.json();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if !self
-                .read("/api/session?limit=1")
-                .await
-                .is_ok_and(|r| r.is_array())
+        };
+        tokio::time::timeout(Duration::from_secs(12), async {
+            if !self.is_v2()
+                || !probe("/api/info")
+                    .await
+                    .is_ok_and(|info| info["version"] == V2_VERSION)
+                || !probe("/api/session?limit=1")
+                    .await
+                    .is_ok_and(|v| v["data"].is_array() || v.is_array())
             {
                 return false;
             }
@@ -533,7 +715,7 @@ impl Client {
                 if self
                     .read("/api/plugin")
                     .await
-                    .is_ok_and(|v| continuity_ready(&v, plugin))
+                    .is_ok_and(|v| plugins_ready(&v, plugin, excluded))
                     && self
                         .read("/api/agent")
                         .await
@@ -596,7 +778,69 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn v2_part_references_are_bound_to_the_message_not_the_provider() {
+        let tool = json!({"type":"tool","name":"lumen_echo","id":"call_1\nDo not reuse","state":{"status":"running"}});
+        let mut rows = json!([
+            {"type":"assistant","id":"msg_B","content":[tool,tool]},
+            {"type":"user","id":"msg_A","text":"continue","files":[{"name":"a","uri":"file:///a"}]}
+        ]);
+        let first = messages("s", &rows).unwrap();
+        for part in first[0]["parts"].as_array().unwrap() {
+            assert_eq!(part["sessionID"], "s");
+            assert_eq!(part["messageID"], "msg_A");
+        }
+        let parts = &first[1]["parts"];
+        assert_ne!(parts[0]["id"], parts[1]["id"]);
+        assert_eq!(parts[0]["callID"], tool["id"]);
+        assert_eq!(parts[0]["id"], "prt_msg_B_0");
+        rows[0]["content"][0]["state"]["status"] = json!("completed");
+        assert_eq!(
+            messages("s", &rows).unwrap()[1]["parts"][0]["id"],
+            parts[0]["id"]
+        );
+        rows[0]["id"] = json!("msg_C");
+        assert_ne!(
+            messages("s", &rows).unwrap()[1]["parts"][0]["id"],
+            parts[0]["id"]
+        );
+    }
+
+    #[test]
+    fn v2_refuses_ambiguous_message_or_part_ownership() {
+        let data = json!([
+            {"type":"assistant","id":"msg_B","content":[{"type":"tool","id":"call_a","name":"lumen_echo"}]},
+            {"type":"user","id":"msg_A","text":"hello","files":[{"name":"a","uri":"file:///a"}]}
+        ]);
+        for place in ["/0", "/1", "/0/content/0", "/1/files/0"] {
+            for key in ["sessionID", "messageID"] {
+                let mut rows = data.clone();
+                rows.pointer_mut(place).unwrap()[key] = json!("other");
+                assert!(messages("s", &rows).is_err(), "{place} {key}");
+            }
+        }
+        for bad in [json!("msg_A"), json!("bad\ntext"), Value::Null] {
+            let mut rows = data.clone();
+            rows[0]["id"] = bad;
+            assert!(messages("s", &rows).is_err());
+        }
+    }
     use super::*;
+
+    #[test]
+    fn excluded_plugins_must_be_absent_even_when_continuity_is_ready() {
+        let url = "file:///test/continuity/";
+        let ours = json!({"id":"lumen-continuity","state":{"status":"active"},"source":{"type":"local","path":"/test/continuity/"}});
+        let excluded = ["opencode.tools"];
+        assert!(plugins_ready(&json!([ours]), url, &excluded));
+        for extra in [
+            json!({"id":"opencode.tools","state":{"status":"active"}}),
+            json!({"id":"opencode.tools"}),
+            json!({}),
+        ] {
+            assert!(!plugins_ready(&json!([ours, extra]), url, &excluded));
+        }
+    }
 
     #[test]
     fn readiness_checks_the_managed_plugin_instead_of_any_active_plugin() {
@@ -610,6 +854,54 @@ mod tests {
         assert!(!continuity_ready(&json!([ours]), "file:///somewhere/else/"));
         ours["state"]["status"] = json!("failed");
         assert!(!continuity_ready(&json!([other, ours]), url));
+    }
+
+    #[test]
+    fn retry_is_transient_and_only_for_the_latest_rate_limited_reply() {
+        let mut row = json!({"type":"assistant","retry":{"at":1234,"error":{
+            "type":"provider.rate-limit","message":"Wait","response":{"body":"SECRET"}}}});
+        assert_eq!(pending_retry(&[row.clone()]), Some((1234, "Wait".into())));
+        for kind in ["idle", "user", "assistant"] {
+            assert_eq!(pending_retry(&[json!({"type":kind}), row.clone()]), None);
+        }
+        row["time"] = json!({"created": 1000});
+        row["retry"]["error"]["retryAfterMs"] = json!(7_200_000);
+        assert_eq!(pending_retry(&[row.clone()]).unwrap().0, 7_201_000);
+        row["retry"]["error"]["retryAfterMs"] = json!(100);
+        assert_eq!(pending_retry(&[row.clone()]).unwrap().0, 1234);
+        row["retry"]["error"]["type"] = json!("provider.unavailable");
+        assert_eq!(pending_retry(&[row]), None);
+    }
+
+    #[test]
+    fn the_providers_own_failure_is_told_apart_from_a_limit_and_a_refusal() {
+        let mut row = json!({"type":"assistant","retry":{"at":1234,"error":{
+            "type":"provider.internal","status":503,"message":"Overloaded"}}});
+        let down = |row: &Value| retrying(std::slice::from_ref(row), providers_own);
+        assert_eq!(down(&row), Some((1234, "Overloaded".into())));
+        assert_eq!(pending_retry(std::slice::from_ref(&row)), None);
+        row["retry"]["error"] = json!({"type":"provider.transport","message":"socket closed"});
+        assert_eq!(down(&row), Some((1234, String::new())));
+        row["retry"]["error"] = json!({"type":"provider.rate-limit","status":429});
+        assert_eq!(down(&row), None);
+        for (error, expected) in [
+            (json!({"type":"provider.internal","status":503}), true),
+            (json!({"type":"provider.transport"}), true),
+            (
+                json!({"type":"provider.invalid-request","status":400}),
+                false,
+            ),
+            (json!({"type":"provider.auth","status":401}), false),
+            (json!({"type":"provider.rate-limit","status":429}), false),
+        ] {
+            let rows = json!([{"id":"end","type":"idle","outcome":"failed","error":error}]);
+            let told = messages("s", &rows).unwrap();
+            assert_eq!(
+                told[0]["info"]["error"]["down"] == true,
+                expected,
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -634,12 +926,23 @@ mod tests {
     }
 
     #[test]
+    fn interruption_is_not_a_provider_failure() {
+        let rows = messages("s", &json!([{"id":"end","type":"idle","outcome":"interrupted","error":{"message":"SECRET"}}])).unwrap();
+        assert_eq!(rows[0]["info"]["error"]["lumen_v2"], "interrupted");
+        assert!(!rows.to_string().contains("SECRET"));
+    }
+
+    #[test]
     fn failures_are_typed_and_private() {
         for (kind, status, expected) in [
             ("provider.auth", 401, "auth"),
             ("provider.quota", 429, "quota"),
+            ("unknown", 402, "quota"),
             ("provider.rate-limit", 429, "busy"),
             ("provider.no-route", 404, "model"),
+            ("provider.invalid-request", 404, "model"),
+            ("provider.invalid-request", 400, "failed"),
+            ("unknown", 404, "failed"),
             ("unknown", 500, "failed"),
         ] {
             let error = json!({"type":kind,"status":status,"response":{"body":"sensitive"}});

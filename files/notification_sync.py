@@ -289,6 +289,11 @@ def ingest(scope, row, path=None, account=None, quiet=False):
     )
     if previous and all(previous[name] == value for name, value in state.items()):
         return
+    # A chat message that is read (here, on the web or on the phone: the Server settles its notice) leaves the screen.
+    if previous and chat and "/m:" not in chat and (state["read"] or state["archived"] or state["resolved"]):
+        from chat_reply import close
+
+        close(previous["id"])
     identity = publish(
         "Lumen Server",
         str(nid),

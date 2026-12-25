@@ -1,20 +1,21 @@
 ---
-description: Diagnose und Fix eines Systemproblems (Dienste, Logs, Disk, GPU)
+description: Diagnose and fix a system problem (services, logs, disk, GPU)
 ---
 
-Hilf beim Diagnostizieren und Beheben eines Systemproblems.
+Help to diagnose and fix a system problem.
 
-Vorgehen:
-1. **Verstehen**: Formuliere zuerst in einem Satz, welches Symptom zu beheben ist (aus `$ARGUMENTS` und Kontext).
-2. **Diagnose**: Sammle gezielt Belege — nutze das MCP-Tool **`cachyos`** (`systemctl`, `journal`, `pacman`, `disk`, `gpu`, `memory`, `kwin`, `cmd`) und bei Bedarf Systemwerkzeuge (`journalctl`, das systemeigene D-Bus-CLI, Paketmanager).
-3. **Hypothese**: Nenne die wahrscheinlichste Ursache und was dagegen spricht.
-4. **Fix**: Schlage die kleinste, reversible Änderung vor. Nenne exakte Befehle/Pfade. Bei Systemänderungen: Backup anlegen.
-5. **Verifizieren**: Wie prüfen wir, dass es behoben ist?
+Steps:
+1. **Understand**: first say in one sentence which symptom is to be fixed (from `$ARGUMENTS` and the context).
+2. **Diagnose**: collect evidence with a purpose — use the MCP tool **`cachyos`** (`systemctl`, `journal`, `pacman`, `disk`, `gpu`, `memory`, `kwin`, `cmd`) and system tools where needed (`journalctl`, the system's own D-Bus CLI, the package manager).
+3. **Hypothesis**: name the most likely cause and what speaks against it.
+4. **Fix**: propose the smallest reversible change. Name exact commands and paths. For system changes: make a backup.
+5. **Verify**: how do we check that it is fixed?
 
-Konsultiere vorhandene Referenzdateien (z. B. `system.md`/`sync.md` im aktuellen
-oder übergeordneten Verzeichnis), bevor du Annahmen triffst.
+Read existing reference files (for example `system.md`/`sync.md` in the current
+or a parent directory) before you assume anything.
 
-Sicherheit: Keine destruktiven Befehle ohne Rückfrage. Bei Paket-Eingriffen und
-Systemdateien immer erst Backup + kurze Bestätigung. Niemals den D-Bus neustarten.
+Safety: no destructive commands without asking. Before touching packages and
+system files always make a backup and get a short confirmation. Never restart the D-Bus.
+Answer in the language of the person.
 
 $ARGUMENTS

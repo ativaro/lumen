@@ -1396,6 +1396,7 @@ class ConnectionPanel(ConnectionIdentity):
             "device_running": t("Läuft auf Desktop", "Running on desktop"),
             "queued": t("Wartet", "Queued"),
             "waiting_device": t("Wartet auf Desktop", "Waiting for desktop"),
+            "waiting_approval": t("Wartet auf Erlaubnis oder Teilaufträge", "Waiting for permission or subtasks"),
             "interrupted": t("Unterbrochen", "Interrupted"),
             "failed": t("Fehlgeschlagen", "Failed"),
             "cancelled": t("Abgebrochen", "Cancelled"),

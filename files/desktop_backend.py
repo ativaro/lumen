@@ -62,8 +62,10 @@ def provider_note(row):
         return ''
     words, day = [], ''
     try:
-        until = datetime.fromisoformat(str(note.get('until'))).astimezone()
-    except ValueError:
+        value = note.get('until')  # the Server says ISO 8601, this computer's service milliseconds
+        until = (datetime.fromtimestamp(value / 1000) if isinstance(value, int)
+                 else datetime.fromisoformat(str(value))).astimezone()
+    except (ValueError, OverflowError, OSError):
         pass
     else:
         locale = QLocale(language())
@@ -78,6 +80,17 @@ def provider_note(row):
     if quote:
         words.append(tr('Der Modellanbieter schreibt: „{0}“', quote if len(quote) <= 300 else quote[:299] + '…'))
     return ' '.join(words)
+
+
+def still_waits(row):
+    """Whether a running run sits out the provider now: a note of a wait whose next attempt is still to come."""
+    note = (row.get('engine_trace') or {}).get('provider')
+    if not isinstance(note, dict) or note.get('state') != 'waiting':
+        return False
+    try:
+        return datetime.fromisoformat(str(note.get('until'))).astimezone() > datetime.now().astimezone()
+    except (ValueError, OverflowError, OSError):
+        return False
 
 
 def tool_card(row):
@@ -488,10 +501,14 @@ class DesktopBackend(OpenCodeBackend):
             self.remote_active = True
             self.set_busy(True)
             status = tr('Server · Lumen arbeitet …')
-            if state == 'queued' and provider_note(row):
+            # A queued run waits for what its note says; a running one only while the next attempt is ahead.
+            if (state == 'queued' or still_waits(row)) and provider_note(row):
                 status = 'Server · ' + provider_note(row)
             if state == 'waiting_approval':
                 status = (tr('Server · Wartet auf Teilaufträge') if self.waits_for_part
+                          # A connected service asks her to fill something in; no card of that comes here.
+                          else tr('Server · Ein verbundener Dienst fragt nach. Antworte im Browser.')
+                          if row.get('waits_for_service') is True and not self.permissions
                           else tr('Server · Wartet auf deine Erlaubnis im Browser oder am Handy') if self.answered_elsewhere
                           else tr('Server · Wartet auf Erlaubnis'))
             self.statusChanged.emit(status)

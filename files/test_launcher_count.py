@@ -75,6 +75,18 @@ class ChatCountTest(unittest.TestCase):
         counted = snapshot(self.path, wake=False)
         self.assertEqual((counted["unread"], counted["chat_unread"]), (3, 2))
 
+    def test_a_chat_message_read_elsewhere_takes_its_popup_back(self):
+        self.rows[:] = [chat(1), chat(2), notice(3, {})]
+        self.run_sync()
+        shown = {row["target"].rsplit("/", 1)[-1]: row["id"] for row in snapshot(self.path, wake=False)["items"]}
+        with patch("chat_reply.close") as close:
+            self.run_sync(changed=True)
+            close.assert_not_called()
+            for number in (1, 3):
+                self.read_elsewhere(number)
+            self.run_sync(changed=True)
+        close.assert_called_once_with(shown["1"])
+
     def test_a_chat_counts_once_whatever_waits_in_it(self):
         # The Server keeps a notice for what is new in a chat, one for being named in it, and one for each call of it.
         call = dict(kind="chat", id=chat_id(1), meeting="00000000-0000-0000-0000-0000000000a1")

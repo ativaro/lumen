@@ -8,6 +8,7 @@
   "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut.": "The provider is rate limiting requests. Please try again later.",
   "Das gewählte Modell ist nicht verfügbar. Bitte die Modellauswahl prüfen.": "The selected model is unavailable. Please check your model selection.",
   "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen.": "The provider did not return an answer. Please check your model and sign-in.",
+  "Der Schritt wurde unterbrochen. Bitte prüfe vor einem neuen Versuch, was bereits ausgeführt wurde.": "The step was interrupted. Before trying again, please check what has already been carried out.",
   "Empfohlen starten. Jederzeit anpassen.": "Start with our recommendations. Customize anytime.",
   "Ohne Ergänzungen weiter": "Continue without additions",
   "Einrichtung anpassen": "Customize setup",

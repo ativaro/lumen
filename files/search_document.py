@@ -42,9 +42,25 @@ def render(text):
     return ''.join(safe.output)
 
 
+def written(messages):
+    """The whole answer: everything Lumen wrote since the last question, in order, a blank line between
+    (as the Server's `taskexec_engine::written`). What copying, saving and remembering take."""
+    answers, asked = [], 0
+    for message in messages:
+        info = message.get('info', {})
+        if info.get('role') == 'user':
+            asked += 1
+        elif info.get('role') == 'assistant' and not info.get('summary'):
+            text = '\n\n'.join(p.get('text', '') for p in message.get('parts', [])
+                               if p.get('type') == 'text' and not p.get('synthetic') and p.get('text', '').strip())
+            # Replies name their question; an engine that compacts may repeat it in between.
+            if text: answers.append((info.get('parentID') or asked, text))
+    return '\n\n'.join(text for turn, text in answers if turn == answers[-1][0])
+
+
 def message_rows(messages, include_files=False):
     from answer_blocks import blocks
-    rows = []; answer = ''
+    rows = []
     from rich_result import display_messages
     for index, message in enumerate(display_messages(messages, include_files)):
         role = message.get('info', {}).get('role')
@@ -52,15 +68,9 @@ def message_rows(messages, include_files=False):
         parts = message.get('parts', [])
         text = '\n\n'.join(p.get('text', '') for p in parts if p.get('type') == 'text' and not p.get('synthetic'))
         activity = running(parts)
-        if role == 'assistant' and text: answer = text
         if text or activity or message.get('presentation'): rows.append(dict(presentation=bool(message.get('presentation')), key=message.get('info', {}).get('id', str(index)), role=role, text=text, body=render(text) if role == 'user' else '', blocks=blocks(text) if role == 'assistant' else [], activity=' · '.join(activity), actions=False))
     for row in reversed(rows):
         if row['role'] == 'assistant' and row['text']:
             row['actions'] = True
             break
-    for message in reversed(messages):
-        if message.get('info', {}).get('role') != 'assistant': continue
-        text = '\n\n'.join(p.get('text', '') for p in message.get('parts', []) if p.get('type') == 'text' and not p.get('synthetic'))
-        if text:
-            answer = text; break
-    return rows, answer
+    return rows, written(messages)

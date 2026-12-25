@@ -142,6 +142,49 @@ fn frames(values: &[Value]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[tokio::test]
+async fn v2_startup_waits_only_for_readiness_and_never_submits() {
+    for (case, expected) in [
+        ("html", false),
+        ("wrong-version", false),
+        ("transient-session", true),
+        ("transient-info", true),
+        ("unavailable", false),
+        ("no-plugin", false),
+    ] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let address = engine(Arc::new(move |req| {
+            let mut seen = seen.lock().unwrap();
+            let first = !seen.iter().any(|(_, path)| path == &req.target);
+            seen.push((req.method.clone(), req.target.clone()));
+            match req.target.as_str() {
+                "/api/info" if case == "html" => Reply::Raw(200, "text/html", b"<html>".to_vec()),
+                "/api/info" if case == "wrong-version" => Reply::Json(json!({"version":"1.18.34"})),
+                "/api/info" if case == "unavailable" || case == "transient-info" && first => {
+                    Reply::Raw(503, "application/json", b"{}".to_vec())
+                }
+                "/api/info" => Reply::Json(json!({"version":lumen_engine::V2_VERSION})),
+                "/api/session?limit=1" if case == "transient-session" && first => {
+                    Reply::Raw(503, "application/json", b"{}".to_vec())
+                }
+                "/api/session?limit=1" => Reply::Json(json!({"data":[]})),
+                "/api/plugin" if case == "no-plugin" => Reply::Json(json!({"data":[]})),
+                "/api/plugin" => Reply::Json(json!({"data":[{"id":"lumen-continuity",
+                    "state":{"status":"active"},"source":{"type":"local","path":"/probe/"}}]})),
+                "/api/agent" => Reply::Json(json!({"data":[{"name":"build"}]})),
+                _ => Reply::Raw(404, "application/json", b"{}".to_vec()),
+            }
+        }))
+        .await;
+        let ready = client(&address).into_v2().ready_v2("file:///probe/").await;
+        let calls = calls.lock().unwrap();
+        assert_eq!(ready, expected, "{case}");
+        assert!(calls.iter().all(|(method, _)| method == "GET"));
+        assert!(!calls.iter().any(|(_, path)| path.contains("prompt")));
+    }
+}
+
 fn client(address: &str) -> Client {
     Client::attached(address, "test-only").unwrap()
 }
@@ -1025,4 +1068,287 @@ async fn connection_descriptors_use_only_the_public_integration_contract() {
     for invalid in ["wrong", "missing", ".", "..", ""] {
         assert!(client.connection_ids(invalid).await.is_err());
     }
+}
+
+fn user_page() -> Vec<Value> {
+    (1..=200)
+        .rev()
+        .map(|i| json!({"id":format!("msg_{i}"),"type":"user","text":"test"}))
+        .collect()
+}
+
+#[tokio::test]
+async fn v2_reads_older_pages_in_order_and_respects_the_requested_window() {
+    let addr = engine(Arc::new(|r| {
+        assert_eq!(r.method, "GET");
+        match r.target.as_str() {
+            "/api/session/s/message?order=desc&limit=200" => {
+                Reply::Json(json!({"data":user_page(),"cursor":{"next":"a&b"}}))
+            }
+            "/api/session/s/message?limit=200&cursor=a%26b" => {
+                Reply::Json(json!({"data":[{"id":"msg_0","type":"user","text":"first"}]}))
+            }
+            _ => panic!("unexpected route"),
+        }
+    }))
+    .await;
+    let client = client(&addr).into_v2();
+    let all = client.messages("s", None).await.unwrap().json().unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 201);
+    assert_eq!(all[0]["info"]["id"], "msg_0");
+    assert_eq!(all[200]["info"]["id"], "msg_200");
+    let recent = client
+        .messages("s", Some(200))
+        .await
+        .unwrap()
+        .json()
+        .unwrap();
+    assert_eq!(recent.as_array().unwrap().len(), 200);
+    assert_eq!(recent[0]["info"]["id"], "msg_1");
+}
+
+#[tokio::test]
+async fn v2_incomplete_or_cyclic_pages_never_confirm_a_partial_history() {
+    for token in [Value::Null, json!("same")] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let addr = engine(Arc::new(move |_| {
+            assert!(count.fetch_add(1, Ordering::SeqCst) < 2);
+            Reply::Json(json!({"data":user_page(),"cursor":{"next":token}}))
+        }))
+        .await;
+        assert!(client(&addr).into_v2().messages("s", None).await.is_err());
+        assert!(calls.load(Ordering::SeqCst) <= 2);
+    }
+}
+
+fn snapshot_fixture() -> Value {
+    json!({"info":{"id":"ses_a","projectID":"one","agent":"agent","model":{"id":"m","providerID":"p"},"permissions":[],"location":{"directory":"/one"},"time":{"created":1,"updated":2}},"messages":[{"type":"user","id":"msg_a","text":"question"}]})
+}
+
+#[tokio::test]
+async fn v2_transfer_is_bound_and_rechecked_before_use() {
+    let addr = engine(Arc::new(|r| {
+        assert_eq!(r.target, "/api/experimental/session/ses_a/export");
+        Reply::Json(json!({"data":snapshot_fixture()}))
+    }))
+    .await;
+    let source = client(&addr).limit(100).into_v2();
+    let saved = source.export_session("ses_a").await.unwrap();
+    let bytes = saved.encode().unwrap();
+    assert!(lumen_engine::SessionSnapshot::decode("ses_b", &bytes).is_err());
+    let snapshot = lumen_engine::SessionSnapshot::decode("ses_a", &bytes).unwrap();
+    assert_eq!(snapshot.info()["projectID"], "one");
+    assert!(client(&addr).export_session("ses_a").await.is_err());
+    for altered in [false, true] {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let counter = posts.clone();
+        let dest = engine(Arc::new(move |r| {
+            let mut data = snapshot_fixture();
+            data["info"]["time"]["updated"] = json!(3);
+            match (r.method.as_str(), r.target.as_str()) {
+                ("GET", "/api/session/ses_a") => Reply::Raw(
+                    404,
+                    "application/json",
+                    br#"{"_tag":"SessionNotFoundError","sessionID":"ses_a"}"#.to_vec(),
+                ),
+                ("POST", "/api/experimental/session/import") => {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&r.body).unwrap(),
+                        snapshot_fixture()
+                    );
+                    Reply::Json(json!({"data":data["info"]}))
+                }
+                ("GET", "/api/experimental/session/ses_a/export") => {
+                    if altered {
+                        data["messages"] = json!([]);
+                    }
+                    Reply::Json(json!({"data":data}))
+                }
+                _ => panic!("unexpected transfer"),
+            }
+        }))
+        .await;
+        let target = client(&dest).into_v2();
+        assert!(target.import_session("ses_b", &snapshot).await.is_err());
+        assert_eq!(
+            target.import_session("ses_a", &snapshot).await.is_ok(),
+            !altered
+        );
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn v2_transfer_never_overwrites_or_interprets_an_unrelated_404_as_absence() {
+    let bytes = serde_json::to_vec(&snapshot_fixture()).unwrap();
+    let snapshot = lumen_engine::SessionSnapshot::decode("ses_a", &bytes).unwrap();
+    for status in [200, 404, 503] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let n = calls.clone();
+        let addr = engine(Arc::new(move |r| {
+            n.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(r.method, "GET");
+            Reply::Raw(
+                status,
+                "application/json",
+                br#"{"_tag":"SessionNotFoundError","sessionID":"ses_b"}"#.to_vec(),
+            )
+        }))
+        .await;
+        assert!(
+            client(&addr)
+                .into_v2()
+                .import_session("ses_a", &snapshot)
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn v2_snapshot_rejects_ambiguous_history_or_unexpected_state() {
+    for path in ["other", "duplicate", "foreign", "permission", "parent"] {
+        let mut data = snapshot_fixture();
+        match path {
+            "other" => data["other"] = json!({}),
+            "duplicate" => data["messages"] = json!([data["messages"][0], data["messages"][0]]),
+            "foreign" => data["messages"][0]["sessionID"] = json!("ses_b"),
+            "permission" => data["info"]["permissions"] = Value::Null,
+            "parent" => data["info"]["parentID"] = json!("ses_b"),
+            _ => unreachable!(),
+        }
+        assert!(
+            lumen_engine::SessionSnapshot::decode("ses_a", &serde_json::to_vec(&data).unwrap())
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_history_can_use_the_larger_budget_and_all_pages_share_it() {
+    let first = json!({"data":user_page(),"cursor":{"next":"older"}});
+    let limit = serde_json::to_vec(&first).unwrap().len();
+    let addr = engine(Arc::new(move |r| {
+        if r.target.contains("cursor=older") {
+            return Reply::Json(json!({"data":[]}));
+        }
+        Reply::Json(first.clone())
+    }))
+    .await;
+    let ordinary = client(&addr).limit(100).into_v2();
+    assert!(ordinary.messages("s", None).await.is_err());
+    let bounded = ordinary.history_limit(limit);
+    assert!(bounded.messages("s", Some(200)).await.is_ok());
+    assert!(bounded.messages("s", None).await.is_err());
+    let larger = bounded.history_limit(limit + 32);
+    assert!(larger.messages("s", None).await.is_ok());
+    assert!(larger.skills().await.is_err());
+}
+
+#[tokio::test]
+async fn v2_import_can_clear_only_the_old_process_busy_timestamp() {
+    let mut source = snapshot_fixture();
+    source["info"]["time"]["busy"] = json!(2);
+    let snapshot =
+        lumen_engine::SessionSnapshot::decode("ses_a", &serde_json::to_vec(&source).unwrap())
+            .unwrap();
+    for change in [
+        "busy",
+        "changed_busy",
+        "permission",
+        "created",
+        "null",
+        "text",
+    ] {
+        let server = engine(Arc::new(move |r| {
+            let mut data = snapshot_fixture();
+            data["info"]["time"]["updated"] = json!(4);
+            match change {
+                "changed_busy" => data["info"]["time"]["busy"] = json!(5),
+                "permission" => data["info"]["permissions"] = json!([{"effect":"allow"}]),
+                "created" => data["info"]["time"]["created"] = json!(5),
+                "null" => data["info"]["time"]["busy"] = Value::Null,
+                "text" => data["messages"][0]["text"] = json!("altered"),
+                _ => {}
+            }
+            match r.target.as_str() {
+                "/api/session/ses_a" => Reply::Raw(
+                    404,
+                    "application/json",
+                    br#"{"_tag":"SessionNotFoundError","sessionID":"ses_a"}"#.to_vec(),
+                ),
+                "/api/experimental/session/import" => Reply::Json(json!({"data":data["info"]})),
+                "/api/experimental/session/ses_a/export" => Reply::Json(json!({"data":data})),
+                _ => panic!("unexpected import route"),
+            }
+        }))
+        .await;
+        assert_eq!(
+            client(&server)
+                .into_v2()
+                .import_session("ses_a", &snapshot)
+                .await
+                .is_ok(),
+            change == "busy",
+            "{change}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn v2_catalogue_keeps_status_and_all_prices_without_provider_settings() {
+    let address = engine(Arc::new(|r| {
+        assert_eq!(r.method, "GET");
+        let rows = match r.target.as_str() {
+            "/api/integration" => json!([]),
+            "/api/provider" => json!([{"id":"p","name":"provider","activation":"enabled"}]),
+            "/api/model" => json!([{"id":"m","providerID":"p","status":"deprecated",
+                "cost":[{"input":0,"output":0,"private":"OMIT"},{"input":3,"output":6}],
+                "settings":{"apiKey":"OMIT"}}]),
+            _ => panic!("unexpected {}", r.target),
+        };
+        Reply::Json(json!({"data":rows}))
+    }))
+    .await;
+    let data = client(&address)
+        .into_v2()
+        .config_providers()
+        .await
+        .unwrap()
+        .json()
+        .unwrap();
+    let m = &data["providers"][0]["models"]["m"];
+    assert_eq!(m["status"], "deprecated");
+    assert_eq!(m["order"], 0);
+    assert_eq!(
+        m["cost"],
+        json!([{"input":0,"output":0},{"input":3,"output":6}])
+    );
+    assert!(!data.to_string().contains("OMIT"));
+}
+
+#[test]
+fn restored_messages_use_the_same_turn_projection_as_live_history() {
+    let mut data = snapshot_fixture();
+    data["messages"] = json!([
+        {"id":"msg_a","type":"user","text":"question"},
+        {"id":"msg_b","type":"assistant","content":[{"type":"text","text":"answer"}],"finish":"stop"},
+        {"id":"msg_c","type":"idle","outcome":"succeeded","time":{"created":3}},
+        {"id":"msg_d","type":"user","text":"next"},
+        {"id":"msg_e","type":"assistant","content":[{"type":"text","text":"pending"}]}
+    ]);
+    let saved = lumen_engine::SessionSnapshot::decode("ses_a", &serde_json::to_vec(&data).unwrap())
+        .unwrap();
+    let rows = saved.messages().unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert_eq!(rows[0]["parts"][0]["text"], "question");
+    assert_eq!(rows[1]["info"]["parentID"], "msg_a");
+    assert_eq!(rows[1]["info"]["time"]["completed"], 3);
+    assert_eq!(rows[1]["parts"][0]["text"], "answer");
+    assert_eq!(rows[3]["info"]["parentID"], "msg_d");
+    assert!(rows[3]["info"]["time"]["completed"].is_null());
+    assert!(rows[0]["info"].get("permissions").is_none());
 }

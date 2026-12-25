@@ -1,25 +1,25 @@
-# Vorhandene Lumen-Fenster aktivieren
+# Bring existing Lumen windows to the front
 
-Ein normaler erneuter Start bringt das vorhandene App-Fenster nach vorn, hebt
-Minimierung auf und erhält Reiter, maximierte Darstellung und offene Eingaben.
-Ein modaler Dialog bleibt der aktive Ansprechpartner. Unter KDE erfolgt die
-Aktivierung über einen KWin-Weg; PID und Lumen-App-ID
-begrenzen das Ziel. Liegt das Fenster auf einem anderen virtuellen Desktop,
-wechselt KWin dorthin. Andere Desktops verwenden die normale Qt-Aktivierung.
+Starting an app again normally brings its existing window to the front, restores it if it was
+minimized, and keeps tabs, a maximized view and open input.
+A modal dialog stays the active partner. On KDE the
+window is activated through KWin; PID and Lumen app ID
+limit the target. If the window is on another virtual desktop,
+KWin switches there. Other desktops use the normal Qt activation.
 
-`files/lumen_activation.py` bündelt diesen Weg für Desktop, Suche, System/Sound,
-lokale Tool-Fenster und Server-App-Hosts sowie Files, Updater und Companion.
-Eine Aktivierung bestätigt nichts.
+`files/lumen_activation.py` bundles this way for the desktop, search, System/Sound,
+local tool windows and the hosts of server apps, and for Files, the updater and Companion.
+An activation confirms nothing.
 
-Files, Updater und Companion reservieren vor der Fensterkonstruktion einen
-D-Bus-Dienst. Weitere Starts erreichen das bestehende Fenster, auch während
-dessen Aufbau. Tool-Fenster verwenden weiterhin ihre privaten Socket-Endpunkte
-und Bibliothekssperren; die Sperre wird jetzt vor der Fensterkonstruktion erworben.
-Ein zweiter Start wartet begrenzt auf den ersten, statt zweite Hintergrundjobs
-und ein unnötiges Zwischenfenster anzulegen.
+Files, the updater and Companion reserve a D-Bus service before they build
+their window. Further starts reach the existing window, also while
+it is being built. Tool windows still use their private socket endpoints
+and library locks; the lock is now taken before the window is built.
+A second start waits a limited time for the first instead of creating second background jobs
+and an unnecessary window in between.
 
-Eine ausdrücklich übergebene Datei oder ein Ordner öffnet sich bei Files in
-einem zusätzlichen Reiter; `--select` unterstützt auch lokale Datei-URIs.
-Explizite Auftrags-, Bereichs- und Übergabelinks behalten ihre Navigation.
-Bewusst neue Gesprächskontexte und einzelne Freigabe-/Aufnahmedialoge behalten
-ihre eigenständigen Fenster. Das KDE-Benachrichtigungszentrum bleibt ein Panel.
+A file or folder that is passed explicitly opens in Files in
+an additional tab; `--select` also supports local file URIs.
+Explicit links to tasks, areas and handovers keep their navigation.
+Deliberately new conversations and single dialogs for sharing or recording keep
+their own windows. The KDE notification centre stays a panel.

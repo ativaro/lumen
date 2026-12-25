@@ -42,7 +42,8 @@ def model_stream(messages, turn, *, include_text=True):
                     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
                     blocks.append('<pre>' + html.escape(text) + '</pre>')
         if error := info.get('error'):
-            detail = error.get('data', {}).get('message') or error.get('name', tr('Fehlgeschlagen'))
+            # The newer engine names a category for the program, not a sentence for her.
+            detail = error.get('data', {}).get('message') or (not error.get('lumen_v2') and error.get('name')) or tr('Fehlgeschlagen')
             blocks.append('<p>' + html.escape(detail) + '</p>')
     return ''.join(blocks)
 

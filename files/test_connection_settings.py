@@ -23,7 +23,8 @@ DEVICE = 'aaaaaaaa-1111-2222-3333-444444444444'
 SERVER = 'https://synthetic.invalid:9443'
 CONFIG = dict(server=SERVER, device_id=DEVICE)
 STATUS = dict(name='Demo', capabilities=['tasks', 'system_read'], tasks=[
-    dict(title='Private example', state='running', target='server')], memory=None, backup=None)
+    dict(title='Private example', state='running', target='server'),
+    dict(title='Held example', state='waiting_approval', target='server')], memory=None, backup=None)
 
 
 def settle(panel):
@@ -139,6 +140,8 @@ class ConnectionPaths(SettingsFixture):
         self.assertIn(DEVICE, view.identity.text())
         self.assertIn('Demo', view.status.text())
         self.assertIn('Private example', view.sections['tasks'].text())
+        # The route says only the state, which also stands for a wait for subtasks.
+        self.assertIn('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', view.sections['tasks'].text())
         d.nav_search.setText('Private example')
         self.assertFalse(d.navigation.hits)
         d.nav_search.clear()

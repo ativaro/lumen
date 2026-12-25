@@ -1,47 +1,47 @@
-# Lumen Desktop: gemeinsame Server-Apps, lokale Fähigkeiten
+# Lumen Desktop: shared server apps, local abilities
 
-Quellvertrag der veröffentlichten Desktoplinie; aktuelle Zuordnung: Notes, Projects, Code, Audio Studio, Vault und Inbox öffnen
-über `tools_app.py`/`code_app.py` den privaten `server_notes_app.py`-Host.
-`server_app_window.py` verwendet die bestehende geräte- und kontogebundene Sitzung.
-Die Fachlogik und Oberflächen dieser sechs Apps werden auf dem Server gepflegt.
+Source contract of the published desktop line. Current split: Notes, Projects, Code, Audio Studio, Vault and Inbox
+open the private `server_notes_app.py` host through `tools_app.py`/`code_app.py`.
+`server_app_window.py` uses the existing session, which is bound to the device and the account.
+The logic and the interfaces of these six apps are maintained on the server.
 
-Reader, Haushalt, System, Files, Gespräche und integriertes Compose bleiben lokal.
-Dasselbe gilt für Mikrofon, Sprachausgabe, Datei-/Drive-Übergaben, Gedächtnis,
-Bestätigung von Systemaktionen sowie den nativen Zugangsdaten-Broker. Der native
-Gedächtniseditor ist keine zweite benutzbare Notes-App.
+Reader, Household, System, Files, conversations and the built-in Compose stay local.
+The same goes for the microphone, speech output, handovers of files and Drive, memory,
+the confirmation of system actions and the native credential broker. The native
+memory editor is not a second usable Notes app.
 
-Die früheren nativen Appfenster, Code-Sammlungs-/Automationseditoren, Projekt-Replik,
-lokalen Inbox-Netzwerkclients und der kopierte Offline-Notes-Webeditor sind entfernt.
-`packaging/retired-desktop-files.txt` nennt ausschließlich stillgelegte Code-Dateien.
-Der Benutzerinstaller entfernt diese Pfade und alte ausgelieferte Tests/Bytecodes.
-Arch-Pakete und Standalone-Installer liefern nur verbleibenden Laufzeitcode aus.
-Die eigenen Repositories behalten passende Tests; obsolete UI-Tests wurden entfernt.
+The former native app windows, the editors for Code collections and automations, the project replica,
+the local Inbox network clients and the copied offline Notes web editor are removed.
+`packaging/retired-desktop-files.txt` lists only retired code files.
+The user installer removes these paths and old shipped tests and bytecode.
+Arch packages and standalone installers ship only the remaining runtime code.
+The repositories keep matching tests; obsolete interface tests were removed.
 
-Gemeinsam verwendete Notebook-, Referenz- und Dateifunktionen bleiben,
-wenn Gedächtnis, Reader oder native Übergaben sie verwenden. Historische
-Schemafelder und schließende Prüfungen verhindern die Ausführung alter Code-Jobs;
-sie sind kein zweiter Code-Runner. Originaldateien, Datenbanken, Sicherungen,
-Zugangsdaten und bestehende Rechte werden durch diese Codebereinigung nicht geändert.
+Notebook, reference and file functions that are used in several places stay
+where memory, Reader or native handovers use them. Historical
+schema fields and checks that refuse prevent old Code jobs from running;
+they are not a second Code runner. This clean-up of the code does not change original files, databases, backups,
+credentials or existing rights.
 
-`test_desktop_retirement.py` prüft fehlende Altmodule, fehlende Imports, alle
-Server-Starter, den nativen Haushalt, den verbleibenden Datenhelfer sowie die
-Updatebereinigung einschließlich Symlink-Abbruch und Datenerhalt. Die vorhandenen
-Server-Handoff-, Rechte-, Gedächtnis- und Dateitests bleiben maßgeblich.
+`test_desktop_retirement.py` checks that the old modules and their imports are gone, all
+server starters, the native Household, the remaining data helper and the
+clean-up at an update, including stopping at a symlink and keeping data. The existing
+tests for server handovers, rights, memory and files remain decisive.
 
-## Installation, Offline und Kompatibilität
+## Installation, offline use and compatibility
 
-Der [Benutzerinstaller](../INSTALL.md) liefert die aktuellen Starter.
-`lumen-vault` öffnet nur die Server-App; lokale Sicherungspläne und der lokale
-Tresor sind entfernt. `lumen-wissen --area lumen` öffnet das lokale Gedächtnis, während
-der normale Notes-Aufruf zum Server führt. Compose bleibt lokal; der private
-Compose-Text-Pilot ist kein allgemein freigeschalteter Serverersatz.
+The [user installer](../INSTALL.md) ships the current starters.
+`lumen-vault` only opens the server app; local backup schedules and the local
+vault are removed. `lumen-wissen --area lumen` opens the local memory, while
+the normal Notes command leads to the server. Compose stays local; the private
+Compose text pilot is not a server replacement for everyone.
 
-Vorhandene lokale Notes-/Projekt-/Inbox-/Audio-Daten werden nicht gelöscht.
-Sie werden aber auch nicht durch die bloße Installation automatisch importiert.
-Alte handschriftliche Angaben zu Rooms, lokalen Projekt-Timern und
-Notes-Ordnersynchronisation beschreiben keinen weiteren Produktmodus.
+Existing local data of Notes, Projects, Inbox and Audio is not deleted.
+Installing alone does not import it automatically either.
+Old handwritten notes about rooms, local project timers and
+Notes folder sync do not describe a further product mode.
 
-Reguläre Desktop-Gespräche, tiefe Analysen ausgewählter Dateien und erlaubte
-Systemaktionen bleiben ohne Lumen Server verfügbar. Der eingerichtete Anbieter
-und seine Rechte bestimmen die KI-Ausführung. Ein verbundener Server erweitert
-diesen Umfang, ohne pauschal die lokale Festplatte lesen zu dürfen.
+Regular desktop conversations, deep analyses of selected files and allowed
+system actions stay available without Lumen Server. The provider that is set up
+and its rights decide how the AI runs. A connected server widens
+this range, without being allowed to read the local disk as a whole.

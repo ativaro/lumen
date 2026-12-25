@@ -447,6 +447,21 @@ class ChatReplyTest(unittest.TestCase):
         self.assertEqual(self.desktop.closed, [over.number])
         self.assertTrue(self.desktop.shown.empty())
 
+    def test_a_message_read_elsewhere_takes_its_notification_back(self):
+        chat_reply.close('a' * 64)
+        self.assertIsNone(chat_reply._child, 'nothing is up, so nothing is started')
+        shown, other = self.show(), self.show(identity='b' * 64)
+        chat_reply.close('a' * 64)
+        end = time.monotonic() + 10
+        while not self.desktop.closed and time.monotonic() < end:
+            time.sleep(.02)
+        self.assertEqual(self.desktop.closed, [shown.number])
+        # What is closed is answered no more; the other one still is.
+        self.reply(shown, 'zu spät')
+        self.quiet(0)
+        self.reply(other, 'Ja')
+        self.posted(1)
+
     def test_a_reply_from_the_history_still_goes(self):
         shown = self.show()
         self.desktop.connection.emit_signal(shown.sender, PATH, NAME, 'NotificationClosed',

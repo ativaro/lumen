@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 from uuid import uuid4
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from PySide6.QtCore import QSettings, QObject
 from PySide6.QtWidgets import QApplication
@@ -52,6 +52,24 @@ class ServerConversationTest(unittest.TestCase):
                         self.assertEqual(run.call_args.args[0], 'approvals')
                         show('approvals', [computer()])
                         self.assertEqual(len(backend.permissions), 1)
+                finally:
+                    backend.shutdown()
+
+    def test_a_wait_for_a_connected_service_says_so(self):
+        for lang, expected in [('de', 'Ein verbundener Dienst fragt nach. Antworte im Browser.'),
+                               ('en', 'A connected service is asking. Answer in the browser.')]:
+            with self.subTest(lang=lang), tempfile.TemporaryDirectory() as tmp, \
+                    patch('lumen_i18n.language', return_value=lang):
+                backend = DesktopBackend(tmp)
+                backend.execution = 'server'
+                status = []
+                backend.statusChanged.connect(status.append)
+                task = dict(id=str(uuid4()), state='waiting_approval', waits_for_service=True)
+                try:
+                    with patch.object(backend, '_run'):
+                        for operation, data in [('poll', (task, [])), ('approvals', []), ('poll', (task, []))]:
+                            backend._apply_response((backend.generation, operation, data, False))
+                        self.assertEqual(status[-1], 'Server · ' + expected)
                 finally:
                     backend.shutdown()
 
@@ -213,6 +231,15 @@ class ServerConversationTest(unittest.TestCase):
                         self.assertTrue(backend.busy)
                         backend._apply_response((backend.generation, 'poll', (dict(task, engine_trace=None), []), False))
                         self.assertNotIn('23:59', said[-1])
+                        # A run that waits inside its turn says it too, as the web's note does.
+                        backend._apply_response((backend.generation, 'poll', (dict(task, state='running'), []), False))
+                        self.assertIn(words[0], said[-1])
+                        # A note that is over (the next attempt has passed, or the run got no answer) does not stand
+                        # in the way of a run that works again.
+                        for old in (dict(note, until='2020-01-01T00:00:00+00:00'), dict(note, state='refused')):
+                            over = dict(task, state='running', engine_trace=dict(provider=old))
+                            backend._apply_response((backend.generation, 'poll', (over, []), False))
+                            self.assertEqual(said[-1], 'Server · Lumen arbeitet …' if lang == 'de' else 'Server · Lumen is working …')
                         failed = dict(task, state='failed', error='Synthetic failure',
                                       engine_trace=dict(provider=dict(note, state='refused', quote='')))
                         backend._apply_response((backend.generation, 'poll', (failed, []), False))
@@ -220,6 +247,28 @@ class ServerConversationTest(unittest.TestCase):
                         self.assertIn('frühestens wieder ab 23:59' if lang == 'de' else 'possible again from 11:59', errors[-1])
                 finally:
                     backend.timer.stop(); backend.shutdown()
+
+    def test_a_wait_of_a_run_on_this_computer_says_why_and_until_when(self):
+        """The same words as for a task of the Server, from the events of the service."""
+        from datetime import datetime
+        until = int(datetime.now().astimezone().replace(hour=23, minute=59).timestamp() * 1000)
+        with tempfile.TemporaryDirectory() as tmp, patch('lumen_i18n.language', return_value='de'), \
+                patch('desktop_backend.language', return_value='de'):
+            backend = DesktopBackend(tmp)
+            said, errors = [], []
+            backend.statusChanged.connect(said.append); backend.failed.connect(errors.append)
+            try:
+                channel = backend.turn = MagicMock()
+                wait = dict(state='waiting', until=until, quote='Overloaded')
+                backend.turn_event(channel, dict(event='status', text='Wartet auf den Anbieter', wait=wait))
+                self.assertEqual(said[-1], 'Wartet auf den Anbieter. Nächster Versuch: 23:59 Der Modellanbieter schreibt: „Overloaded“')
+                backend.turn_event(channel, dict(event='status', text='Lumen arbeitet …'))
+                self.assertEqual(said[-1], 'Lumen arbeitet …')
+                backend.turn_event(channel, dict(event='end', ok=False, provider=True, failed='Synthetic failure',
+                                                 status='Antwort nicht abgeschlossen', wait=dict(wait, state='refused', quote=None)))
+                self.assertEqual(errors[-1], 'Synthetic failure\nLaut Modellanbieter frühestens wieder ab 23:59.')
+            finally:
+                backend.turn = None; backend.timer.stop(); backend.shutdown()
 
     def test_delivery_recovery_followup_cancel_and_privacy(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp}):

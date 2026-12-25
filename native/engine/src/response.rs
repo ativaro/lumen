@@ -15,6 +15,16 @@ pub trait Observer {
     type Error: From<Error>;
     async fn check(&self) -> Result<(), Self::Error>;
     async fn text(&self, text: &str) -> Result<(), Self::Error>;
+    /// A provider's transient notice, separate from the public history.
+    /// Any displayed text must be masked by the owner of the exchange.
+    async fn provider_retry(&self, _next: Option<(i64, &str)>) -> Result<(), Self::Error> {
+        Ok(())
+    }
+    /// As `provider_retry`, after the provider's own failure (5xx, a broken connection) of a V2
+    /// engine; the legacy engine names both through `provider_retry`.
+    async fn provider_down(&self, _next: Option<(i64, &str)>) -> Result<(), Self::Error> {
+        Ok(())
+    }
     async fn messages(&self, _messages: &Value) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -210,6 +220,52 @@ impl Text {
     }
 }
 
+/// A provider's message as an app may show it: one line, no control characters, anything that
+/// looks like a key, token or address masked, at most 300 characters. The engine appends the raw
+/// response body to its message for some answers (`Too Many Requests: {…}`); that part never passes.
+pub fn provider_words(message: &str) -> Option<String> {
+    let message = message.split(['{', '<']).next().unwrap_or("");
+    let message = message.trim_end().trim_end_matches(':');
+    let words: Vec<String> = message
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            // Each run of key characters inside the word with 20+ characters and a digit becomes „…“;
+            // quotes, brackets and commas around it stay.
+            let key = |c: char| c.is_ascii_alphanumeric() || "-_./+=:%?&#~".contains(c);
+            let mut said = String::new();
+            let mut run = String::new();
+            let flush = |run: &mut String, said: &mut String| {
+                if run.chars().count() >= 20 && run.chars().any(|c| c.is_ascii_digit()) {
+                    said.push('…');
+                } else {
+                    said.push_str(run);
+                }
+                run.clear();
+            };
+            for c in word.chars() {
+                if key(c) {
+                    run.push(c);
+                } else {
+                    flush(&mut run, &mut said);
+                    said.push(c);
+                }
+            }
+            flush(&mut run, &mut said);
+            said
+        })
+        .collect();
+    let line = words.join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.chars().count() > 300 {
+        line.chars().take(299).collect::<String>() + "…"
+    } else {
+        line
+    })
+}
+
 /// The refusal of a message the provider rejected; the provider's own text never passes.
 pub fn provider_error(info: &Value) -> Option<Error> {
     let error = info.get("error")?;
@@ -238,7 +294,22 @@ fn provider_message(info: &Value) -> Value {
     {
         data["statusCode"] = json!(status);
     }
-    json!({"info":{"role":"assistant","error":{"name":name,"data":data}},"parts":[]})
+    // The legacy engine's own word on whether asking again can help.
+    if let Some(again) = info["error"]["data"]["isRetryable"].as_bool() {
+        data["isRetryable"] = json!(again);
+    }
+    let mut error = json!({"name":name,"data":data});
+    // Only preserve the normalized categories produced by V2. Never copy an
+    // upstream error object, its message, or an arbitrary category string.
+    if let Some(kind @ ("auth" | "quota" | "busy" | "model" | "failed" | "interrupted")) =
+        info["error"]["lumen_v2"].as_str()
+    {
+        error["lumen_v2"] = json!(kind);
+    }
+    if info["error"]["down"] == true {
+        error["down"] = json!(true);
+    }
+    json!({"info":{"role":"assistant","error":error},"parts":[]})
 }
 
 // V2 has no completion stream. Insert one early read without shifting the
@@ -318,10 +389,16 @@ pub async fn response<O: Observer>(
             last_text = Instant::now();
         }
         if Instant::now() >= next_poll {
-            let value = guarded(observer, deadline, async {
-                engine.messages(session, engine.page).await?.json()
-            })
-            .await?;
+            let (value, limited, down) =
+                guarded(observer, deadline, engine.reply_page(session)).await?;
+            if engine.is_v2() {
+                observer
+                    .provider_retry(limited.as_ref().map(|(at, said)| (*at, said.as_str())))
+                    .await?;
+                observer
+                    .provider_down(down.as_ref().map(|(at, said)| (*at, said.as_str())))
+                    .await?;
+            }
             let messages = value.as_array().ok_or(FAILED)?;
             observer.messages(&value).await?;
             if let Some(prompt) = parent.as_deref() {
@@ -382,6 +459,17 @@ pub async fn response<O: Observer>(
                     Ok(engine.session_status().await.and_then(|a| a.json()))
                 })
                 .await?;
+                if !engine.is_v2()
+                    && let Ok(rows) = &status
+                {
+                    let row = &rows[session];
+                    let next = row["next"].as_i64().filter(|_| row["type"] == "retry");
+                    observer
+                        .provider_retry(
+                            next.map(|at| (at, row["message"].as_str().unwrap_or_default())),
+                        )
+                        .await?;
+                }
                 match status {
                     Ok(status) if status[session]["type"].as_str().unwrap_or("idle") == "idle" => {
                         if let Some(message) = complete {
@@ -444,6 +532,44 @@ mod tests {
         let mut waiting = V2Poll::default();
         assert_eq!(waiting.next(start, true), at(200));
         assert_eq!(waiting.next(at(205), false), at(405));
+    }
+
+    #[test]
+    fn safe_reply_keeps_only_the_normalized_categories() {
+        for kind in [
+            "auth",
+            "quota",
+            "busy",
+            "model",
+            "failed",
+            "interrupted",
+            "SECRET",
+        ] {
+            let message = provider_message(&json!({"error":{"lumen_v2":kind,
+                "message":"SECRET","data":{"body":"SECRET"}}}));
+            assert!(!message.to_string().contains("SECRET"));
+            assert_eq!(
+                message["info"]["error"]["lumen_v2"].as_str(),
+                (kind != "SECRET").then_some(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn the_providers_words_are_one_line_without_keys_or_bodies() {
+        assert_eq!(
+            provider_words("Too Many\nRequests: {\"key\":\"SECRET\"}").as_deref(),
+            Some("Too Many Requests")
+        );
+        assert_eq!(
+            provider_words("Key (sk-abcdefghij0123456789) refused").as_deref(),
+            Some("Key (…) refused")
+        );
+        assert_eq!(provider_words("  <html>"), None);
+        assert_eq!(
+            provider_words(&"a ".repeat(400)).unwrap().chars().count(),
+            300
+        );
     }
 
     #[test]
