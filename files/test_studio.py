@@ -260,6 +260,11 @@ class StudioTest(unittest.TestCase):
         self.assertIsNone(chat.transcript.loadResource(2, None))
         chat.output_menu.aboutToShow.emit()
         self.assertTrue(chat.output_menu.actions()[0].isEnabled())
+        # The whole answer goes the same way as files: onto the question in the chat window.
+        self.assertTrue(chat.share_action.isEnabled())
+        with patch('interop_open.launch') as started: chat.share_action.trigger()
+        self.assertEqual(json.loads(started.call_args.kwargs['extra']['LUMEN_SHARE']), dict(text=chat.last_answer, paths=[]))
+        self.assertIn('Visible answer', chat.last_answer)
         self.assertEqual(chat.backend.auto_approve, False)
 
     def test_results_are_independent_of_attachments_and_reset_with_session(self):
@@ -551,6 +556,25 @@ class StudioTest(unittest.TestCase):
         self.assertIsNone(chat.answer_task()); self.assertFalse(surface.export_answer.isEnabled())
         with patch('file_actions.save_action') as save:
             chat.save_as_file_action(); save.assert_not_called()
+
+    def test_execution_header_says_running_while_the_conversation_still_works(self):
+        from lumen_store import STATES
+        chat, space, surface = self.window.chat, self.window.task_controller, self.window.studio
+        chat.backend.session = 'one'
+        task = space.store.create_task('Auftrag', directory=self.tmp, status='completed')
+        space.store.update_task(task, session='one')
+        chat.tracker.task_id = task
+        idle = dict(messages=[], permissions=[], questions=[], busy=False, status='Bereit', background=False)
+        # A command runs on in the background; the engine woke the conversation; then nothing runs any more.
+        for answer, state in ((dict(idle, background=True), 'running'), (dict(idle, busy=True), 'running'), (idle, 'completed')):
+            chat.backend.conversation(answer)
+            self.assertEqual(surface.status_label.text(), '•  ' + STATES[state], answer)
+            # What still runs can be stopped there; a new message can be sent beside a command in the background.
+            self.assertEqual((chat.stop.isHidden(), chat.send_button.isEnabled()), (state == 'completed', not answer['busy']), answer)
+        # A new conversation has nothing to stop; the command of the other one goes on.
+        chat.backend.conversation(dict(idle, background=True)); chat.backend.new_conversation()
+        self.assertTrue(chat.stop.isHidden())
+        chat.backend.timer.stop()
 
     def test_multi_message_turn_binding_and_right_hand_memory_selection(self):
         from PySide6.QtGui import QTextCursor

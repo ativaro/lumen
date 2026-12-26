@@ -51,6 +51,18 @@ class StartupIsolation(unittest.TestCase):
             self.assertEqual(received,[{}])
         finally:server.close();window.deleteLater()
 
+    def test_share_reaches_the_chat_window_only(self):
+        with patch('server_notes_app.run',return_value=0) as run,patch.object(tools_app,'create_app',return_value=self.app), \
+             patch.dict(os.environ,{'LUMEN_SHARE':'{"text":"","paths":["/fixture/Plan.pdf"]}'}), \
+             patch('sys.argv',['tools_app.py','chat','--share']):
+            self.assertEqual(tools_app.main(),0)
+            self.assertNotIn('LUMEN_SHARE',os.environ)  # nothing the window starts inherits it
+        self.assertEqual((run.call_args.args[1],run.call_args.kwargs),
+                         ({'share':'{"text":"","paths":["/fixture/Plan.pdf"]}'},dict(kind='chat')))
+        for tool in ('inbox','reader'):
+            with self.subTest(tool=tool),patch('sys.argv',['tools_app.py',tool,'--share']), \
+                 patch('sys.stderr'),self.assertRaises(SystemExit):tools_app.main()
+
     def test_private_compose_gate_precedes_library_clipboard_and_legacy(self):
         root,profile,env=self.pilot_environment()
         with patch.dict(os.environ,env,clear=True),patch('sys.argv',['tools_app.py','translate']), \

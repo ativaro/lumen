@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 mod transfer;
 pub use transfer::{SessionSnapshot, TRANSFER_LIMIT};
 
-pub const V2_VERSION: &str = "2.4.6";
+pub const V2_VERSION: &str = "2.6.7";
 
 fn continuity_ready(data: &Value, plugin: &str) -> bool {
     let Some(path) = plugin
@@ -23,7 +23,10 @@ fn continuity_ready(data: &Value, plugin: &str) -> bool {
     matching.next().is_some_and(|p| {
         p["state"]["status"] == "active"
             && p["source"]["type"] == "local"
-            && p["source"]["path"] == path
+            // 2.6.7 drops the folder's closing slash that the configured address has.
+            && p["source"]["path"]
+                .as_str()
+                .is_some_and(|found| found.trim_end_matches('/') == path.trim_end_matches('/'))
     }) && matching.next().is_none()
 }
 
@@ -103,12 +106,15 @@ fn pending_retry(rows: &[Value]) -> Retry {
     })
 }
 
-/// The provider's own failure (5xx, a broken connection), not a limit of this account.
+/// The provider's own failure (5xx, a broken connection, an overload said inside an answer already begun with 200),
+/// not a limit of this account.
 fn providers_own(error: &Value) -> bool {
-    error["type"] == "provider.transport"
-        || error["status"]
-            .as_u64()
-            .is_some_and(|status| (500..600).contains(&status))
+    matches!(
+        error["type"].as_str(),
+        Some("provider.transport" | "provider.internal")
+    ) || error["status"]
+        .as_u64()
+        .is_some_and(|status| (500..600).contains(&status))
 }
 
 fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
@@ -182,7 +188,9 @@ fn project_messages<'a>(
                 rows.push(json!({"info":info,"parts":parts}));
             }
             "idle" => {
-                if row["outcome"] != "succeeded" {
+                // OpenCode 2.6 asks a model that said nothing twice more and then calls the silence a failure.
+                // It stays a normal end here: whoever asked judges an answer without text.
+                if row["outcome"] != "succeeded" && row["error"]["type"] != "empty-response" {
                     let error = &row["error"];
                     let kind = match (error["type"].as_str(), error["status"].as_u64()) {
                         _ if row["outcome"] == "interrupted" => "interrupted",
@@ -729,6 +737,44 @@ impl Client {
         .await
         .unwrap_or(false)
     }
+    /// The background work that still runs: the subagents and shell commands of one session and of
+    /// the sessions its agents started, or of all sessions. The legacy engine lists none.
+    pub async fn jobs(&self, session: Option<&str>) -> Result<Vec<Value>, Error> {
+        if !self.is_v2() {
+            return Ok(Vec::new());
+        }
+        let of = session.map_or_else(String::new, |sid| {
+            format!("sessionID={}&descendants=true&", segment(sid))
+        });
+        let rows = self
+            .read(&format!("/api/experimental/job?{of}status=running"))
+            .await?;
+        Ok(list(&rows)?.to_vec())
+    }
+    /// Whether the process behind this client runs that shell command. Engines sharing a database
+    /// list each other's work; a command is known only to the process that started it, and only
+    /// under its session's directory.
+    pub async fn runs_shell(&self, session: &str, shell: &str) -> Result<bool, Error> {
+        let of = self
+            .read(&format!("/api/session/{}", segment(session)))
+            .await?;
+        let path = format!(
+            "/api/shell/{}?location%5Bdirectory%5D={}",
+            segment(shell),
+            segment(string(&of["location"]["directory"])?)
+        );
+        match self.wire(Method::GET, &path, None).await?.status {
+            StatusCode::OK => Ok(true),
+            StatusCode::NOT_FOUND => Ok(false),
+            _ => Err(FAILED),
+        }
+    }
+    /// Ends one of them. No notice wakes its session: the caller ends that work itself.
+    pub async fn cancel_job(&self, id: &str) -> Result<(), Error> {
+        let path = format!("/api/experimental/job/{}/cancel?quiet=true", segment(id));
+        self.api(Method::POST, &path, None).await?;
+        Ok(())
+    }
     /// Provider IDs need not match integration IDs. Project only the binding
     /// reported by the engine, never provider settings or credential values.
     pub async fn provider_integration(&self, provider: &str) -> Result<Option<String>, Error> {
@@ -852,6 +898,13 @@ mod tests {
         assert!(continuity_ready(&json!([other, ours]), url));
         assert!(!continuity_ready(&json!([ours, ours]), url));
         assert!(!continuity_ready(&json!([ours]), "file:///somewhere/else/"));
+        // OpenCode 2.6.7 names the folder without its closing slash.
+        ours["source"]["path"] = json!("/test/continuity");
+        assert!(continuity_ready(&json!([ours]), url));
+        assert!(!continuity_ready(
+            &json!([ours]),
+            "file:///test/continuity-else/"
+        ));
         ours["state"]["status"] = json!("failed");
         assert!(!continuity_ready(&json!([other, ours]), url));
     }
@@ -884,8 +937,17 @@ mod tests {
         assert_eq!(down(&row), Some((1234, String::new())));
         row["retry"]["error"] = json!({"type":"provider.rate-limit","status":429});
         assert_eq!(down(&row), None);
+        // An overload said inside an answer already begun carries the status of that answer.
+        row["retry"]["error"] =
+            json!({"type":"provider.internal","status":200,"message":"Overloaded"});
+        assert_eq!(down(&row), Some((1234, "Overloaded".into())));
         for (error, expected) in [
             (json!({"type":"provider.internal","status":503}), true),
+            (json!({"type":"provider.internal","status":200}), true),
+            (
+                json!({"type":"provider.invalid-output","status":200}),
+                false,
+            ),
             (json!({"type":"provider.transport"}), true),
             (
                 json!({"type":"provider.invalid-request","status":400}),
@@ -923,6 +985,21 @@ mod tests {
         assert_eq!(v[1]["info"]["parentID"], "u");
         assert_eq!(v[1]["info"]["time"]["completed"], 24);
         assert_eq!(v[1]["info"]["finish"], "stop");
+    }
+
+    #[test]
+    fn a_model_that_says_nothing_ends_its_turn_normally() {
+        // Newest first: the engine asked again and then gave up with a failure of its own.
+        let data = json!([
+            {"type":"idle","id":"e","outcome":"failed","time":{"created":3},
+             "error":{"type":"empty-response","message":"Response remained empty after two continuations"}},
+            {"type":"synthetic","id":"s","time":{"created":2},"text":"Continue and produce a visible response."},
+            {"type":"assistant","id":"a","finish":"stop","time":{"created":1},"content":[]}
+        ]);
+        let rows = messages("s", &data).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        assert!(rows[0]["info"]["error"].is_null(), "{rows}");
+        assert_eq!(rows[0]["info"]["time"]["completed"], 3);
     }
 
     #[test]

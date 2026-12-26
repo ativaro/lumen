@@ -270,6 +270,19 @@ class ServerConversationTest(unittest.TestCase):
             finally:
                 backend.turn = None; backend.timer.stop(); backend.shutdown()
 
+    def test_a_new_conversation_on_a_paired_desktop_leaves_this_devices_work_running(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LUMEN_DATA=tmp), \
+                patch('desktop_backend.has_pairing', return_value=True), patch.object(DesktopBackend, '_pair', return_value=True), \
+                patch.object(DesktopBackend, '_run'), patch.object(DesktopBackend, 'refresh_sessions'), patch('lumen_service.ask') as service:
+            backend = DesktopBackend(tmp)
+            try:
+                # The conversation ran on this device, and a command of it may still run there.
+                backend.execution, backend.used, backend.session = 'local', True, 'ses_lumen'
+                self.assertTrue(backend.start_conversation())
+                self.assertEqual(backend.execution, 'server')
+                service.assert_not_called()
+            finally: backend.shutdown()
+
     def test_delivery_recovery_followup_cancel_and_privacy(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp}):
             cfg = {'server': 'https://synthetic.invalid', 'token': 'synthetic-token'}

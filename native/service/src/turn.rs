@@ -3,7 +3,7 @@
 //! cancelling, and permission requests with their answers. The protocol is in `README.md`.
 mod credential;
 mod history;
-use crate::engine::{self, Engine, Engines, Failure, Spec};
+use crate::engine::{self, Engine, Engines, Failure, LOOK, Spec};
 use crate::notebook;
 use crate::persona::{self, Persona};
 use crate::recall;
@@ -501,6 +501,29 @@ struct Requests {
 }
 
 impl Requests {
+    fn of(session: &str) -> Self {
+        Self {
+            session: session.into(),
+            related: RefCell::default(),
+        }
+    }
+
+    /// The state of the conversation's own session, and the sessions of it that work: itself and
+    /// those its agents started.
+    async fn working(&self, engine: &Engine, t: &Texts) -> Result<(String, Vec<String>), Failure> {
+        let status = ask(engine, engine.client.session_status(), t).await?;
+        let mut working = Vec::new();
+        for (id, row) in status.as_object().into_iter().flatten() {
+            if row["type"].as_str().is_some_and(|kind| kind != "idle")
+                && self.related(engine, id, t).await
+            {
+                working.push(id.clone());
+            }
+        }
+        let own = status[&self.session]["type"].as_str().unwrap_or("idle");
+        Ok((own.to_owned(), working))
+    }
+
     async fn related(&self, engine: &Engine, session: &str, t: &Texts) -> bool {
         let mut current = session.to_owned();
         let mut seen = HashSet::new();
@@ -557,12 +580,128 @@ impl Requests {
     }
 }
 
-async fn state(engine: &Engine, session: &str, t: &Texts) -> Result<String, Failure> {
-    let status = ask(engine, engine.client.session_status(), t).await?;
-    Ok(status[session]["type"]
-        .as_str()
-        .unwrap_or("idle")
-        .to_owned())
+/// What the views show while only work in the background goes on.
+const BACKGROUND: &str = "Im Hintergrund wird noch gearbeitet …";
+
+/// The engines that still run something of a conversation: a session of it that works (these come
+/// first), a command or an agent. Looking, stopping and answering reach them, whatever engine a
+/// request would start today: the folder or the processing may have changed since. One that does
+/// not say in time counts only where it is `own`, the turn's: nothing is ended for its silence.
+async fn at_work(
+    engines: &Engines,
+    session: &str,
+    own: Option<&Rc<Engine>>,
+    t: &Texts,
+) -> Vec<Rc<Engine>> {
+    let mut found = Vec::new();
+    for engine in engines.kept(t) {
+        if !engine.client.is_v2() {
+            continue;
+        }
+        let look = tokio::time::timeout(LOOK, async {
+            let working = Requests::of(session).working(&engine, t).await;
+            let works = working.is_ok_and(|(_, working)| !working.is_empty());
+            let jobs = engine.jobs(Some(session));
+            (
+                works,
+                works || jobs.await.is_ok_and(|jobs| !jobs.is_empty()),
+            )
+        });
+        let silent = own.is_some_and(|own| Rc::ptr_eq(own, &engine));
+        let (works, runs) = look.await.unwrap_or((false, silent));
+        if works {
+            found.insert(0, engine);
+        } else if runs {
+            found.push(engine);
+        }
+    }
+    found
+}
+
+/// The engine a permission or a question waits in.
+async fn asking(engines: &Engines, id: &str, t: &Texts) -> Option<Rc<Engine>> {
+    for engine in engines.kept(t) {
+        let look = async {
+            for rows in [
+                engine.client.permissions().await,
+                engine.client.questions().await,
+            ] {
+                let rows = rows.and_then(|answer| answer.json()).unwrap_or_default();
+                if rows
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == id))
+                {
+                    return true;
+                }
+            }
+            false
+        };
+        if tokio::time::timeout(LOOK, look).await == Ok(true) {
+            return Some(engine);
+        }
+    }
+    None
+}
+
+/// Whether the engine also runs something that is not of this conversation.
+async fn others(engine: &Engine, session: &str, t: &Texts) -> bool {
+    let all = engine.jobs(None).await.unwrap_or_default().len();
+    let own = engine.jobs(Some(session)).await.unwrap_or_default().len();
+    let active = engine.client.session_status().await;
+    let active = active.and_then(|answer| answer.json()).unwrap_or_default();
+    let working = Requests::of(session).working(engine, t).await;
+    let working = working.map_or(0, |(_, working)| working.len());
+    all > own || active.as_object().is_some_and(|rows| rows.len() > working)
+}
+
+/// Says in the `end` of a turn what still runs in its conversation: a command or an agent in the
+/// background, or the run the engine already woke for one. The views then keep looking. `own`: the
+/// engine of the turn.
+async fn left_running(
+    engines: &Engines,
+    own: Option<&Rc<Engine>>,
+    session: &str,
+    t: &Texts,
+    mut end: Value,
+) -> Value {
+    if !at_work(engines, session, own, t).await.is_empty() {
+        end["background"] = json!(true);
+        if end["ok"] == true {
+            end["status"] = json!(t.tr(BACKGROUND));
+        }
+    }
+    end
+}
+
+/// Ends what a conversation does in an engine that goes on for others: its shell commands started
+/// since `since`, and every session of it that works, until none has for five looks. An interrupted
+/// subagent wakes its parent once, so one interrupt is not enough.
+async fn halt(engine: &Engine, session: &str, since: i64, t: &Texts) {
+    let client = &engine.client;
+    if !client.is_v2() {
+        return;
+    }
+    let requests = Requests::of(session);
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut quiet = 0;
+        while quiet < 5 {
+            for job in engine.jobs(Some(session)).await.unwrap_or_default() {
+                if job["kind"] == "shell" && job["time"]["started"].as_i64() >= Some(since) {
+                    let _ = client
+                        .cancel_job(job["id"].as_str().unwrap_or_default())
+                        .await;
+                }
+            }
+            let working = requests.working(engine, t).await;
+            let working = working.map(|(_, working)| working).unwrap_or_default();
+            quiet = if working.is_empty() { quiet + 1 } else { 0 };
+            for session in working {
+                let _ = client.abort_session(&session).await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
 }
 
 fn status_text(t: &Texts, answer_needed: bool, state: &str) -> String {
@@ -614,7 +753,7 @@ fn pause(attempt: u32) -> Duration {
 /// engine's own pauses are shorter.
 const NAMED_FROM: i64 = 30_000;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -706,6 +845,7 @@ fn replies<'a>(messages: &'a Value, parent: &'a str) -> impl Iterator<Item = &'a
 
 /// An existing conversation as it stands: its messages, open requests and whether it still runs.
 async fn conversation(
+    engines: &Engines,
     engine: &Engine,
     spec: &Spec,
     request: &Value,
@@ -725,20 +865,58 @@ async fn conversation(
     if !belongs(&row, directory(spec), engine) || row["id"] != session {
         return Err(foreign(t));
     }
+    // What runs in the background first, then what works, then the messages: what ends in between
+    // is in what is read later.
+    // An engine without this (experimental) list shows no work in the background.
+    // Engines of one person share their database, and the list names what any of them runs: what
+    // none in use runs was lost with its process.
+    let mut jobs = engine.jobs(Some(session)).await.unwrap_or_default();
+    for other in engines.kept(t) {
+        if !std::ptr::eq(Rc::as_ptr(&other), engine)
+            && let Ok(Ok(more)) = tokio::time::timeout(LOOK, other.jobs(Some(session))).await
+        {
+            jobs.extend(more);
+        }
+    }
+    let running: HashSet<_> = jobs.iter().map(|job| job["id"].to_string()).collect();
+    let listed = engine.client.jobs(Some(session)).await.unwrap_or_default();
+    let lost: Vec<_> = listed
+        .iter()
+        .filter(|job| !running.contains(&job["id"].to_string()))
+        .collect();
+    let background = !running.is_empty();
+    let requests = Requests::of(session);
+    let (state, working) = requests.working(engine, t).await?;
     let mut messages = ask(engine, engine.client.messages(session, Some(100)), t).await?;
     under_prompts(&mut messages, None);
-    let requests = Requests {
-        session: session.into(),
-        related: RefCell::default(),
-    };
     let (permissions, questions) = requests.open(engine, t).await?;
-    let state = state(engine, session, t).await?;
     let last = replies(&messages, "").last().map(|m| &m["info"]);
-    let busy = state != "idle" || !permissions.is_empty() || !questions.is_empty();
-    Ok(json!({"messages": messages, "busy": busy,
-        "status": if busy {status_text(t, !permissions.is_empty() || !questions.is_empty(), &state)} else {t.tr("Bereit")},
+    let asks = !permissions.is_empty() || !questions.is_empty();
+    let busy = !working.is_empty() || asks;
+    // Work that was lost with its engine is told until the conversation goes on.
+    let asked = messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|m| m["info"]["role"] == "user")
+        .and_then(|m| m["info"]["time"]["created"].as_i64());
+    let status = if busy {
+        status_text(t, asks, &state)
+    } else if background {
+        t.tr(BACKGROUND)
+    } else if lost
+        .iter()
+        .any(|job| job["time"]["started"].as_i64() > asked)
+    {
+        t.tr("Die Hintergrundarbeit wurde unterbrochen, ihr Ergebnis fehlt.")
+    } else {
+        t.tr("Bereit")
+    };
+    Ok(
+        json!({"messages": messages, "busy": busy, "background": background, "status": status,
         "reply_error": if busy {None} else {last.and_then(|i| reply_error(t, i))},
-        "permissions": permissions, "questions": questions}))
+        "permissions": permissions, "questions": questions}),
+    )
 }
 
 /// The engine routes the setup and settings views read; nothing else passes.
@@ -828,10 +1006,76 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
         }
         let spec = Spec::of(request, t)?;
         if op == "engine.stop" {
-            engines.stop(&spec);
+            // The view is done with its engine, or with a conversation it `left` running. What that
+            // conversation does ends with it, in whichever engine it runs. An engine nothing else
+            // needs is taken out of use; one that goes on for others has the conversation's commands
+            // and working sessions ended. `closing`: the window goes and she did not say stop, so
+            // what ends unfinished is still told, and a conversation another view's turn runs in is
+            // left alone.
+            let session = session_id(&request["session"]);
+            let current = engines.current(&spec).filter(|_| request["left"] != true);
+            let mut concerned = match session {
+                Some(session) => at_work(engines, session, None, t).await,
+                None => Vec::new(),
+            };
+            // Asked only after the look: the closing view has just let go of its own turn.
+            if request["closing"] == true && session.is_some_and(|of| engines.attended(of)) {
+                return Ok(json!({}));
+            }
+            if let Some(engine) = &current
+                && !concerned.iter().any(|other| Rc::ptr_eq(other, engine))
+            {
+                concerned.push(engine.clone());
+            }
+            for engine in concerned {
+                let own = current.as_ref().is_some_and(|own| Rc::ptr_eq(own, &engine));
+                let ends = engine.held() == 0
+                    && match session {
+                        Some(session) if !own => {
+                            let others = tokio::time::timeout(LOOK, others(&engine, session, t));
+                            !others.await.unwrap_or(true)
+                        }
+                        _ => true,
+                    };
+                // She said stop: the engine is out of use first, so that her next message gets a
+                // new one, and it stays until what she stopped has ended.
+                let hold = (ends && session.is_some() && request["closing"] != true)
+                    .then(|| engine.turn());
+                if ends {
+                    engines.retire(&engine);
+                }
+                // No hold while it goes on: this is no turn, and an engine its last turn leaves
+                // meanwhile ends.
+                if let Some(session) = session.filter(|_| !ends || hold.is_some()) {
+                    let (session, t) = (session.to_owned(), t.clone());
+                    tokio::task::spawn_local(async move {
+                        halt(&engine, &session, 0, &t).await;
+                        drop(hold);
+                    });
+                }
+            }
             return Ok(json!({}));
         }
-        let engine = engines.get(&spec, t).await?;
+        let looks = ["engine.conversation", "engine.sessions", "engine.reply"].contains(&op);
+        // What still runs or asks is looked at and answered where it is.
+        let there = match op {
+            "engine.conversation" => match session_id(&request["session"]) {
+                Some(session) => {
+                    let found = at_work(engines, session, None, t).await;
+                    found.into_iter().next()
+                }
+                None => None,
+            },
+            "engine.reply" => match request["id"].as_str() {
+                Some(id) => asking(engines, id, t).await,
+                None => None,
+            },
+            _ => None,
+        };
+        let engine = match there.or_else(|| looks.then(|| engines.running(&spec, t)).flatten()) {
+            Some(engine) => engine,
+            None => engines.get(&spec, t).await?,
+        };
         let mut answer = match op {
             "engine.start" => json!({}),
             "engine.call" => call(&engine, request, t).await?,
@@ -855,7 +1099,7 @@ pub async fn once(engines: &Engines, op: &str, request: &Value, t: &Texts) -> Va
                 }
                 json!({"sessions": sessions})
             }
-            "engine.conversation" => conversation(&engine, &spec, request, t).await?,
+            "engine.conversation" => conversation(engines, &engine, &spec, request, t).await?,
             "engine.reply" => reply(&engine, request).await?,
             _ => return Err(Failure::invalid()),
         };
@@ -899,7 +1143,6 @@ impl From<Failure> for Stop {
 struct Turn {
     engine: Rc<Engine>,
     t: Texts,
-    session: String,
     events: tokio::sync::mpsc::UnboundedSender<Value>,
     cancel: Rc<Cell<bool>>,
     lost: Rc<Cell<bool>>,
@@ -914,6 +1157,9 @@ struct Turn {
     replied: RefCell<HashSet<String>>,
     requests: Requests,
     checked: Cell<Instant>,
+    /// This turn started a subagent, and the last look found nothing of the conversation at work.
+    delegated: Cell<bool>,
+    quiet: Cell<bool>,
     /// What the sources view shows once the prompt is submitted.
     memory: Value,
     /// When the turn's time is up, in milliseconds since the epoch.
@@ -1062,7 +1308,7 @@ impl Observer for Turn {
             self.emit(json!({"event": "requests", "permissions": open, "questions": questions}));
             self.shown.borrow_mut().1 = shown;
         }
-        let state = state(&self.engine, &self.session, &self.t).await?;
+        let (state, working) = self.requests.working(&self.engine, &self.t).await?;
         let pending = !permissions.is_empty() || !questions.is_empty();
         let answer_needed = !open.is_empty() || !questions.is_empty();
         let ahead = {
@@ -1081,7 +1327,17 @@ impl Observer for Turn {
             self.shown.borrow_mut().2 = line;
             self.emit(status);
         }
-        Ok(pending)
+        // A subagent runs on after the answer that started it and wakes the session with its
+        // result. A turn that delegated ends only once the whole conversation is quiet, twice in a
+        // row: the messages of a look are older than its status.
+        let delegated = self.delegated.get()
+            || replies(&self.messages.borrow(), &self.message)
+                .flat_map(|m| m["parts"].as_array().into_iter().flatten())
+                .any(|part| part["type"] == "tool" && part["tool"] == "subagent");
+        self.delegated.set(delegated);
+        let quiet = delegated && working.is_empty();
+        let settled = self.quiet.replace(quiet) && quiet;
+        Ok(pending || (delegated && !settled))
     }
 
     fn abandoned(&self, _said: Option<&str>) -> Stop {
@@ -1320,7 +1576,16 @@ pub async fn turn(
         })
     };
     let end = run(&engines, &request, &t, &events, &lost, &cancel, &auto, None).await;
-    if let Some(end) = end {
+    if let Some(mut end) = end {
+        // Stopped or failed: what ran in this conversation before goes on, and keeps its stop button.
+        if end["ok"] != true
+            && end["background"] != true
+            && let Some(session) = session_id(&request["session"])
+        {
+            let own = Spec::of(&request, &t).ok();
+            let own = own.and_then(|spec| engines.current(&spec));
+            end = left_running(&engines, own.as_ref(), session, &t, end).await;
+        }
         let _ = events.send(end);
     }
     drop(events);
@@ -1405,6 +1670,9 @@ pub(crate) async fn run(
         Err(f) => return failed(f),
     };
     let _hold = engine.turn();
+    if let Some(session) = session_id(&request["session"]) {
+        engines.attend(session, lost);
+    }
     let _ = events.send(json!({"event": "engine", "engine": engine.facts}));
     let prepared = async {
         let model = model(&engine, request, t).await?;
@@ -1436,10 +1704,13 @@ pub(crate) async fn run(
         Ok(Some(prepared)) => prepared,
         Ok(None) => return stopped_early(engines, &engine, None, t, lost.get()).await,
         Err(f) => {
-            engines.retire(&engine);
+            give_up(engines, &engine, t);
             return failed(f);
         }
     };
+    if created {
+        engines.attend(&session, lost);
+    }
     if let (Some(memory), Some(store)) = (&memory, request["store"].as_str()) {
         // The view wrote this row on the session event; it never failed a turn.
         let row = if created { &memory.fresh } else { &memory.row };
@@ -1482,7 +1753,6 @@ pub(crate) async fn run(
     let observer = Turn {
         engine: engine.clone(),
         t: t.clone(),
-        session: session.clone(),
         events: events.clone(),
         cancel: cancel.clone(),
         lost: lost.clone(),
@@ -1494,16 +1764,17 @@ pub(crate) async fn run(
         messages: RefCell::new(json!([])),
         shown: RefCell::default(),
         replied: RefCell::default(),
-        requests: Requests {
-            session: session.clone(),
-            related: RefCell::default(),
-        },
+        requests: Requests::of(&session),
         checked: Cell::new(Instant::now()),
+        delegated: Cell::default(),
+        quiet: Cell::default(),
         memory: recall::value(&recall::snapshot(&shown, "submitted", message, &session)),
         ends: now_ms() + seconds as i64 * 1000,
         provider: RefCell::default(),
     };
     let deadline = Instant::now() + Duration::from_secs(seconds);
+    // Stop ends the commands the turn started, not those from before.
+    let began = observer.ends - seconds as i64 * 1000;
     // A short outage of the provider ends no turn: it waits, and the session goes on where it was.
     let (mut attempt, mut answered) = (0, 0);
     let result = loop {
@@ -1554,83 +1825,89 @@ pub(crate) async fn run(
     };
     match result {
         Ok(reply) => {
-            // A time the provider named holds past the end of this turn.
-            let named = observer
-                .provider
-                .borrow()
-                .named
-                .filter(|at| *at > now_ms() && passing(&reply["info"]));
-            let refused = named.map(|at| {
-                wait_note(
-                    "refused",
-                    Some(at),
-                    observer.provider.borrow().said.as_deref(),
-                )
-            });
-            let messages = observer.messages.borrow();
-            let mine: Vec<_> = replies(&messages, message).collect();
-            let error = mine.last().and_then(|m| reply_error(t, &m["info"]));
-            let answer = mine
-                .iter()
-                // The summary of a compaction is no part of the answer.
-                .filter(|m| m["info"]["summary"] != true)
-                .flat_map(|m| m["parts"].as_array().into_iter().flatten())
-                .filter(|p| p["type"] == "text")
-                .map(|p| p["text"].as_str().unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            Some(match error {
-                None if engine.client.is_v2() && answer.trim().is_empty() => {
-                    json!({"event":"end","ok":false,"provider":true,
-                        "failed":t.tr("Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen."),
-                        "status":t.tr("Antwort nicht abgeschlossen")})
-                }
-                Some(error) => {
-                    json!({"event": "end", "ok": false, "failed": error, "provider": true,
-                    "wait": refused, "status": t.tr("Antwort nicht abgeschlossen")})
-                }
-                None => {
-                    let mut end = json!({"event": "end", "ok": true, "answer": answer, "status": t.tr("Bereit")});
-                    if let Some(memory) = memory.as_ref().filter(|m| {
-                        m.can_learn_locally()
-                            && !mode.proposal()
-                            && !mode.screen()
-                            && !mode.flag("background")
-                    }) {
-                        // The view asks `memory.learn` for this message.
-                        engines.learning.keep(learned(
-                            request,
-                            memory,
-                            &messages,
-                            created,
-                            t,
-                            engine.client.is_v2().then(|| session.clone()),
-                        ));
-                        end["learn"] = json!(true);
+            let end = {
+                // A time the provider named holds past the end of this turn.
+                let named = observer
+                    .provider
+                    .borrow()
+                    .named
+                    .filter(|at| *at > now_ms() && passing(&reply["info"]));
+                let refused = named.map(|at| {
+                    wait_note(
+                        "refused",
+                        Some(at),
+                        observer.provider.borrow().said.as_deref(),
+                    )
+                });
+                let messages = observer.messages.borrow();
+                let mine: Vec<_> = replies(&messages, message).collect();
+                let error = mine.last().and_then(|m| reply_error(t, &m["info"]));
+                let answer = mine
+                    .iter()
+                    // The summary of a compaction is no part of the answer.
+                    .filter(|m| m["info"]["summary"] != true)
+                    .flat_map(|m| m["parts"].as_array().into_iter().flatten())
+                    .filter(|p| p["type"] == "text")
+                    .map(|p| p["text"].as_str().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+                match error {
+                    None if engine.client.is_v2() && answer.trim().is_empty() => {
+                        json!({"event":"end","ok":false,"provider":true,
+                            "failed":t.tr("Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen."),
+                            "status":t.tr("Antwort nicht abgeschlossen")})
                     }
-                    end
+                    Some(error) => {
+                        json!({"event": "end", "ok": false, "failed": error, "provider": true,
+                        "wait": refused, "status": t.tr("Antwort nicht abgeschlossen")})
+                    }
+                    None => {
+                        let mut end = json!({"event": "end", "ok": true, "answer": answer, "status": t.tr("Bereit")});
+                        if let Some(memory) = memory.as_ref().filter(|m| {
+                            m.can_learn_locally()
+                                && !mode.proposal()
+                                && !mode.screen()
+                                && !mode.flag("background")
+                        }) {
+                            // The view asks `memory.learn` for this message.
+                            engines.learning.keep(learned(
+                                request,
+                                memory,
+                                &messages,
+                                created,
+                                t,
+                                engine.client.is_v2().then(|| session.clone()),
+                            ));
+                            end["learn"] = json!(true);
+                        }
+                        end
+                    }
                 }
-            })
+            };
+            Some(left_running(engines, Some(&engine), &session, t, end).await)
         }
         Err(Stop::Refused { limited }) => {
             // The engine would sit out the provider's time; the turn does not.
             let _ = engine.client.abort_session(&session).await;
-            let provider = observer.provider.borrow();
             let failed = t.tr(if limited {
                 "Der Anbieter begrenzt gerade die Anfragen. Bitte versuche es später erneut."
             } else {
                 "Der Anbieter hat keine Antwort geliefert. Bitte Modell und Anmeldung prüfen."
             });
-            Some(
+            let end = {
+                let provider = observer.provider.borrow();
                 json!({"event": "end", "ok": false, "failed": failed, "provider": true,
-                "wait": wait_note("refused", provider.named, provider.said.as_deref()),
-                "status": t.tr("Antwort nicht abgeschlossen")}),
-            )
+                    "wait": wait_note("refused", provider.named, provider.said.as_deref()),
+                    "status": t.tr("Antwort nicht abgeschlossen")})
+            };
+            Some(left_running(engines, Some(&engine), &session, t, end).await)
         }
-        Err(Stop::Cancelled) => stopped_early(engines, &engine, Some(&session), t, false).await,
-        Err(Stop::Lost) => stopped_early(engines, &engine, Some(&session), t, true).await,
+        Err(Stop::Cancelled) => {
+            stopped_early(engines, &engine, Some((&session, began)), t, false).await
+        }
+        Err(Stop::Lost) => stopped_early(engines, &engine, Some((&session, began)), t, true).await,
         Err(stop) => {
-            engines.retire(&engine);
+            give_up(engines, &engine, t);
             let failure = match stop {
                 Stop::Failed(failure) => failure,
                 Stop::Engine(error) => unanswered(&engine, error, t),
@@ -1639,7 +1916,7 @@ pub(crate) async fn run(
                 }
             };
             if observer.submitted.get() {
-                let _ = engine.client.abort_session(&session).await;
+                abort(&engine, &session, began, t).await;
             }
             failed(failure)
         }
@@ -1758,18 +2035,33 @@ fn cancelled(t: &Texts) -> Value {
     json!({"event": "end", "ok": false, "cancelled": true, "status": t.tr("Abgebrochen")})
 }
 
-/// A cancelled or abandoned turn: no new request reaches its engine, the run is aborted, and the
-/// engine ends with its tools once no other turn uses it.
+/// Takes the engine of a turn that gave up out of use, unless another turn runs in it: ending it
+/// would end what that one leaves running. A changed server binding ends it either way.
+fn give_up(engines: &Engines, engine: &Rc<Engine>, t: &Texts) {
+    if engine.held() <= 1 || engine.binding(t).is_err() {
+        engines.retire(engine);
+    }
+}
+
+/// Aborts the run of a turn that gave up and ends what it started, also where the engine ends
+/// next: what was ended on purpose is not listed as lost later.
+async fn abort(engine: &Engine, session: &str, began: i64, t: &Texts) {
+    let _ = engine.client.abort_session(session).await;
+    halt(engine, session, began, t).await;
+}
+
+/// A cancelled or abandoned turn: its run is aborted, and its engine ends with its tools unless
+/// another turn runs in it. `run`: the session and when the turn began.
 async fn stopped_early(
     engines: &Engines,
     engine: &Rc<Engine>,
-    session: Option<&str>,
+    run: Option<(&str, i64)>,
     t: &Texts,
     lost: bool,
 ) -> Option<Value> {
-    engines.retire(engine);
-    if let Some(session) = session {
-        let _ = engine.client.abort_session(session).await;
+    give_up(engines, engine, t);
+    if let Some((session, began)) = run {
+        abort(engine, session, began, t).await;
     }
     (!lost).then(|| cancelled(t))
 }
@@ -2025,7 +2317,13 @@ mod tests {
                     record
                         .borrow_mut()
                         .push((method.clone(), path.clone(), body.clone()));
-                    let reply = match answer(&method, &path, &body) {
+                    let mut answered = answer(&method, &path, &body);
+                    // A provider that takes its time: `{"after": milliseconds, "then": answer}`.
+                    if let Some(wait) = answered.as_ref().and_then(|v| v["after"].as_u64()) {
+                        tokio::time::sleep(Duration::from_millis(wait)).await;
+                        answered = answered.map(|mut v| v["then"].take());
+                    }
+                    let reply = match answered {
                         // A provider that does not take the request: `{"refuse": status}`.
                         Some(value) if value["refuse"].is_u64() => {
                             let status = value["refuse"].as_u64().unwrap();
@@ -2171,6 +2469,76 @@ mod tests {
                 [&expected]
             );
             std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    /// A conversation begun with an earlier engine carries nothing of that version: the service
+    /// reads it and sends the next prompt while the engine answers as another 2.x.
+    #[test]
+    fn a_stored_conversation_is_read_and_continued_by_another_2x() {
+        local(async {
+            let folder = profile();
+            let env = engine::Env::from([
+                ("HOME".into(), folder.display().to_string()),
+                (
+                    "XDG_CONFIG_HOME".into(),
+                    folder.join("config").display().to_string(),
+                ),
+            ]);
+            // As OpenCode 2.4.6 stored it: client, server binding, access mode, agent, model.
+            let (_, stamp) = engine::configuration(&env).unwrap();
+            let (address, seen) = fake(move |method, path, _| match (method, path) {
+                ("GET", "/api/info") => Some(json!({"version": "2.9.9"})),
+                ("GET", "/api/session/ses_old") => Some(json!({"data": {"id": "ses_old",
+                    "location": {"directory": "/tmp"}, "agent": "build",
+                    "model": {"providerID": "p", "id": "m"},
+                    "metadata": {"client": "lumen", "lumen_server_binding": stamp,
+                        "lumen_access": "normal"}}})),
+                ("GET", "/api/session/ses_old/message") => Some(json!({"data": [
+                    {"id": "msg_1", "type": "user", "text": "Früher", "time": {"created": 1}}]})),
+                ("GET", "/api/session/active") => Some(json!({"data": {}})),
+                ("GET", "/api/permission/request" | "/api/form") => Some(json!({"data": []})),
+                ("PUT", "/api/experimental/session/ses_old/instructions/entries/lumen") => {
+                    Some(json!({}))
+                }
+                ("POST", "/api/session/ses_old/prompt") => {
+                    Some(json!({"data": {"id": "msg_2", "sessionID": "ses_old"}}))
+                }
+                _ => None,
+            })
+            .await;
+            let client = lumen_engine::Client::attached(&address, "test")
+                .unwrap()
+                .into_v2();
+            let engine = Engine::stand_in(client, env.clone());
+            let t = Texts::default();
+            let spec = Spec::of(&json!({"engine": {"directory": "/tmp", "env": env}}), &t)
+                .ok()
+                .unwrap();
+            let engines = Engines::new(String::new());
+            let asked = json!({"session": "ses_old"});
+            let read = conversation(&engines, &engine, &spec, &asked, &t)
+                .await
+                .expect("read");
+            assert_eq!(read["messages"][0]["parts"][0]["text"], "Früher");
+            let request = json!({"session": "ses_old", "agent": "build"});
+            let model = json!({"providerID": "p", "modelID": "m"});
+            let mode = Mode { request: &request };
+            let continued = session(
+                &engine, &spec, &request, &mode, None, false, &model, &t, None,
+            )
+            .await
+            .expect("continued");
+            assert_eq!(continued, ("ses_old".to_owned(), false));
+            let prompt = json!({"messageID": "msg_2", "agent": "build", "model": model,
+                "system": "Lumen", "parts": [{"type": "text", "text": "Weiter"}]});
+            assert!(engine.client.prompt("ses_old", prompt).await.is_ok());
+            assert!(
+                seen.borrow()
+                    .iter()
+                    .any(|(m, p, _)| m == "POST" && p == "/api/session/ses_old/prompt")
+            );
+            std::fs::remove_dir_all(folder).unwrap();
         });
     }
 
@@ -2993,8 +3361,858 @@ mod tests {
                 "listed limits: {} / {}",
                 models["stated"]["limit"], models["unstated"]["limit"]
             );
+            // A session the model opens by itself has no parent: nobody here would see its work or its questions.
+            if v2 {
+                let offered = serde_json::to_string(&*asked.borrow()).unwrap();
+                assert!(!offered.contains("session.create"));
+            }
             engines.shutdown().await;
             let _ = std::fs::remove_dir_all(&folder);
+        });
+    }
+
+    /// A tool call of the stand-in model.
+    fn tool_call(name: &str, arguments: &Value, id: usize) -> Value {
+        let chunk = |delta: Value, finish: Value| {
+            let row = json!({"id": "c", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
+            format!("data: {row}\n\n")
+        };
+        let call = json!({"index": 0, "id": format!("call_{id}"), "type": "function",
+            "function": {"name": name, "arguments": arguments.to_string()}});
+        Value::String(
+            chunk(
+                json!({"role": "assistant", "tool_calls": [call]}),
+                Value::Null,
+            ) + &chunk(json!({}), json!("tool_calls"))
+                + "data: [DONE]\n\n",
+        )
+    }
+
+    /// The stand-in model of `a_real_engine_keeps_what_outlives_a_turn`: the steps of each order
+    /// by its marker, then an answer. A wake-up by the engine is answered as such.
+    fn delegating(body: &Value) -> Value {
+        let say = |text: &str| completion(text, 100, None);
+        let messages = body["messages"].as_array().unwrap();
+        if body["tools"].is_null() {
+            return say("Titel");
+        }
+        let last = messages
+            .iter()
+            .rposition(|m| m["role"] == "user")
+            .unwrap_or(0);
+        let order = messages[last].to_string();
+        // No model answers faster than the engine can be told to stop.
+        if order.contains("<background-result") {
+            return json!({"after": 1000, "then": say("ANTWORT Weckung")});
+        }
+        let shell = |command: &str| ("shell", json!({"command": command}));
+        let background = |command: &str| ("shell", json!({"command": command, "background": true}));
+        let delegate = |child: &str| {
+            (
+                "subagent",
+                json!({"agent": "general", "description": "Kind", "prompt": format!("{child} arbeite")}),
+            )
+        };
+        let plans = [
+            ("§delegate", delegate("§child-one")),
+            ("§child-one", shell("sleep 3; echo eins > eins.txt")),
+            ("§command", background("sleep 6; echo zwei > zwei.txt")),
+            ("§holder", shell("sleep 60")),
+            ("§stopped", delegate("§child-two")),
+            ("§child-two", shell("sleep 4; echo drei > drei.txt")),
+            ("§keeper", shell("sleep 60")),
+            ("§dropped", background("sleep 4; echo vier > vier.txt")),
+            ("§slow-cancel", background("sleep 12; echo a > cancel.txt")),
+            ("§slow-time", background("sleep 12; echo b > time.txt")),
+            ("§slow-model", background("sleep 12; echo c > model.txt")),
+            ("§stall", background("sleep 9; echo s > stall.txt")),
+            ("§restart", background("sleep 30; echo r > restart.txt")),
+            ("§stopbg", background("sleep 8; echo p > stopbg.txt")),
+            ("§closing", shell("sleep 60")),
+            (
+                "§agent-back",
+                (
+                    "subagent",
+                    json!({"agent": "general", "description": "Kind", "background": true,
+                        "prompt": "§child-back arbeite"}),
+                ),
+            ),
+            ("§child-back", shell("sleep 30")),
+            ("§brief", background("sleep 8; echo k > brief.txt")),
+        ];
+        if order.contains("§later") {
+            return say("ANTWORT §later");
+        }
+        let (marker, step) = plans
+            .iter()
+            .find(|(marker, _)| order.contains(marker))
+            .unwrap_or_else(|| panic!("unknown order: {order}"));
+        if messages[last..].iter().any(|m| m["role"] == "tool") {
+            // These turns are still running when something else happens.
+            let after = match *marker {
+                "§stopbg" => 20_000,
+                marker if marker.starts_with("§slow") => 6_000,
+                _ => 0,
+            };
+            json!({"after": after, "then": say(&format!("ANTWORT {marker}"))})
+        } else {
+            tool_call(step.0, &step.1, messages.len())
+        }
+    }
+
+    /// The events of a turn as they come; `cancel` stops it.
+    struct Talk {
+        cancel: tokio::net::unix::OwnedWriteHalf,
+        events: tokio::task::JoinHandle<Vec<Value>>,
+    }
+
+    fn talk(engines: &Rc<Engines>, engine: &Value, folder: &std::path::Path, text: &str) -> Talk {
+        talk_with(engines, engine, folder, text, json!({}))
+    }
+
+    fn talk_with(
+        engines: &Rc<Engines>,
+        engine: &Value,
+        folder: &std::path::Path,
+        text: &str,
+        extra: Value,
+    ) -> Talk {
+        let (client, service) = tokio::net::UnixStream::pair().unwrap();
+        let message = format!("msg_{}", &crate::engine::random_token().unwrap()[..24]);
+        let mut request = json!({"op": "engine.turn", "engine": engine,
+            "store": folder.join("lumen.sqlite3"),
+            "persona": {"profile": "", "override": false, "choice": ""},
+            "policy": {"timeout_seconds": 90}, "message": message, "text": text,
+            "agent": "build", "session": "", "model": "probe/m"});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        let engines = engines.clone();
+        tokio::task::spawn_local(async move { turn(engines, service, request, Vec::new()).await });
+        let (read, cancel) = client.into_split();
+        let events = tokio::task::spawn_local(async move {
+            let mut lines = BufReader::new(read).lines();
+            let mut events = Vec::new();
+            while let Ok(Some(line)) = lines.next_line().await {
+                events.push(serde_json::from_str(&line).unwrap());
+            }
+            events
+        });
+        Talk { cancel, events }
+    }
+
+    /// Waits until the stand-in model was asked for the order `marker`.
+    async fn asked_for(asked: &Seen, marker: &str) {
+        for _ in 0..600 {
+            if asked.borrow().iter().any(|(_, _, body)| {
+                !body["tools"].is_null() && body["messages"].to_string().contains(marker)
+            }) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the model was not asked for {marker}");
+    }
+
+    /// A profile of its own with the pinned engine and the stand-in model `delegating`: the folder,
+    /// the engine's work folder, the view's `engine`, the engines and what the model was asked.
+    async fn real_engine(
+        program: &str,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Value,
+        Rc<Engines>,
+        Seen,
+    ) {
+        let (model, asked) = fake(|_, _, body| Some(delegating(body))).await;
+        let folder = profile();
+        let work = folder.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let config = json!({"provider": {"probe": {"npm": "@ai-sdk/openai-compatible",
+            "options": {"baseURL": format!("{model}/v1"), "apiKey": "stand-in"},
+            "models": {"m": {}}}}, "model": "probe/m", "small_model": "probe/m"});
+        let env = json!({"HOME": folder, "XDG_CONFIG_HOME": folder.join("config"),
+            "XDG_DATA_HOME": folder.join("data"), "XDG_CACHE_HOME": folder.join("cache"),
+            "XDG_STATE_HOME": folder.join("state"), "XDG_RUNTIME_DIR": folder.join("run"),
+            "PATH": "/usr/bin:/bin", "SHELL": "/bin/bash",
+            "OPENCODE_CONFIG_CONTENT": config.to_string(),
+            "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_AUTOUPDATE": "true"});
+        let managed = crate::engine::managed_v2(&crate::engine::strings(&env).unwrap());
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        std::fs::copy(program, &managed).unwrap();
+        let engine = json!({"directory": work, "env": env});
+        let engines = Rc::new(Engines::new(crate::engine::plugin(&folder).unwrap()));
+        (folder, work, engine, engines, asked)
+    }
+
+    fn session_of(events: &[Value]) -> Value {
+        events.iter().find(|e| e["event"] == "session").unwrap()["id"].clone()
+    }
+
+    /// A request of a view that is no turn.
+    async fn asks(engines: &Engines, engine: &Value, op: &str, session: Value) -> Value {
+        let request = json!({"engine": engine, "policy": {}, "session": session});
+        once(engines, op, &request, &Texts::default()).await
+    }
+
+    /// Looks every half second, ending engines as the service does, until `done`.
+    async fn until(engines: &Engines, done: impl Fn() -> bool) -> bool {
+        for _ in 0..50 {
+            engines.tidy().await;
+            if done() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    }
+
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
+    fn a_real_engine_spares_the_work_of_others() {
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        if !crate::engine::valid_v2(std::path::Path::new(&program)) {
+            return;
+        }
+        local(async move {
+            let (folder, work, engine, engines, asked) = real_engine(&program).await;
+            let mut wrong = Vec::new();
+            let notice = "Die Hintergrundarbeit wurde unterbrochen, ihr Ergebnis fehlt.";
+
+            // Another conversation of the same engine gives up while this turn still runs: stopped
+            // by the person, its time up, no model. What this one leaves running gets finished.
+            for end in ["cancel", "time", "model"] {
+                let mut other = None;
+                if end != "model" {
+                    let seconds = if end == "time" { 30 } else { 90 };
+                    let policy = json!({"policy": {"timeout_seconds": seconds}});
+                    other = Some(talk_with(
+                        &engines,
+                        &engine,
+                        &folder,
+                        "§holder bitte",
+                        policy,
+                    ));
+                    asked_for(&asked, "§holder").await;
+                    if end == "time" {
+                        tokio::time::sleep(Duration::from_secs(26)).await;
+                    }
+                }
+                let order = format!("§slow-{end}");
+                let own = talk(&engines, &engine, &folder, &format!("{order} bitte"));
+                asked_for(&asked, &order).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let other = match other {
+                    Some(mut other) => {
+                        if end == "cancel" {
+                            let _ = other.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+                        }
+                        other
+                    }
+                    None => {
+                        let model = json!({"model": "probe/none"});
+                        talk_with(&engines, &engine, &folder, "§later bitte", model)
+                    }
+                };
+                let gave_up = other.events.await.unwrap();
+                // The view then lets go of its engine.
+                asks(&engines, &engine, "engine.stop", Value::Null).await;
+                let events = own.events.await.unwrap();
+                let file = work.join(format!("{end}.txt"));
+                if gave_up.last().unwrap()["ok"] == true || file.exists() {
+                    wrong.push(format!(
+                        "{end}: the other turn did not give up in time: {gave_up:?}"
+                    ));
+                }
+                if !until(&engines, || file.exists()).await {
+                    wrong.push(format!(
+                        "{end}: the neighbour's command was ended with the other turn: {:?}",
+                        events.last()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                asks(&engines, &engine, "engine.stop", Value::Null).await;
+                engines.tidy().await;
+            }
+
+            // A look at a conversation does not replace an engine that is slow to answer.
+            let events = talk(&engines, &engine, &folder, "§stall bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            let spec =
+                Spec::of(&json!({"engine": engine, "policy": {}}), &Texts::default()).unwrap();
+            let running = engines.get(&spec, &Texts::default()).await.unwrap();
+            let pid = running.pid().to_string();
+            let signal = |name: &str| {
+                std::process::Command::new("kill")
+                    .args([name, &pid])
+                    .status()
+                    .unwrap();
+            };
+            signal("-STOP");
+            let resume = pid.clone();
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = std::process::Command::new("kill")
+                    .args(["-CONT", &resume])
+                    .status();
+            });
+            let looked = asks(&engines, &engine, "engine.conversation", session).await;
+            let file = work.join("stall.txt");
+            if !until(&engines, || file.exists()).await || looked["background"] != true {
+                wrong.push(format!("a look ended the work of a slow engine: {looked}"));
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            asks(&engines, &engine, "engine.stop", Value::Null).await;
+            engines.tidy().await;
+
+            // A view that closes during its turn, alone in its engine: the engine ends with it.
+            let first = talk(&engines, &engine, &folder, "§later bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&first);
+            let own = json!({"session": session});
+            let closing = talk_with(&engines, &engine, &folder, "§closing bitte", own);
+            asked_for(&asked, "§closing").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            closing.events.abort();
+            drop(closing.cancel);
+            asks(&engines, &engine, "engine.stop", session).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            engines.tidy().await;
+            if engines.current(&spec).is_some() {
+                wrong.push("the engine of a view closed during its turn stayed".into());
+                asks(&engines, &engine, "engine.stop", Value::Null).await;
+                engines.tidy().await;
+            }
+
+            // A command the person stopped with its turn is not told as lost.
+            let mut stopping = talk(&engines, &engine, &folder, "§stopbg bitte");
+            asked_for(&asked, "§stopbg").await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = stopping.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+            let events = stopping.events.await.unwrap();
+            asks(&engines, &engine, "engine.stop", Value::Null).await;
+            engines.tidy().await;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let opened = asks(
+                &engines,
+                &engine,
+                "engine.conversation",
+                session_of(&events),
+            )
+            .await;
+            if work.join("stopbg.txt").exists() || opened["status"] != "Bereit" {
+                wrong.push(format!("a stopped command: {}", opened["status"]));
+            }
+
+            // A command that was lost with its service is told, until the conversation goes on.
+            let events = talk(&engines, &engine, &folder, "§restart bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            engines.shutdown().await;
+            let opened = asks(&engines, &engine, "engine.conversation", session.clone()).await;
+            if opened["status"] != notice
+                || opened["busy"] != false
+                || opened["background"] != false
+            {
+                wrong.push(format!("lost work is not told: {}", opened["status"]));
+            }
+            let next = json!({"session": session});
+            talk_with(&engines, &engine, &folder, "§later bitte", next)
+                .events
+                .await
+                .unwrap();
+            let opened = asks(&engines, &engine, "engine.conversation", session).await;
+            if opened["status"] != "Bereit" {
+                wrong.push(format!(
+                    "lost work is told after the conversation went on: {}",
+                    opened["status"]
+                ));
+            }
+
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        });
+    }
+
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
+    fn a_real_engine_keeps_what_outlives_a_turn() {
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        if !crate::engine::valid_v2(std::path::Path::new(&program)) {
+            return;
+        }
+        local(async move {
+            let (folder, work, engine, engines, asked) = real_engine(&program).await;
+            let t = Texts::default();
+            let mut wrong = Vec::new();
+            let mut expect = |held: bool, what: String| {
+                if !held {
+                    wrong.push(what);
+                }
+            };
+            let ask = |op: &'static str, session: Value| {
+                let request = json!({"engine": engine, "policy": {}, "session": session});
+                let engines = engines.clone();
+                let t = t.clone();
+                async move { once(&engines, op, &request, &t).await }
+            };
+
+            // A subagent works on after the main answer: the turn lasts until its result is told.
+            let events = talk(&engines, &engine, &folder, "§delegate bitte")
+                .events
+                .await
+                .unwrap();
+            let end = events.last().unwrap();
+            println!("delegate: {end}");
+            expect(
+                end["answer"] == "ANTWORT §delegate\n\nANTWORT Weckung",
+                format!("the turn ended before its subagent: {end}"),
+            );
+            expect(
+                work.join("eins.txt").exists(),
+                "the subagent's file is missing at the end".into(),
+            );
+            expect(
+                end["background"] != true,
+                format!("nothing runs any more: {end}"),
+            );
+
+            // A command in the background ends the turn and is told as running; its engine stays,
+            // also after a long rest, and the conversation shows what it was woken for.
+            let events = talk(&engines, &engine, &folder, "§command bitte")
+                .events
+                .await
+                .unwrap();
+            let end = events.last().unwrap();
+            println!("command: {end}");
+            expect(
+                end["ok"] == true && end["background"] == true,
+                format!("a command that still runs is not told: {end}"),
+            );
+            let session = session_of(&events);
+            let spec = Spec::of(&json!({"engine": engine, "policy": {}}), &t).unwrap();
+            let running = engines.get(&spec, &t).await.unwrap();
+            running.rest();
+            engines.tidy().await;
+            let kept = engines.get(&spec, &t).await.unwrap();
+            expect(
+                Rc::ptr_eq(&running, &kept),
+                "the engine ended under its running command".into(),
+            );
+            let mut opened = Value::Null;
+            for _ in 0..150 {
+                opened = ask("engine.conversation", session.clone()).await;
+                if opened["busy"] == false
+                    && opened["messages"].to_string().contains("ANTWORT Weckung")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            expect(
+                work.join("zwei.txt").exists()
+                    && opened["messages"].to_string().contains("ANTWORT Weckung"),
+                format!("the command's result is not in the conversation: {opened}"),
+            );
+            expect(
+                opened["background"] != true,
+                "nothing runs any more, yet the conversation says so".into(),
+            );
+
+            // Stop ends what the conversation started, although the engine goes on for another one.
+            let mut holder = talk(&engines, &engine, &folder, "§holder bitte");
+            asked_for(&asked, "§holder").await;
+            let mut stopped = talk(&engines, &engine, &folder, "§stopped bitte");
+            asked_for(&asked, "§child-two").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // A turn that already ended takes no cancel; the check below says so.
+            let _ = stopped.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+            let events = stopped.events.await.unwrap();
+            let end = events.last().unwrap();
+            expect(end["cancelled"] == true, format!("not cancelled: {end}"));
+            engines.tidy().await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            expect(
+                !work.join("drei.txt").exists(),
+                "the stopped subagent worked on".into(),
+            );
+            let opened = ask("engine.conversation", session_of(&events)).await;
+            expect(
+                opened["busy"] == false
+                    && !opened["messages"].to_string().contains("ANTWORT Weckung"),
+                format!("the stopped conversation went on: {opened}"),
+            );
+
+            // The same for a command that outlived its turn and is stopped from the conversation.
+            let mut keeper = talk(&engines, &engine, &folder, "§keeper bitte");
+            asked_for(&asked, "§keeper").await;
+            let events = talk(&engines, &engine, &folder, "§dropped bitte")
+                .events
+                .await
+                .unwrap();
+            ask("engine.stop", session_of(&events)).await;
+            engines.tidy().await;
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            expect(
+                !work.join("vier.txt").exists(),
+                "the command of the stopped conversation worked on".into(),
+            );
+
+            for talk in [&mut holder, &mut keeper] {
+                talk.cancel
+                    .write_all(b"{\"op\":\"cancel\"}\n")
+                    .await
+                    .unwrap();
+            }
+            holder.events.await.unwrap();
+            keeper.events.await.unwrap();
+
+            // An engine ended under a running command keeps listing it; the next one runs nothing.
+            engines.tidy().await;
+            let events = talk(&engines, &engine, &folder, "§dropped once more")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            ask("engine.stop", Value::Null).await;
+            engines.tidy().await;
+            let opened = ask("engine.conversation", session).await;
+            expect(
+                opened["busy"] == false && opened["background"] == false,
+                format!("work of an ended engine is told as running: {opened}"),
+            );
+            let next = engines.get(&spec, &t).await.unwrap();
+            next.rest();
+            engines.tidy().await;
+            expect(
+                !Rc::ptr_eq(&next, &engines.get(&spec, &t).await.unwrap()),
+                "work of an ended engine keeps the next one for ever".into(),
+            );
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        });
+    }
+
+    /// The view's engine as it looks after another processing was chosen, and after another folder.
+    fn elsewhere(folder: &std::path::Path, engine: &Value) -> (Value, Value) {
+        let mut processing = engine.clone();
+        processing["env"]["PROBE_PROCESSING"] = json!("local");
+        let mut directory = engine.clone();
+        let other = folder.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        directory["directory"] = json!(other);
+        (processing, directory)
+    }
+
+    fn spec(engine: &Value) -> Spec {
+        Spec::of(&json!({"engine": engine, "policy": {}}), &Texts::default()).unwrap()
+    }
+
+    async fn runs(engine: &Engine) -> usize {
+        engine.jobs(None).await.unwrap().len()
+    }
+
+    /// Until nothing runs in the engine any more.
+    async fn emptied(engine: &Engine) -> bool {
+        for _ in 0..50 {
+            if runs(engine).await == 0 {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        false
+    }
+
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
+    fn a_real_engine_reaches_background_work_wherever_it_runs() {
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        if !crate::engine::valid_v2(std::path::Path::new(&program)) {
+            return;
+        }
+        local(async move {
+            let t = Texts::default();
+            let notice = "Die Hintergrundarbeit wurde unterbrochen, ihr Ergebnis fehlt.";
+            let mut wrong = Vec::new();
+
+            // A command of another processing or folder is looked at and stopped where it runs.
+            let (folder, _, engine, engines, _) = real_engine(&program).await;
+            let (processing, directory) = elsewhere(&folder, &engine);
+            let older = engines.get(&spec(&directory), &t).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let events = talk(&engines, &engine, &folder, "§restart bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            let own = engines.current(&spec(&engine)).unwrap();
+            if runs(&own).await == 0 || runs(&older).await != 0 {
+                wrong.push(format!(
+                    "restart: it runs in {} of its engine and {} of an older one",
+                    runs(&own).await,
+                    runs(&older).await
+                ));
+            }
+            let seen = asks(
+                &engines,
+                &processing,
+                "engine.conversation",
+                session.clone(),
+            )
+            .await;
+            if seen["background"] != true || seen["status"] != BACKGROUND {
+                wrong.push(format!("restart: not seen from another processing: {seen}"));
+            }
+            asks(&engines, &processing, "engine.stop", session.clone()).await;
+            if !emptied(&own).await {
+                wrong.push("restart: stop did not reach it".into());
+            }
+            engines.tidy().await;
+            let seen = asks(&engines, &engine, "engine.conversation", session.clone()).await;
+            if seen["background"] != false || seen["status"] != "Bereit" {
+                wrong.push(format!("restart: what she stopped is told as {seen}"));
+            }
+            older.rest();
+            engines.tidy().await;
+            if engines.current(&spec(&directory)).is_some() {
+                wrong.push("restart: the older idle engine does not end".into());
+            }
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+
+            // An agent counts in the engine that runs it, in no older one that lists it too.
+            let (folder, _, engine, engines, asked) = real_engine(&program).await;
+            let (_, directory) = elsewhere(&folder, &engine);
+            let older = engines.get(&spec(&directory), &t).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut delegating = talk(&engines, &engine, &folder, "§agent-back bitte");
+            asked_for(&asked, "§child-back").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let own = engines.current(&spec(&engine)).unwrap();
+            let listed = older.client.jobs(None).await.unwrap();
+            let counted = (runs(&own).await, runs(&older).await);
+            if listed.is_empty() || counted != (1, 0) {
+                wrong.push(format!("agent: counted {counted:?} of {listed:?}"));
+            }
+            let _ = delegating.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+            delegating.events.await.unwrap();
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+
+            // A view that left the conversation for another folder ends its command as it closes,
+            // and tells of it when the conversation is opened again.
+            let (folder, work, engine, engines, _) = real_engine(&program).await;
+            let (_, directory) = elsewhere(&folder, &engine);
+            let events = talk(&engines, &engine, &folder, "§brief bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            let request = json!({"engine": directory, "policy": {}, "session": session.clone(),
+                "closing": true, "left": true});
+            once(&engines, "engine.stop", &request, &t).await;
+            engines.tidy().await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if work.join("brief.txt").exists() {
+                wrong.push("closing: the command went on unseen".into());
+            }
+            let seen = asks(&engines, &engine, "engine.conversation", session.clone()).await;
+            if seen["status"] != notice {
+                wrong.push(format!("closing: not told: {seen}"));
+            }
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+
+            // A command whose engine ended holds no other engine, older as it may be.
+            let (folder, _, engine, engines, _) = real_engine(&program).await;
+            let (processing, _) = elsewhere(&folder, &engine);
+            let older = engines.get(&spec(&processing), &t).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let events = talk(&engines, &engine, &folder, "§restart bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            engines.stop(&spec(&engine));
+            engines.tidy().await;
+            let next = talk_with(
+                &engines,
+                &processing,
+                &folder,
+                "§later bitte",
+                json!({"session": session.clone()}),
+            )
+            .events
+            .await
+            .unwrap();
+            let end = next.last().unwrap();
+            let seen = asks(
+                &engines,
+                &processing,
+                "engine.conversation",
+                session.clone(),
+            )
+            .await;
+            if end["ok"] != true || end["background"] == true || seen["background"] != false {
+                wrong.push(format!("dead: still said to run: {end} {seen}"));
+            }
+            older.rest();
+            engines.tidy().await;
+            if engines.current(&spec(&processing)).is_some() {
+                wrong.push("dead: the older engine does not end".into());
+            }
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+
+            // A turn stopped beside a neighbour's turn says what ran before still runs.
+            let (folder, work, engine, engines, asked) = real_engine(&program).await;
+            let events = talk(&engines, &engine, &folder, "§restart bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            let mut neighbour = talk(&engines, &engine, &folder, "§holder bitte");
+            asked_for(&asked, "§holder").await;
+            let mut own = talk_with(
+                &engines,
+                &engine,
+                &folder,
+                "§keeper bitte",
+                json!({"session": session.clone()}),
+            );
+            asked_for(&asked, "§keeper").await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let _ = own.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+            let end = own.events.await.unwrap().pop().unwrap();
+            if end["cancelled"] != true || end["background"] != true {
+                wrong.push(format!("neighbour: the stopped turn says {end}"));
+            }
+            asks(&engines, &engine, "engine.stop", session.clone()).await;
+            let running = engines.current(&spec(&engine)).unwrap();
+            if !emptied(&running).await || work.join("restart.txt").exists() {
+                wrong.push("neighbour: stop did not end the earlier command".into());
+            }
+            let _ = neighbour.cancel.write_all(b"{\"op\":\"cancel\"}\n").await;
+            neighbour.events.await.unwrap();
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        });
+    }
+
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
+    fn a_real_engine_goes_on_for_another_view() {
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        if !crate::engine::valid_v2(std::path::Path::new(&program)) {
+            return;
+        }
+        local(async move {
+            let t = Texts::default();
+            let mut wrong = Vec::new();
+
+            // A view closes that has the conversation open, or left it earlier, while another view's
+            // turn runs in it: the turn and the command from before it go on.
+            for left in [false, true] {
+                let (folder, _, engine, engines, asked) = real_engine(&program).await;
+                let events = talk(&engines, &engine, &folder, "§restart bitte")
+                    .events
+                    .await
+                    .unwrap();
+                let session = session_of(&events);
+                let own = engines.current(&spec(&engine)).unwrap();
+                let command = own.jobs(None).await.unwrap()[0]["id"].clone();
+                let Talk { cancel, mut events } = talk_with(
+                    &engines,
+                    &engine,
+                    &folder,
+                    "§keeper bitte",
+                    json!({"session": session.clone()}),
+                );
+                asked_for(&asked, "§keeper").await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let closing = |left: bool| {
+                    json!({"engine": engine.clone(), "policy": {}, "session": session.clone(),
+                        "closing": true, "left": left})
+                };
+                once(&engines, "engine.stop", &closing(left), &t).await;
+                if let Ok(events) = tokio::time::timeout(Duration::from_secs(4), &mut events).await
+                {
+                    let end = events.unwrap().pop();
+                    wrong.push(format!("left {left}: the other view's turn ended: {end:?}"));
+                }
+                let jobs = own.jobs(None).await.unwrap_or_default();
+                if !jobs.iter().any(|job| job["id"] == command) {
+                    wrong.push(format!("left {left}: the earlier command ended"));
+                }
+
+                // That view closes in the middle of its turn, which does not keep itself.
+                drop(cancel);
+                once(&engines, "engine.stop", &closing(false), &t).await;
+                if !events.is_finished() {
+                    let _ = tokio::time::timeout(Duration::from_secs(10), &mut events).await;
+                }
+                engines.tidy().await;
+                let seen = asks(&engines, &engine, "engine.conversation", session.clone()).await;
+                if seen["busy"] != false || seen["background"] != false {
+                    wrong.push(format!("left {left}: something goes on unseen: {seen}"));
+                }
+                if seen["status"] == "Bereit" && seen["reply_error"].is_null() {
+                    wrong.push(format!("left {left}: the interruption is not told: {seen}"));
+                }
+                engines.shutdown().await;
+                let _ = std::fs::remove_dir_all(&folder);
+            }
+
+            // An engine that hangs holds up no turn, look or stop of a conversation in another.
+            let (folder, _, engine, engines, _) = real_engine(&program).await;
+            let (_, directory) = elsewhere(&folder, &engine);
+            let older = engines.get(&spec(&directory), &t).await.unwrap();
+            let events = talk(&engines, &engine, &folder, "§later bitte")
+                .events
+                .await
+                .unwrap();
+            let session = session_of(&events);
+            let signal = |name: &str| {
+                let kill = format!("kill -{name} {}", older.pid());
+                let sent = std::process::Command::new("/bin/sh")
+                    .args(["-c", &kill])
+                    .status();
+                assert!(sent.unwrap().success());
+            };
+            signal("STOP");
+            let since = Instant::now();
+            let extra = json!({"session": session.clone()});
+            let again = talk_with(&engines, &engine, &folder, "§later bitte", extra);
+            let end = again.events.await.unwrap().pop().unwrap();
+            let turn = since.elapsed();
+            let seen = asks(&engines, &engine, "engine.conversation", session.clone()).await;
+            let look = since.elapsed();
+            asks(&engines, &engine, "engine.stop", session.clone()).await;
+            let stop = since.elapsed();
+            signal("CONT");
+            if stop > Duration::from_secs(20) {
+                wrong.push(format!(
+                    "held up: turn {turn:?}, look {look:?}, stop {stop:?}"
+                ));
+            }
+            if end["ok"] != true || end["background"] == true || seen["status"] != "Bereit" {
+                wrong.push(format!("a hanging engine is taken for work: {end} {seen}"));
+            }
+            engines.shutdown().await;
+            let _ = std::fs::remove_dir_all(&folder);
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         });
     }
 }

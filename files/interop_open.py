@@ -10,15 +10,26 @@ from interop_data import APPS, Registry, TOKEN, validate_ref
 from lumen_i18n import tr
 
 
-def launch(app,args=(),root=None):
+def launch(app,args=(),root=None,extra=None):
     if app not in APPS | {'chat'}:raise ValueError(tr('Unbekannte Lumen-Anwendung.'))
     folder=Path(__file__).resolve().parent
     command=[sys.executable,str(folder/('app.py' if app=='files' else 'tools_app.py'))]
     if app!='files':command.append(app)
     command.extend(str(arg) for arg in args)
-    env=dict(os.environ)
+    env=dict(os.environ,**(extra or {}))
     if root is not None:env['LUMEN_TOOLS_DATA']=str(root)
     subprocess.Popen(command,env=env,start_new_session=True,stdin=subprocess.DEVNULL)
+
+
+def share_in_chat(text='',paths=()):
+    """„In Chat teilen …“: opens the chat window, or uses the open one, on the question where this goes. Only the words
+    and the places of the files are handed over; nothing is copied, stored or sent."""
+    value=json.dumps(dict(text=text,paths=[str(Path(path).absolute()) for path in paths]),ensure_ascii=False)
+    # The open window takes one request of this size through its socket (`tools_app.listen_window`).
+    if len(json.dumps(dict(share=value),ensure_ascii=False).encode())>65535:
+        raise ValueError(tr('Übergabe zu groß. Bitte eine kleinere Auswahl treffen.'))
+    # Not on the command line: every account of this computer can read that.
+    launch('chat',['--share'],extra=dict(LUMEN_SHARE=value))
 
 
 def open_url(url,root=None):

@@ -101,9 +101,11 @@ def main():
     destination=parser.add_mutually_exclusive_group()
     destination.add_argument('--handoff')
     destination.add_argument('--ref')
+    destination.add_argument('--share',action='store_true')  # what goes there is in LUMEN_SHARE (`interop_open`)
     args=parser.parse_args()
+    if args.share and args.tool!='chat': parser.error('--share requires Chat & Meet')
     if pilot is not None:
-        if args.path or args.clipboard or args.section or args.area or args.handoff or args.ref:
+        if args.path or args.clipboard or args.section or args.area or args.handoff or args.ref or args.share:
             parser.error('Only an empty private Compose text window may be opened.')
         from server_app_window import run_text_pilot
         return run_text_pilot(create_app(),pilot)
@@ -132,7 +134,7 @@ def main():
         if args.path or args.clipboard or args.area:
             parser.error(tr('Diese Lumen-App verwendet Serverinhalte. Dateien über Lumen Files übergeben.'))
         from server_notes_app import run
-        activation={'handoff':args.handoff} if args.handoff else {'reference':args.ref} if args.ref else ({'mode':'radio'} if args.tool=='radio' else {})
+        activation={'share':os.environ.pop('LUMEN_SHARE','')} if args.share else {'handoff':args.handoff} if args.handoff else {'reference':args.ref} if args.ref else ({'mode':'radio'} if args.tool=='radio' else {})
         return run(create_app(),activation,kind=kind)
     if args.path and args.tool not in ('reader','wissen','translate'):parser.error(tr('Dateien können nur an Reader, Notes oder Compose übergeben werden.'))
     if args.area and args.tool != 'wissen': parser.error(tr('Der Bereich ist nur für Lumen Notes verfügbar.'))

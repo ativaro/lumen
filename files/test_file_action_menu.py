@@ -1,4 +1,5 @@
 """Run with QT_QPA_PLATFORM=offscreen LUMEN_LANGUAGE=de python -m unittest test_file_action_menu."""
+import json
 import os
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QMenu, QToolButton,
 from app import Window, create_app
 from file_action_menu import ActionMenu, ActionSearch, entries
 from file_spaces import SHELF
+from interop_open import share_in_chat
 from lumen_i18n import tr,language
 
 
@@ -74,6 +76,24 @@ class FileActionMenuTest(unittest.TestCase):
         self.assertEqual(self.names(background), {tr('Hier einfügen'), tr('Neuer Ordner'), tr('Letzte Lumen-Dateiaktion rückgängig …')})
         self.window.current_location=str(self.root)
         self.assertIn(tr('Eigenschaften …'),self.names(self.window.build_context_menu([])))
+
+    def test_share_into_chat_is_offered_for_local_files_only_and_hands_over_their_places(self):
+        title = tr('In Chat teilen …')
+        pdf = self.root / 'Plan.pdf'; pdf.write_bytes(b'%PDF')
+        photo = self.root / 'Foto #1.jpg'; photo.write_bytes(b'x')
+        with patch('interop_open.launch') as started:
+            for paths in ([str(pdf)], [str(pdf), str(photo)]):
+                menu = self.window.build_context_menu(paths)
+                next(a for a, _ in entries(menu) if a.text() == title).trigger()
+                self.assertEqual(started.call_args.args, ('chat', ['--share']))  # nothing of hers on the command line
+                self.assertEqual(json.loads(started.call_args.kwargs['extra']['LUMEN_SHARE']), dict(text='', paths=paths))
+        for paths in ([str(self.folder)], [str(pdf), str(self.folder)]):
+            self.assertNotIn(title, self.names(self.window.build_context_menu(paths)))
+        self.window.drive.entries['drive://synthetic'] = ('file', dict(name='Plan.pdf', can_write=True))
+        self.assertNotIn(title, self.names(self.window.build_context_menu(['drive://synthetic'])))
+        with patch('interop_open.launch') as started, self.assertRaises(ValueError):
+            share_in_chat('x' * 70000)
+        started.assert_not_called()
 
     def test_single_local_photo_opens_wallpaper_preview(self):
         photo = self.root / 'Foto #1.JPEG'

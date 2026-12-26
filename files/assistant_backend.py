@@ -109,8 +109,10 @@ class OpenCodeBackend(QObject):
         # A caller's own engine; otherwise the service runs one for this view's profile.
         self.server_url, self.password = server_url, password or secrets.token_urlsafe(32)
         self.generation = 0
-        self.session = self.message_id = self.pending_persona = ''
+        self.session = self.message_id = self.pending_persona = self.told_error = ''
         self.busy = self.polling = self.proposal = self.auto_approve = self.stopping = False
+        self.background = False  # something of the conversation still runs, although nothing answers
+        self.left = set()  # conversations this view left while something of them still ran
         self.permissions, self.questions, self.permission_replies = [], [], set()
         self.messages = []
         self.channels, self.turn, self.used, self.reachable = set(), None, False, False
@@ -119,6 +121,8 @@ class OpenCodeBackend(QObject):
         self.presentation_enabled = self.rich_results_enabled = self.project_research = False
         self.selected_model = ''
         self.model_setup_required = None
+        # The latest answer of the service says that Lumen Updater has to install the engine first.
+        self.engine_setup_required = False
         # The service keeps this view's learning queue under this name (`memory.learn`).
         self.view, self.learning = secrets.token_hex(8), set()
         self.memory_context = dict(version=1,message_id='',session_id='',phase='idle',sources=[],retrieval={})
@@ -126,8 +130,8 @@ class OpenCodeBackend(QObject):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.poll)
 
-    def set_busy(self, value):
-        self.busy = value
+    def set_busy(self, value, background=False):
+        self.busy, self.background = value, background
         self.busyChanged.emit(value)
 
     def engine(self):
@@ -145,6 +149,7 @@ class OpenCodeBackend(QObject):
                     texts=lumen_service.texts(), **values)
 
     def note(self, answer):
+        self.engine_setup_required = bool(answer.get('engine_setup_required'))
         facts = answer.get('engine')
         if isinstance(facts, dict):
             self.engine_facts = facts
@@ -227,7 +232,10 @@ class OpenCodeBackend(QObject):
         self.generation += 1
         self.timer.stop()
         self.polling = False
-        self.session = self.message_id = ''
+        if self.background and self.session: self.left.add(self.session)
+        else: self.left.discard(self.session)
+        self.session = self.message_id = self.told_error = ''
+        if self.background: self.set_busy(False)
         self.memory_context = dict(version=1, message_id='', session_id='', phase='idle', server_stamp='',
                                    server_connection='', sources=[], retrieval={})
         self.memoryContextChanged.emit(self.memory_context)
@@ -263,11 +271,17 @@ class OpenCodeBackend(QObject):
         """The conversation as it stands, while no turn of this view runs."""
         if self.turn or self.polling or not self.session:
             return
-        self.polling = True
+        self.polling, asked = True, self.message_id
         def done(answer):
             self.polling = False
-            self.conversation(answer)
-        self.ask('engine.conversation', done, session=self.session)
+            # A turn began meanwhile: it tells of the conversation now, and a failed look does not end it.
+            if asked == self.message_id: self.conversation(answer)
+        def lost(message):
+            # A look ends nothing, also not what it looks at: say why it failed and look again.
+            self.polling = False
+            if asked == self.message_id:
+                self.statusChanged.emit(message); self.timer.start(3000)
+        self.ask('engine.conversation', done, lost, session=self.session)
 
     def conversation(self, answer):
         self.messages = answer['messages']
@@ -276,10 +290,15 @@ class OpenCodeBackend(QObject):
         if answer['busy']:
             self.set_busy(True); self.statusChanged.emit(answer['status']); self.timer.start(1000)
         else:
-            self.set_busy(False)
-            if answer.get('reply_error'):
-                self.statusChanged.emit(tr('Antwort nicht abgeschlossen')); self.failed.emit(answer['reply_error'])
+            self.set_busy(False, bool(answer.get('background')))
+            error = answer.get('reply_error') or ''
+            if error:
+                self.statusChanged.emit(tr('Antwort nicht abgeschlossen'))
+                if error != self.told_error: self.failed.emit(error)
             else: self.statusChanged.emit(answer['status'])
+            self.told_error = error
+            # Something of this conversation still runs in the background: its result arrives by itself.
+            if self.background: self.timer.start(3000)
 
     def show_requests(self, permissions, questions):
         self.permissions, self.questions = permissions, questions
@@ -359,14 +378,17 @@ class OpenCodeBackend(QObject):
         elif kind == 'status': self.statusChanged.emit(self.wait_text(event.get('wait')) or event['text'])
         elif kind == 'end':
             self.turn = None; channel.close(); self.note(event)
-            if event.get('cancelled'): self.stopped(); return
+            if event.get('cancelled'): self.stopped(background=bool(event.get('background'))); return
             if event.get('model_setup_required'):
                 self.model_setup_required = True
             if 'failed' in event and not event.get('provider'):
-                self.fail(event['failed'], reset_conversation=bool(event.get('reset'))); return
-            self.set_busy(False)
+                self.fail(event['failed'], reset_conversation=bool(event.get('reset')),
+                          background=bool(event.get('background'))); return
+            self.set_busy(False, bool(event.get('background')))
             self.permissions, self.questions = [], []
             self.statusChanged.emit(event['status'])
+            self.told_error = event.get('failed', '')
+            if self.background: self.timer.start(3000)
             if 'failed' in event:
                 failed = '\n'.join(filter(None, (event['failed'], self.wait_text(event.get('wait')))))
                 self.failed.emit(failed); self.completed.emit(False, failed); return
@@ -434,22 +456,28 @@ class OpenCodeBackend(QObject):
             self.turn.send({'op': 'cancel'})
             self.statusChanged.emit(tr('Wird abgebrochen …'))
         else:
-            self.stopped()
+            # No turn of this view: the service ends what the conversation still does.
+            self.stopped(self.session)
 
-    def stopped(self):
-        self.release()
-        self.set_busy(False)
+    def stopped(self, session='', background=False):
+        # What ran before goes on: the view keeps looking and can stop it, so its engine stays.
+        if not background: self.release(session)
+        self.set_busy(False, background)
+        if background: self.timer.start(3000)
         self.permissions, self.questions = [], []
         self.requestsChanged.emit([], [])
         self.statusChanged.emit(tr('Abgebrochen'))
         self.completed.emit(False, 'Abgebrochen')
 
-    def fail(self, message, reset_conversation=False):
+    def fail(self, message, reset_conversation=False, background=False):
         self.timer.stop()
         self.polling = False
-        # The engine of a failed turn is not used again.
-        self.shutdown()
-        self.set_busy(False)
+        # The engine of a failed turn is not used again (the service keeps it for other turns in it),
+        # unless what ran before goes on in it.
+        self.detach()
+        if not background: self.release()
+        self.set_busy(False, background)
+        if background: self.timer.start(3000)
         self.permissions, self.questions = [], []
         self.requestsChanged.emit([], [])
         if reset_conversation:
@@ -459,15 +487,26 @@ class OpenCodeBackend(QObject):
         self.statusChanged.emit(tr('Anfrage fehlgeschlagen'))
         self.completed.emit(False, message)
 
-    def release(self):
-        """Ends this view's engine in the service; a turn of another view keeps it until it ends."""
-        if self.used and not self.server_url:
+    def release(self, session='', closing=False, left=False):
+        """Ends this view's engine in the service; a turn of another view keeps it until it ends. What the
+        named conversation still does ends with it, in whichever engine. `closing`: the view goes and
+        nobody said stop; where another view's turn runs, all goes on. `left`: a conversation the view already
+        left; its own engine stays."""
+        if (self.used or left) and not self.server_url:
             self.used = False
-            try: lumen_service.ask(dict(self.payload('engine.stop')), timeout=2)
+            try: lumen_service.ask(dict(self.payload('engine.stop', session=session, closing=closing, left=left)), timeout=2)
             except (OSError, ValueError): pass
             self.used = False
 
     def shutdown(self):
+        """The view closes: what its conversations still do in the background ends with it."""
+        self.detach()
+        self.release(self.session, closing=True)
+        for session in self.left - {self.session}: self.release(session, closing=True, left=True)
+        self.left.clear()
+
+    def detach(self):
+        """Closes this view's connections and timer. Its engine, and what runs in it, stay."""
         self.end_learning()
         self.generation += 1
         self.permission_replies.clear()
@@ -477,5 +516,4 @@ class OpenCodeBackend(QObject):
             channel.close()
         self.channels.clear()
         self.turn = None
-        self.release()
         self.reachable = False

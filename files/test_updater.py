@@ -245,6 +245,24 @@ class UpdaterTest(unittest.TestCase):
         self.assertFalse(any(row['pending'] for row in plan['rows'] if not row['optional']))
         self.assertTrue(self.events[-2]['message'])
 
+    def test_an_update_ordered_from_the_server_brings_a_new_engine_along(self):
+        import lumen_connect
+        helper=self.root/'updater_data.py';ordered=self.root/'ordered.json'
+        helper.write_text(f"import json,sys\nopen({str(ordered)!r},'w').write(json.dumps(sys.argv[1:]))\n")
+        with patch.object(lumen_connect,'__file__',str(self.root/'lumen_connect.py')):
+            lumen_connect.management_result(dict(operation='update-apply',revision=self.revision))
+        self.assertEqual(json.loads(ordered.read_text()),['apply','--revision',self.revision])
+        real_run=updater.run;ran=[]
+        def run(args,**kwargs):
+            if args[0]=='git':return real_run(args,**kwargs)
+            ran.append(args[-1]);return ''
+        with patch.object(updater,'run',side_effect=run),patch.object(updater,'install_bundle') as install, \
+                patch('lumen_service.engine_package',return_value={'repair':False}):
+            updater.check();self.assertTrue(updater.apply(self.revision,[]))
+            self.assertEqual(ran,['engine'])
+            updater.check();self.assertTrue(updater.apply(self.revision,[]))  # the same engine: Lumen alone
+            self.assertEqual(ran,['engine']);self.assertEqual(install.call_count,2)
+
     def test_failed_bundle_stops_dependencies_and_never_marks_success(self):
         updater.check()
         with patch.object(updater,'install_bundle',side_effect=RuntimeError('test failure')):
@@ -324,6 +342,17 @@ class UpdaterTest(unittest.TestCase):
                 result=next(item for item in updater.check()['rows'] if item['id']=='engine')
                 self.assertTrue(result['pending'])
             self.assertEqual(history.read_bytes(),b'history')
+
+    def test_a_new_engine_pin_marks_the_engine_while_the_installed_service_still_accepts_the_old_one(self):
+        pin=self.repo/'native/service/src/engine.rs';pin.parent.mkdir(parents=True);pin.write_text('// pin 1\n')
+        self.git('add','.');self.git('commit','-m','Synthetic pin')
+        old=updater.data_root()/'engine/2.4.6/opencode';old.parent.mkdir(parents=True);old.write_bytes(b'old')
+        def engine():return next(row for row in updater.check()['rows'] if row['id']=='engine')
+        with patch.object(updater,'component_definitions',DISCOVER), patch('lumen_service.engine_package',return_value={'repair':False}):
+            updater.save_json(updater.state_root()/'components.json',{'engine':engine()['fingerprint']})
+            self.assertFalse(engine()['pending'])
+            pin.write_text('// pin 2\n');self.git('commit','-am','Synthetic next pin')
+            self.assertTrue(engine()['pending'])
 
     def test_optional_components_follow_installed_files(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(updater,'data_root',return_value=Path(tmp)),patch.object(updater.shutil,'which',return_value=None):

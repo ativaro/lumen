@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -23,6 +23,8 @@ const LOG: usize = 8000;
 /// tool output.
 const ANSWER: usize = 16 * 1024 * 1024;
 const IDLE: Duration = Duration::from_secs(600);
+/// How long an engine may take to say what runs in it: one that hangs holds nobody else up.
+pub const LOOK: Duration = Duration::from_secs(2);
 
 pub type Env = BTreeMap<String, String>;
 
@@ -52,6 +54,13 @@ impl Failure {
     }
     pub fn invalid() -> Self {
         Self::new(String::new())
+    }
+    /// Lumen's own engine is not installed yet; the view offers Lumen Updater.
+    fn setup(message: String) -> Self {
+        Self {
+            facts: json!({"engine_setup_required": true}),
+            ..Self::new(message)
+        }
     }
     /// The answer to the view: `{"failed": …, "reset": …}`, or `invalid_request`.
     pub fn answer(self) -> Value {
@@ -187,10 +196,10 @@ pub fn managed_v2(env: &Env) -> PathBuf {
 
 /// The archive and executable belong to the same reviewed release. Checking the
 /// package must not start an engine or replace a running desktop service.
-const V2_FILE_BYTES: u64 = 273_434_800;
-const V2_FILE_SHA256: &str = "0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971";
-const V2_ARCHIVE_BYTES: u64 = 133_727_913;
-const V2_ARCHIVE_SHA256: &str = "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9";
+const V2_FILE_BYTES: u64 = 271_288_496;
+const V2_FILE_SHA256: &str = "e92f7128630d206bd32ae5a8e9adfed106b1c97082ffdc591e742ae6a396d34f";
+const V2_ARCHIVE_BYTES: u64 = 129_773_307;
+const V2_ARCHIVE_SHA256: &str = "528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217";
 
 pub fn valid_v2(path: &Path) -> bool {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -389,11 +398,23 @@ pub fn binary(env: &Env) -> String {
     let candidate = managed_v2(env);
     if std::fs::symlink_metadata(&candidate).is_ok()
         || data_home(env).join("opencode/lumen-v2.db").is_file()
+        || had_v2(env)
     {
         return candidate.display().to_string();
     }
     // Do not launch an unrelated installation against this profile.
     managed(env).display().to_string()
+}
+
+/// Whether Lumen installed an earlier engine of the 2 series here: then the newer one is due, and
+/// the retired engine before it never takes over.
+fn had_v2(env: &Env) -> bool {
+    std::fs::read_dir(data_home(env).join("lumen/engine")).is_ok_and(|rows| {
+        rows.flatten().any(|row| {
+            row.file_name().as_encoded_bytes().starts_with(b"2.")
+                && row.path().join("opencode").is_file()
+        })
+    })
 }
 
 /// The database the engine opens: the configured one, except that the managed engine keeps away
@@ -738,6 +759,8 @@ pub struct Engine {
     pub facts: Value,
     turns: Cell<usize>,
     used: Cell<Instant>,
+    /// When its process was started, in milliseconds since the epoch.
+    since: i64,
 }
 
 impl Engine {
@@ -749,6 +772,61 @@ impl Engine {
 
     pub fn managed(&self) -> bool {
         self.stamp.is_some()
+    }
+
+    /// How many hold the engine now.
+    pub fn held(&self) -> usize {
+        self.turns.get()
+    }
+
+    /// Whether a job listed as running runs in this process. Engines of one person share their
+    /// database and list each other's work, also that of processes that have ended.
+    async fn runs(&self, job: &Value) -> bool {
+        // Nothing older than the process is its own.
+        if job["time"]["started"].as_i64() < Some(self.since) {
+            return false;
+        }
+        let text = |key: &str| job[key].as_str().unwrap_or_default();
+        // A look that fails counts as running: nothing is ended for it.
+        match job["kind"].as_str() {
+            Some("shell") => self
+                .client
+                .runs_shell(text("sessionID"), text("shellID"))
+                .await
+                .unwrap_or(true),
+            // An agent works in a session of its own, which only its process calls active.
+            Some("subagent") => self
+                .client
+                .session_status()
+                .await
+                .and_then(|answer| answer.json())
+                .map_or(true, |active| !active[text("childSessionID")].is_null()),
+            _ => true,
+        }
+    }
+
+    /// The subagents and shell commands that run in it, of one conversation or of all.
+    pub async fn jobs(&self, session: Option<&str>) -> Result<Vec<Value>, lumen_engine::Error> {
+        let mut own = Vec::new();
+        for job in self.client.jobs(session).await? {
+            if self.runs(&job).await {
+                own.push(job);
+            }
+        }
+        Ok(own)
+    }
+
+    /// Whether anything runs in it without a turn: a command or an agent in the background, or the
+    /// run the engine woke for one.
+    async fn working(&self) -> bool {
+        let client = &self.client;
+        client.is_v2()
+            && (self.jobs(None).await.is_ok_and(|jobs| !jobs.is_empty())
+                || client
+                    .session_status()
+                    .await
+                    .and_then(|answer| answer.json())
+                    .is_ok_and(|rows| rows.as_object().is_some_and(|rows| !rows.is_empty())))
     }
 
     /// Whether the engine's server binding still holds; a changed or broken pairing ends its turn.
@@ -778,6 +856,38 @@ impl Engine {
         };
         let summary = startup_summary(outcome, &self.log.borrow(), 0, Some(code));
         Some(startup_message(t, &summary))
+    }
+}
+
+#[cfg(test)]
+impl Engine {
+    /// The engine's own process.
+    pub fn pid(&self) -> u32 {
+        self.child
+            .borrow()
+            .as_ref()
+            .and_then(Child::id)
+            .unwrap_or_default()
+    }
+
+    /// As if nobody had asked for it for longer than it may rest.
+    pub fn rest(&self) {
+        self.used.set(Instant::now() - IDLE);
+    }
+
+    /// An engine around a stand-in's client, for the conversation tests of `turn.rs`.
+    pub fn stand_in(client: Client, env: Env) -> Rc<Self> {
+        Rc::new(Self {
+            client,
+            child: RefCell::new(None),
+            log: Rc::default(),
+            stamp: configuration(&env).map(|(_, stamp)| stamp),
+            env,
+            facts: Value::Null,
+            turns: Cell::new(0),
+            used: Cell::new(Instant::now()),
+            since: 0,
+        })
     }
 }
 
@@ -834,12 +944,17 @@ pub struct Engines {
     current: RefCell<HashMap<String, Rc<Engine>>>,
     /// Stopped or replaced engines that still carry a turn; reaped once it ends.
     retiring: RefCell<Vec<Rc<Engine>>>,
+    /// The conversations turns run in, each with the turn's flag that says its view is gone.
+    attended: RefCell<Vec<(String, Weak<Cell<bool>>)>>,
     plugin: String,
     starting: tokio::sync::Mutex<()>,
     /// What finished turns left to learn from, and each view's learning queue.
     pub learning: crate::learning::Learning,
     pub active_turns: crate::self_info::ActiveTurns,
 }
+
+/// The hooks only the legacy engine needs, behind the crate's in the one file it loads.
+pub(crate) const LONG_RUNS: &str = include_str!("lumen-long-runs.mjs");
 
 /// Both engine versions load the same compaction guidance from the private
 /// service directory. OpenCode 2 loads a directory with a default export.
@@ -852,8 +967,11 @@ pub fn plugin(folder: &Path) -> Result<String, String> {
         .create(&current)
         .map_err(|e| e.to_string())?;
     for (path, contents) in [
-        (folder.join("lumen-continuity.mjs"), lumen_engine::PLUGIN),
-        (current.join("index.mjs"), lumen_engine::PLUGIN_V2),
+        (
+            folder.join("lumen-continuity.mjs"),
+            format!("{}\n{LONG_RUNS}", lumen_engine::PLUGIN),
+        ),
+        (current.join("index.mjs"), lumen_engine::PLUGIN_V2.into()),
     ] {
         let partial = path.with_extension("mjs.partial");
         std::fs::write(&partial, contents).map_err(|e| e.to_string())?;
@@ -869,6 +987,7 @@ impl Engines {
         Self {
             current: RefCell::default(),
             retiring: RefCell::default(),
+            attended: RefCell::default(),
             plugin,
             starting: tokio::sync::Mutex::new(()),
             learning: crate::learning::Learning::default(),
@@ -902,6 +1021,7 @@ impl Engines {
                     facts: json!({"database": "default", "startup": {"outcome": "attached"}}),
                     turns: Cell::new(0),
                     used: Cell::new(Instant::now()),
+                    since: 0,
                 }));
             }
             Spec::Managed {
@@ -938,10 +1058,17 @@ impl Engines {
         let started = Instant::now();
         let binary = binary(view);
         let v2 = Path::new(&binary) == managed_v2(view);
-        if v2
-            && (!cfg!(all(target_os = "linux", target_arch = "x86_64"))
-                || !verify_v2(PathBuf::from(&binary)).await)
-        {
+        let missing = if v2 {
+            !verify_v2(PathBuf::from(&binary)).await
+        } else {
+            Path::new(&binary) == managed(view) && !Path::new(&binary).is_file()
+        };
+        if missing && cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            // Nothing else takes its place, and the conversations stay in their database until
+            // Lumen Updater has installed it.
+            return Err(Failure::setup(t.tr("Lumen braucht zuerst die passende KI-Engine – bitte im Lumen Updater installieren, deine Gespräche bleiben erhalten.")));
+        }
+        if missing && v2 {
             return Err(Failure::new(t.tr("Die Engine liefert keine gültigen API-Daten. Bitte im Einrichtungsassistenten die kompatible Engine einrichten.")));
         }
         let plugin = format!(
@@ -960,6 +1087,13 @@ impl Engines {
         };
         let plugins = config.entry(field).or_insert_with(|| json!([]));
         let plugins = plugins.as_array_mut().ok_or_else(invalid)?;
+        // OpenCode 2.6 caps Claude's context at 432,000 tokens; Lumen keeps the limit it had. The OpenAI
+        // caps stay on: they are what holds a ChatGPT sign-in to its window. A session the model opens by itself has no
+        // parent: nobody here would see its work or answer its questions.
+        if v2 {
+            plugins.push(json!("-opencode.provider.claude-context-caps"));
+            plugins.push(json!("-opencode.tool.cross-session"));
+        }
         if !plugins
             .iter()
             .any(|row| row == plugin.as_str() || row[0] == plugin.as_str())
@@ -1012,6 +1146,7 @@ impl Engines {
             "OPENCODE_CONFIG_CONTENT".into(),
             Value::Object(config).to_string(),
         );
+        let since = crate::turn::now_ms();
         let mut command = Command::new(&binary);
         command
             .args(["serve", "--hostname", "127.0.0.1", "--port", "0"])
@@ -1098,6 +1233,7 @@ impl Engines {
                 "startup": {"outcome": "ready", "elapsed_ms": elapsed() as u64}}),
             turns: Cell::new(0),
             used: Cell::new(Instant::now()),
+            since,
         });
         self.current
             .borrow_mut()
@@ -1116,17 +1252,59 @@ impl Engines {
         }
     }
 
-    /// Stops the engine of `spec`, if one runs.
-    pub fn stop(&self, spec: &Spec) {
-        if let Spec::Managed { key, .. } = spec {
-            let engine = self.current.borrow().get(key).cloned();
-            if let Some(engine) = engine {
-                self.retire(&engine);
-            }
+    /// The running engine of `spec`, without starting one.
+    pub fn current(&self, spec: &Spec) -> Option<Rc<Engine>> {
+        match spec {
+            Spec::Managed { key, .. } => self.current.borrow().get(key).cloned(),
+            Spec::Attached { .. } => None,
         }
     }
 
-    /// Ends retired engines without a turn and engines idle for ten minutes.
+    /// The running engine of `spec` for a request that only looks at it or answers it. It is taken
+    /// as it is: replacing one that is slow to answer would end what runs in it.
+    pub fn running(&self, spec: &Spec, t: &Texts) -> Option<Rc<Engine>> {
+        let engine = self.current(spec)?;
+        (!engine.exited() && engine.binding(t).is_ok()).then(|| {
+            engine.used.set(Instant::now());
+            engine
+        })
+    }
+
+    /// A turn begins in a conversation. It counts until it lets go of `lost`, which says that its view
+    /// is gone.
+    pub fn attend(&self, session: &str, lost: &Rc<Cell<bool>>) {
+        let mut attended = self.attended.borrow_mut();
+        attended.retain(|(_, lost)| lost.strong_count() > 0);
+        attended.push((session.to_owned(), Rc::downgrade(lost)));
+    }
+
+    /// Whether a turn runs in the conversation whose view is still there.
+    pub fn attended(&self, session: &str) -> bool {
+        let here = |lost: &Weak<Cell<bool>>| lost.upgrade().is_some_and(|lost| !lost.get());
+        let attended = self.attended.borrow();
+        attended
+            .iter()
+            .any(|(of, lost)| of == session && here(lost))
+    }
+
+    /// The engines in use, whatever a request would start today: what runs in them goes on.
+    pub fn kept(&self, t: &Texts) -> Vec<Rc<Engine>> {
+        self.current
+            .borrow()
+            .values()
+            .filter(|engine| !engine.exited() && engine.binding(t).is_ok())
+            .cloned()
+            .collect()
+    }
+
+    /// Stops the engine of `spec`, if one runs.
+    pub fn stop(&self, spec: &Spec) {
+        if let Some(engine) = self.current(spec) {
+            self.retire(&engine);
+        }
+    }
+
+    /// Ends retired engines without a turn and engines idle for ten minutes in which nothing runs.
     pub async fn tidy(&self) {
         let idle: Vec<_> = self
             .current
@@ -1136,7 +1314,13 @@ impl Engines {
             .cloned()
             .collect();
         for engine in &idle {
-            self.retire(engine);
+            // Work in the background would end unfinished; it is looked at again ten minutes on.
+            let working = tokio::time::timeout(LOOK, engine.working()).await;
+            if matches!(working, Ok(true)) {
+                engine.used.set(Instant::now());
+            } else if engine.turns.get() == 0 && engine.used.get().elapsed() >= IDLE {
+                self.retire(engine);
+            }
         }
         let done: Vec<_> = {
             let mut retiring = self.retiring.borrow_mut();
@@ -1530,6 +1714,54 @@ mod tests {
         assert_eq!(package(&env)["repair"], true);
         assert_eq!(std::fs::read(old).unwrap(), b"previous");
         assert_eq!(std::fs::read(db).unwrap(), b"previous history");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The next Desktop is there, the engine it needs is not: one sentence about what to do,
+    /// the conversations' database is left alone and no other engine starts instead.
+    #[test]
+    fn a_missing_engine_says_what_to_do_and_keeps_the_conversations() {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return;
+        }
+        let root = folder("missing");
+        let mut env = env(&root, "{}");
+        env.insert("XDG_DATA_HOME".into(), root.display().to_string());
+        let check = |env: &Env| {
+            let t = Texts::default();
+            let spec = Spec::of(&json!({"engine": {"directory": root, "env": env}}), &t)
+                .ok()
+                .unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let answer = tokio::task::LocalSet::new().block_on(&runtime, async {
+                let engines = Engines::new(String::new());
+                let failure = engines.get(&spec, &t).await.err().expect("no engine");
+                engines.shutdown().await;
+                failure.answer()
+            });
+            assert_eq!(answer["engine_setup_required"], true, "{answer}");
+            assert_eq!(answer["reset"], false);
+            assert!(answer["failed"].as_str().unwrap().contains("Lumen Updater"));
+        };
+        // Nothing installed yet.
+        check(&env);
+        // An earlier engine is installed but never used, and a retired one lies beside it.
+        for path in [root.join("lumen/engine/2.0.0/opencode"), managed(&env)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "#!/bin/sh\n: > \"$HOME/started\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        check(&env);
+        assert!(!root.join("started").exists(), "no other engine starts");
+        // With its conversations.
+        let db = root.join("opencode/lumen-v2.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"conversations").unwrap();
+        check(&env);
+        assert_eq!(std::fs::read(&db).unwrap(), b"conversations");
         std::fs::remove_dir_all(root).unwrap();
     }
 

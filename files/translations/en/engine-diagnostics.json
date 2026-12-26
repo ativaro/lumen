@@ -7,5 +7,6 @@
   "Lumen verwendet eine eigene Gesprächsdatenbank, weil die bisherige Datenbank inkompatibel ist. Die bisherigen Daten bleiben erhalten.": "Lumen uses a separate conversation database because the previous database is incompatible. Existing data is preserved.",
   "Unvollständige Diagnose kopiert. Bitte Lumen neu starten und erneut prüfen.": "Incomplete diagnostics copied. Please restart Lumen and check again.",
   "Diagnose konnte nicht kopiert werden. Bitte erneut versuchen.": "Diagnostics could not be copied. Please try again.",
-  "Anfrage zu groß.": "Request too large."
+  "Anfrage zu groß.": "Request too large.",
+  "Lumen braucht zuerst die passende KI-Engine – bitte im Lumen Updater installieren, deine Gespräche bleiben erhalten.": "Lumen needs the matching AI engine first – please install it in Lumen Updater; your conversations are kept."
 }

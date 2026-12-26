@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, QSocketNotifier, QTimer
 
+from desktop_backend import provider_note
 from lumen_i18n import tr
 from tool_title import tool_title
 
@@ -56,8 +57,12 @@ def source_lines(record):
 
 
 def part_steps(parts):
-    return [dict(title=part['title'], status=tr(_STATE.get(part['state'], '')),
-                 details=source_lines(part.get('quellen'))) for part in parts]
+    steps = []
+    for part in parts:
+        note = provider_note(part)
+        status = 'Wartet auf den Anbieter' if note and part['state'] == 'queued' else _STATE.get(part['state'], '')
+        steps.append(dict(title=part['title'], status=tr(status), details=[note] * bool(note) + source_lines(part.get('quellen'))))
+    return steps
 
 
 class ConversationPipe(QObject):

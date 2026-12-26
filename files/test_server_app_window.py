@@ -1024,7 +1024,8 @@ class WindowTest(PrivateHostFixture):
         def close_during_chunk():
             if not self.upload_started.is_set() or close_seen:return
             jobs=[j for j in window.findChildren(QThread) if j.isRunning()]
-            for job in jobs:job.finished.connect(lambda:order.append('job'))
+            # Noted in the job's own thread: a queued note is lost when the window frees the finished job first.
+            for job in jobs:job.finished.connect(lambda:order.append('job'),Qt.ConnectionType.DirectConnection)
             window.close()
             close_seen.append((len(jobs),window._disposed,shiboken6.isValid(page),shiboken6.isValid(profile)))
             self.release_upload.set()
@@ -1461,6 +1462,87 @@ class WindowTest(PrivateHostFixture):
         ticket,state=lumen_connect.request_seated(self.config,'/bridge/apps/session-ticket',dict(app='compose',challenge='c'*64),timeout=10)
         self.assertEqual((state,len(ticket['ticket'])),('used',43))
         self.assertEqual(self.ticket_bearers,['Bearer '+SEAT_KEY])
+
+
+    # What `useDesktopShare` of the Server's page does (web/src/app-routes.ts), with what arrived kept for the test.
+    SHARE_HOOK="""window.__lumenOpenReference=()=>false;window.got=[];let armed;
+        window.__lumenShare=(text,files)=>{
+          if(armed)removeEventListener('keydown',armed,true);
+          if(!files){got.push({text,files:[]});return true}
+          const input=document.createElement('input');input.type='file';input.multiple=true;
+          input.onchange=async()=>got.push({text,files:await Promise.all([...input.files].map(async f=>[f.name,f.size,(await f.text()).slice(0,12)]))});
+          armed=e=>{if(e.key!=='F24')return;e.preventDefault();removeEventListener('keydown',armed,true);input.click()};
+          addEventListener('keydown',armed,true);return true};true"""
+
+    def share_window(self):
+        window=self.import_window(drive=False,pilot=True,app='chat')
+        self.wait(lambda:window.view.isVisible())
+        return window
+
+    def test_share_into_chat_hands_the_picked_files_to_the_open_window_and_sends_nothing(self):
+        from server_notes_handoffs import Requests
+        window=self.share_window();requests=Requests(window)
+        # A window that just opened: the page's hook is not there yet, what was handed over waits for it.
+        requests.activate({'share':json.dumps(dict(text='früh',paths=[]))});QTest.qWait(700)
+        self.assertEqual(len(requests.pending),1)
+        self.js(window,self.SHARE_HOOK)
+        self.wait(lambda:not requests.pending)
+        self.assertEqual(self.js(window,'got.splice(0).map(value=>value.text).join()'),'früh')
+        plan=self.import_root/'Plan.pdf';plan.write_bytes(b'%PDF one')
+        photo=self.import_root/'Dach Foto.jpg';photo.write_bytes(b'j'*3000)
+        # A draft with the cursor in it: the key that opens the chooser writes nothing there.
+        self.js(window,"const d=document.querySelector('#translation-text');d.value='Mein Entwurf';d.focus();true")
+        loads=[];window.page.loadingChanged.connect(lambda info:loads.append(info.status().name))
+        before=window.view.url().toString();calls=len(self.calls)
+        answer='Die Antwort\nmit „Zeilen“, \'Anführung\' und </script> \u2028'
+        for text,paths in (('',[plan]),('',[plan,photo]),(answer,[])):
+            requests.activate({'share':json.dumps(dict(text=text,paths=[str(path) for path in paths]))})
+        self.wait(lambda:self.js(window,'got.length')==3 and not requests.pending)
+        got=sorted(json.loads(self.js(window,'JSON.stringify(got)')),key=lambda value:len(value['files']))
+        one=['Plan.pdf',8,'%PDF one']
+        self.assertEqual(got,[dict(text=answer,files=[]),dict(text='',files=[one]),
+                              dict(text='',files=[one,['Dach Foto.jpg',3000,'j'*12]])])
+        self.assertEqual((loads,window.view.url().toString(),window._offered),([],before,None))
+        self.assertEqual(self.js(window,"document.querySelector('#translation-text').value"),'Mein Entwurf')
+        self.assertEqual([call for call in self.calls[calls:] if call['method']!='GET'],[])
+        # „+“ afterwards asks her again, as before.
+        with patch('server_audio_permissions.choose',return_value=[]) as dialog:
+            window.page.chooseFiles(QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple,[],[])
+        dialog.assert_called_once()
+
+    def test_share_into_chat_with_an_older_server_says_so_and_waits_for_a_page_that_still_starts(self):
+        from server_notes_handoffs import Requests
+        window=self.share_window();answers=[]
+        window.share_in('x',[],answers.append);self.wait(lambda:len(answers)==1)  # neither hook: the page still starts
+        self.js(window,'window.__lumenOpenReference=()=>false;true')  # an older Server: the first hook only
+        window.share_in('x',[],answers.append);self.wait(lambda:len(answers)==2)
+        self.assertEqual(answers,[None,False])
+        requests=Requests(window)
+        with patch.object(QMessageBox,'warning') as warned:
+            requests.activate({'share':json.dumps(dict(text='x',paths=[]))})
+            self.wait(lambda:warned.called and not requests.pending)
+            QTest.qWait(500)
+        warned.assert_called_once()
+        self.assertIn('Lumen Server',warned.call_args.args[2])
+
+    def test_share_into_chat_keeps_nothing_for_a_later_chooser_and_a_locked_window_says_so(self):
+        from server_notes_handoffs import Requests
+        window=self.share_window();plan=self.import_root/'Plan.pdf';plan.write_bytes(b'%PDF one');answers=[]
+        self.js(window,'window.__lumenShare=()=>true;true')  # takes it and opens no chooser
+        window.share_in('',[str(plan)],answers.append);self.wait(lambda:bool(answers))
+        self.assertEqual((answers,window._offered),([None],None))
+        window.share_in('',[str(plan)],answers.append);self.wait(lambda:window._offered is not None)
+        window.block('offline')
+        self.assertIsNone(window._offered)
+        window.share_in('',[str(plan)],answers.append)
+        self.wait(lambda:len(answers)==3)
+        self.assertEqual(answers,[None,None,None])
+        requests=Requests(window)
+        requests.activate({'share':json.dumps(dict(text='',paths=[str(plan)]))})
+        requests.pending[0]=(requests.pending[0][0],0)  # its time is over
+        with patch.object(QMessageBox,'warning') as warned:requests.next()
+        self.assertFalse(requests.pending)
+        self.assertIn('Serververbindung',warned.call_args.args[2])
 
 
 if __name__=='__main__':unittest.main()

@@ -19,7 +19,7 @@ pub use v2::{SessionSnapshot, TRANSFER_LIMIT, V2_VERSION};
 
 /// The OpenCode release this code is written against.
 pub const VERSION: &str = "1.18.34";
-/// The plugin both sides load into every engine: what long conversations need from its hooks.
+/// The plugin both sides load into every engine: guidance for a compaction.
 pub const PLUGIN: &str = include_str!("lumen-continuity.mjs");
 pub const PLUGIN_V2: &str = include_str!("lumen-continuity-v2.mjs");
 

@@ -2,6 +2,7 @@ import sys
 import json
 import os
 import tempfile
+from types import SimpleNamespace
 import threading
 import time
 import unittest
@@ -193,6 +194,33 @@ class AssistantTest(unittest.TestCase):
                 self.assertEqual(foreign.read_bytes(), before)
             finally:
                 backend.shutdown(); backend.deleteLater()
+
+    def test_a_missing_engine_offers_the_updater_and_keeps_the_question(self):
+        from assistant import ChatPanel
+        from studio_chat import StudioChat
+        from PySide6.QtCore import QSettings
+        for kind in (ChatPanel, StudioChat):
+            with self.subTest(kind.__name__), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                    'XDG_DATA_HOME': tmp, 'XDG_CONFIG_HOME': tmp+'/config', 'LUMEN_OPENCODE_BIN': ''}):
+                history = Path(tmp)/'opencode/lumen-v2.db'
+                history.parent.mkdir(); history.write_bytes(b'conversations')
+                panel = kind(tmp, settings=QSettings(tmp+'/assistant.ini', QSettings.IniFormat))
+                try:
+                    panel.resize(700, 800); panel.show()
+                    self.assertTrue(panel.engine_setup.isHidden())
+                    panel.submit('Was war gestern?')
+                    self.wait(lambda: not panel.error.isHidden())
+                    self.assertIn('Lumen Updater', panel.error.text())
+                    self.assertTrue(panel.engine_setup.isVisible())
+                    self.assertEqual(panel.composer.toPlainText(), 'Was war gestern?')
+                    with patch('lumen_apps.launch') as launch:
+                        panel.engine_setup.click()
+                    launch.assert_called_once_with('updater')
+                    panel.error.hide()
+                    self.assertTrue(panel.engine_setup.isHidden())
+                    self.assertEqual(history.read_bytes(), b'conversations')
+                finally:
+                    panel.backend.shutdown(); panel.close(); panel.deleteLater()
 
     def test_setup_from_pdf_conversation_preserves_attachment_and_question(self):
         from assistant import ChatPanel
@@ -676,6 +704,120 @@ class AssistantTest(unittest.TestCase):
                 backend.set_auto_approve(True)
                 self.assertEqual(asks, [])
                 self.assertEqual(shown[-1], ([], []))
+            finally:
+                backend.shutdown()
+
+    def test_background_work_is_watched_and_stopped_with_its_conversation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = OpenCodeBackend(tmp)
+            asks, failures, released = [], [], []
+            backend.begin = lambda turn: None
+            backend.ask = lambda op, done=None, error=None, **values: asks.append((done, error))
+            backend.release = lambda session='', **how: released.append(session)
+            backend.failed.connect(failures.append)
+            idle = dict(messages=[], permissions=[], questions=[], busy=False, status='Bereit', background=True,
+                        reply_error='Anbieter')
+            try:
+                backend.session = 'ses_lumen'
+                # Nothing answers any more, yet something runs: the view looks again without being busy.
+                backend.conversation(idle)
+                backend.conversation(idle)
+                self.assertFalse(backend.busy)
+                self.assertTrue(backend.timer.isActive())
+                self.assertEqual(failures, ['Anbieter'])
+                # An answer to a look from before a new turn says nothing about that turn.
+                backend.poll()
+                backend.selected_model = 'test/model'
+                backend.send('Weiter')
+                done, error = asks[-1]
+                done(dict(idle, messages=[{'info': {'id': 'msg_old'}, 'parts': []}]))
+                error('Die Engine antwortet nicht.')
+                self.assertTrue(backend.busy)
+                self.assertEqual((backend.messages, failures), ([], ['Anbieter']))
+                # Woken by the engine the view is busy without a turn: Stop names the conversation.
+                backend.stop()
+                self.assertEqual(released, ['ses_lumen'])
+                self.assertFalse(backend.busy)
+                # And so it does while only a command in the background runs.
+                backend.conversation(idle)
+                backend.stop()
+                self.assertEqual(released, ['ses_lumen', 'ses_lumen'])
+                self.assertFalse(backend.background or backend.timer.isActive())
+                backend.conversation(dict(idle, background=False, reply_error=None))
+                self.assertFalse(backend.timer.isActive())
+            finally:
+                backend.shutdown()
+
+    def test_a_woken_conversation_leaves_its_finished_task_alone(self):
+        from lumen_tracking import TaskTracker
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = OpenCodeBackend(tmp)
+            backend.begin = lambda turn: None
+            backend.ask = lambda *args, **kwargs: None
+            backend.release = lambda session='', **how: None
+            tracker = TaskTracker(backend)
+            try:
+                backend.selected_model = 'test/model'
+                backend.send('Rechne lange')
+                backend.set_busy(False); backend.completed.emit(True, 'Läuft im Hintergrund.')
+                woken = dict(messages=[], permissions=[], questions=[], busy=True, status='Lumen arbeitet …')
+                backend.conversation(woken); backend.conversation(woken)
+                self.assertEqual(tracker.store.task(tracker.task_id)['status'], 'completed')
+                tracker.interrupt()
+                self.assertEqual(tracker.store.task(tracker.task_id)['status'], 'completed')
+            finally:
+                backend.shutdown()
+
+    def test_a_failed_look_ends_nothing_and_closing_names_the_conversation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = OpenCodeBackend(tmp)
+            looks, failures, released, statuses = [], [], [], []
+            backend.ask = lambda op, done=None, error=None, **values: looks.append(error or backend.fail)
+            backend.release = lambda session='', **how: released.append(session)
+            backend.failed.connect(failures.append); backend.statusChanged.connect(statuses.append)
+            running = dict(messages=[], permissions=[], questions=[], busy=False, status='Bereit', background=True)
+            try:
+                backend.session = 'ses_lumen'
+                for busy in (False, True):  # busy: the engine woke the conversation
+                    backend.conversation(dict(running, busy=busy)); backend.timer.stop()
+                    backend.poll(); looks[-1]('Die Engine antwortet nicht.')
+                    self.assertEqual((failures, released, backend.busy), ([], [], busy))
+                    self.assertTrue(backend.timer.isActive())
+                    self.assertEqual(statuses[-1], 'Die Engine antwortet nicht.')
+                # A failed turn names no conversation to end; closing the view ends what its conversation does.
+                backend.fail('Zeitlimit')
+                self.assertEqual(released, [''])
+                backend.shutdown()
+                self.assertEqual(released, ['', 'ses_lumen'])
+            finally:
+                backend.shutdown()
+
+    def test_what_still_runs_outlives_a_stop_and_ends_with_its_view(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('lumen_service.ask') as service:
+            backend = OpenCodeBackend(tmp)
+            backend.ask = lambda *args, **kwargs: None
+            try:
+                # A turn stopped or failed beside earlier work: the view keeps it and its stop button.
+                backend.session = 'ses_a'
+                backend.stopped(background=True)
+                self.assertTrue(backend.background and backend.timer.isActive())
+                backend.turn = SimpleNamespace(close=lambda: None)
+                backend.turn_event(backend.turn, dict(event='end', cancelled=True, background=True))
+                self.assertTrue(backend.background and backend.timer.isActive())
+                backend.fail('Zeitlimit', background=True)
+                self.assertTrue(backend.background and backend.timer.isActive())
+                service.assert_not_called()
+                # Left for another conversation, it still ends with the view, as the current one does.
+                backend.new_conversation()
+                backend.session, backend.used = 'ses_b', True
+                backend.shutdown()
+                asked = [call.args[0] for call in service.call_args_list]
+                self.assertEqual([(a['op'], a['session'], a['closing'], a['left']) for a in asked],
+                                 [('engine.stop', 'ses_b', True, False), ('engine.stop', 'ses_a', True, True)])
+                # Opened again and left with nothing running any more, nothing of it is left to end.
+                backend.left.add('ses_a'); backend.session = 'ses_a'
+                backend.new_conversation()
+                self.assertEqual(backend.left, set())
             finally:
                 backend.shutdown()
 

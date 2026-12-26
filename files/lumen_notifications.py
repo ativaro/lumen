@@ -226,7 +226,8 @@ def snapshot(path=None, wake=True):
             row["source"] = "Lumen Notes"
     new = [row for row in rows if not row["read"] and not row["archived"] and not row["resolved"] and row["snoozed"] <= time.time()]
     # A chat can have several notices (what is new in it, being named in it, each call of it): `chat_unread` is the number
-    # of chats they belong to, the number on the icon of Lumen Chat & Meet. A target is `chat:<account>/<chat>/<place>`.
+    # of chats they belong to, the number on the icon of Lumen Chat & Meet where the Server does not count the messages.
+    # A target is `chat:<account>/<chat>/<place>`.
     chats = {row["target"].rsplit("/", 1)[0] for row in new if row["target"].startswith("chat:")}
     return {"items": rows, "unread": len(new), "chat_unread": len(chats)}
 

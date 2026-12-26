@@ -100,6 +100,14 @@ class ChatCountTest(unittest.TestCase):
         self.run_sync(changed=True)
         self.assertEqual((snapshot(self.path, wake=False)["chat_unread"], self.announced[-1]), (1, 1))
 
+    def test_the_number_is_the_messages_where_the_server_counts_them(self):
+        self.rows[:] = [chat(1), chat(2)]
+        for number in (7, 0):
+            with patch("notification_sync.snapshot", side_effect=AssertionError("the Server's number holds")):
+                notification_sync.synchronize(CONFIG, PROFILE, lambda *args: {**self.server(*args), "chat_unread": number},
+                                              self.path, announce=self.announced.append)
+        self.assertEqual(self.announced, [7, 0])
+
     def test_the_number_is_announced_after_every_synchronization(self):
         self.rows[:] = [chat(1), chat(2), notice(3, {})]
         notification_sync.synchronize(CONFIG, PROFILE, lambda *_, **__: {"items": [], "next": None}, self.path,

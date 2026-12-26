@@ -356,7 +356,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def test_answer_actions_belong_to_latest_answer_card(self):
         self.run_qt6("""
 import tempfile
-from PySide6.QtCore import Qt, QPointF
+from PySide6.QtCore import Qt, QPointF, QMetaObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from search_controller import SearchController
@@ -380,7 +380,10 @@ with tempfile.TemporaryDirectory() as tmp:
   QTest.mouseClick(w,Qt.LeftButton,Qt.NoModifier,point);QTest.qWait(10)
   assert app.clipboard().text()=='Current answer' and copy.property('copied')
   c.backend.busy=True;c.backend.busyChanged.emit(True);QTest.qWait(10);assert not visible('answerActions')
-  c.backend.busy=False;c.backend.busyChanged.emit(False)
+  c.backend.set_busy(False);QTest.qWait(10);assert not visible('stopBackground')
+  # What runs on after the answer is told there and can be stopped there.
+  c.backend.set_busy(False,True);QTest.qWait(10);stop=visible('stopBackground');assert len(stop)==1
+  QMetaObject.invokeMethod(stop[0],'click');QTest.qWait(10);assert not visible('stopBackground') and not c.backend.background
   for theme in ('atelier','glass','graphite','midnight'):
    c.settings.setValue('appearance',theme);c.reload_settings();w.setWidth(620);QTest.qWait(30)
    for button in visible('copyAnswer')+visible('saveAnswer')+visible('rememberAnswer'):

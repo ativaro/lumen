@@ -61,8 +61,8 @@ class SetupTest(unittest.TestCase):
         import tarfile
         from lumen_service import engine_package
         from setup_diagnostics import version_text
-        self.assertEqual(version_text('opencode v2.4.6\n'), '2.4.6')
-        self.assertEqual(version_text('opencode v2.4.6 private'), 'unavailable')
+        self.assertEqual(version_text('opencode v2.6.7\n'), '2.6.7')
+        self.assertEqual(version_text('opencode v2.6.7 private'), 'unavailable')
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'XDG_DATA_HOME':tmp, 'LUMEN_OPENCODE_BIN':''}):
             root = Path(tmp)
             old = root/'lumen/engine/1.18.34/opencode'

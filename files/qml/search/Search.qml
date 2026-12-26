@@ -419,8 +419,9 @@ ApplicationWindow {
                             }
                             Repeater { model: window.controller.questions; QuestionCard { required property var modelData; controller: window.controller; request: modelData; Layout.fillWidth: true } }
                             RowLayout {
-                                Layout.fillWidth: true; visible: window.controller.busy
+                                Layout.fillWidth: true; visible: window.controller.busy || window.controller.background
                                 Label { text: window.controller.status; color: window.theme.muted; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                                LumenButton { objectName: "stopBackground"; visible: window.controller.background; theme: window.theme; quiet: true; text: window.controller.text("Abbrechen"); onClicked: window.controller.stop() }
                             }
                             Item { id: conversationEnd; Layout.preferredHeight: 1; Layout.fillWidth: true }
                             Item { Layout.preferredHeight: Math.max(10, conversation.availableHeight - (conversation.messageEnd - conversation.turnY) - parent.spacing); Layout.fillWidth: true }

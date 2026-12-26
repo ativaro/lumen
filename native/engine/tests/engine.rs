@@ -1039,6 +1039,32 @@ async fn v2_resolves_only_one_exact_provider_to_its_own_integration() {
 }
 
 #[tokio::test]
+async fn a_shell_command_is_asked_for_in_its_sessions_directory() {
+    let address = engine(Arc::new(|r| {
+        assert_eq!(r.method, "GET");
+        match r.target.as_str() {
+            "/api/session/ses_1" => Reply::Json(json!({"data":
+                {"id":"ses_1","location":{"directory":"/w/a b"}}})),
+            "/api/shell/sh_here?location%5Bdirectory%5D=%2Fw%2Fa%20b" => {
+                Reply::Json(json!({"data":{"id":"sh_here","status":"running"}}))
+            }
+            "/api/shell/sh_other?location%5Bdirectory%5D=%2Fw%2Fa%20b" => {
+                Reply::Raw(404, "application/json", b"{}".to_vec())
+            }
+            "/api/shell/sh_broken?location%5Bdirectory%5D=%2Fw%2Fa%20b" => {
+                Reply::Raw(500, "application/json", b"{}".to_vec())
+            }
+            _ => panic!("unexpected request {}", r.target),
+        }
+    }))
+    .await;
+    let client = client(&address).into_v2();
+    assert!(client.runs_shell("ses_1", "sh_here").await.unwrap());
+    assert!(!client.runs_shell("ses_1", "sh_other").await.unwrap());
+    assert!(client.runs_shell("ses_1", "sh_broken").await.is_err());
+}
+
+#[tokio::test]
 async fn connection_descriptors_use_only_the_public_integration_contract() {
     let address = engine(Arc::new(|r| {
         assert_eq!(r.method, "GET");

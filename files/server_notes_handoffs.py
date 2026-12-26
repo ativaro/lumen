@@ -1,5 +1,7 @@
 """Reviewed native Notes handoffs; Server owns the actual notebook and editor."""
 from collections import deque
+import json
+from pathlib import Path
 import time
 from uuid import UUID
 
@@ -12,6 +14,18 @@ from lumen_activation import present
 from lumen_i18n import tr
 from server_app_session import SessionError
 from server_note_capture import capture, collections
+
+
+def shared(value):
+    """What „In Chat teilen …“ hands to the chat window: words, and files of this computer that are still there."""
+    data=json.loads(value) if isinstance(value,str) else None
+    if (not isinstance(data,dict) or set(data)!={'text','paths'} or not isinstance(data['text'],str)
+            or not isinstance(data['paths'],list) or not (data['text'] or data['paths'])
+            or any(not isinstance(path,str) or not Path(path).is_absolute() for path in data['paths'])):
+        raise ValueError(tr('Die Übergabe ist ungültig oder noch nicht abgeschlossen.'))
+    if not all(Path(path).is_file() for path in data['paths']):
+        raise ValueError(tr('Die Quelldatei ist nicht mehr vorhanden.'))
+    return data
 
 
 class Requests(QObject):
@@ -32,6 +46,8 @@ class Requests(QObject):
             if not isinstance(value,str) or value not in (str(UUID(value)),UUID(value).hex):raise ValueError(tr('Ungültiger Auftrag.'))
         elif key=='mode' and self.window._binding.app=='audio':
             if value not in ('meeting','radio'):raise ValueError(tr('Ungültige Audioansicht.'))
+        elif key=='share' and self.window._binding.app=='chat':
+            shared(value)
         elif key!='handoff' or self.window._binding.app not in ('notes','projects','audio') or not isinstance(value,str) or not TOKEN.fullmatch(value):
             raise ValueError(tr('Ungültige Notizübergabe.'))
         self.pending.append((dict(request),time.monotonic()+30))
@@ -51,8 +67,17 @@ class Requests(QObject):
         if self.busy or not w._loaded or not w._live or not w.session.usable or w._worker is not None:return
         self.busy=True;self.serial+=1;serial=self.serial
         try:
+            if 'share' in request:
+                data=shared(request['share'])
+                def handed(accepted):
+                    if self.serial!=serial:return
+                    self.busy=False
+                    if accepted is None:return
+                    self.pending.popleft()
+                    if not accepted:QMessageBox.warning(w,w._app_title,tr('Dein Server nimmt „In Chat teilen“ noch nicht an. Aktualisiere den Lumen Server.'))
+                w.share_in(data['text'],data['paths'],handed)
+                return
             if 'mode' in request:
-                import json
                 value=json.dumps(request['mode'])
                 from server_app_window import QWebEngineScript
                 def selected(accepted):

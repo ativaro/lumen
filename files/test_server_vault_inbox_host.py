@@ -357,6 +357,83 @@ class VaultInboxHostTest(PrivateHostFixture):
         self.assertEqual(window.page.lifecycleState(), QWebEnginePage.LifecycleState.Discarded)
         self.assertFalse(window._loaded)
 
+    def test_a_page_that_hangs_does_not_keep_its_window_open(self):
+        hangs = 'Die Seite antwortet nicht. Fenster trotzdem schließen? Nicht gesendete Eingaben können verloren gehen.'
+        for meeting in (False, True):
+            window = self.import_window(drive=False, pilot=True, app='chat')
+            window._meeting = meeting
+            window.page.runJavaScript('setTimeout(()=>{for(;;){}},0)');QTest.qWait(300)
+            asked, answers = [], [QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes]
+
+            def ask(parent, title, prompt, *rest):
+                asked.append(prompt);return answers.pop(0)
+            with patch.object(QMessageBox, 'question', side_effect=ask):
+                # She waits: the window stays as it was. She closes it again: it goes, and asks only once.
+                window.close();self.wait(lambda: asked)
+                self.assertFalse(window._disposed or window._closing or window._leaving)
+                window.close();self.wait(lambda: window._disposed)
+            self.assertEqual(asked, [hangs]*2)
+        # It goes on after all while she is asked: her answer counts, not the page's.
+        window = self.import_window(drive=False, pilot=True, app='chat')
+        window.page.runJavaScript('setTimeout(()=>{const end=Date.now()+5000;while(Date.now()<end){}},0)');QTest.qWait(300)
+        asked = []
+
+        def ask(parent, title, prompt, *rest):
+            asked.append(prompt)
+            QTest.qWait(4000 if prompt == hangs else 0)
+            return QMessageBox.StandardButton.Yes if len(asked) == 2 else QMessageBox.StandardButton.Cancel
+        with patch.object(QMessageBox, 'question', side_effect=ask):
+            window.close();self.wait(lambda: asked and not window._closing)
+            self.assertFalse(window._disposed)
+            # She closes a page that hangs, then keeps the window for what she typed: it is read again the next time.
+            window.session.remember_draft('Noch nicht gesendet')
+            window.page.runJavaScript('setTimeout(()=>{const end=Date.now()+4500;while(Date.now()<end){}},0)');QTest.qWait(300)
+            window.close();self.wait(lambda: len(asked) == 3 and not window._closing)
+        self.assertEqual((asked[0], asked[1], asked[2] == hangs), (hangs, hangs, False))
+        self.assertFalse(window._disposed or window._hangs)
+
+    def test_closing_the_chat_window_asks_before_it_leaves_a_meeting(self):
+        inside = '<div class="ch-page" data-meeting="on"><button class="mt-leave"></button></div>'
+        asked, button = [], QMessageBox.StandardButton
+
+        def opened(page):
+            window = self.import_window(drive=False, pilot=True, app='chat')
+            window._meeting = True  # as since the page first reached the meeting's service
+            self.js(window, 'document.body.innerHTML=' + json.dumps(page))
+            asked.clear()
+            return window
+
+        def answer(value, meanwhile=lambda: None):
+            def ask(parent, title, prompt, *rest):
+                asked.append(prompt);meanwhile();return value
+            return patch.object(QMessageBox, 'question', side_effect=ask)
+
+        window = opened(inside)
+        with answer(button.Cancel):
+            window.close();window.close()
+            self.wait(lambda: asked and not window._leaving)
+        self.assertEqual(asked, ['Dabei verlässt du die Besprechung. Trotzdem weiter?'])
+        self.assertFalse(window._disposed or window._closing)
+        self.assertTrue(window._meeting and window._live)
+        # Her access ends while the question stands: the meeting is dropped, whatever she answers.
+        with answer(button.Cancel, lambda: window.block('revoked')):
+            window.close();self.wait(lambda: len(asked) == 2 and not window._leaving)
+        self.assertEqual(window.page.lifecycleState(), QWebEnginePage.LifecycleState.Discarded)
+        window.close();self.wait(lambda: window._disposed)
+        self.assertEqual(len(asked), 2)
+        # A yes counts once, also while a check of the session is under way.
+        window = opened(inside)
+        with answer(button.Yes):
+            window.verify();window.close();self.wait(lambda: window._disposed)
+        self.assertEqual(len(asked), 1)
+        # At the entrance, and once she left, there is nothing to ask.
+        for page in ('<div class="ch-page" data-meeting="on"><div class="mt-before"></div></div>',
+                     '<div class="ch-page" data-meeting="on"><div class="mt-after"></div></div>'):
+            window = opened(page)
+            with answer(button.Cancel):
+                window.close();self.wait(lambda: window._disposed)
+            self.assertEqual(asked, [], page)
+
     def test_chat_keeps_unsent_text_once_the_meeting_was_left(self):
         window = self.import_window(drive=False, pilot=True, app='chat')
 

@@ -10,8 +10,8 @@ import json
 import time
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, QDateTime, QFileSystemWatcher, Signal, QLockFile, Slot, QSettings
-from PySide6.QtGui import QAction, QPalette
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, QDateTime, QEvent, QFileSystemWatcher, Signal, QLockFile, Slot, QSettings
+from PySide6.QtGui import QAction, QKeyEvent, QPalette
 from PySide6.QtNetwork import QNetworkCookie, QSslCertificate
 from PySide6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QLabel, QPushButton, QStackedWidget, QMessageBox
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
@@ -26,6 +26,7 @@ DEFAULT_SIZES = {'code': (1531, 1410), 'audio': (1400, 1399),
                  'projects': (1866, 1159), 'notes': (1658, 1015)}
 # How often an open window reads its session, and how often a locked one tries again on its own.
 POLL_MS, RETRY_MS = 2000, 5000
+HANGS_MS = 3000  # a page asked before its window closes that says nothing for so long hangs
 
 try:
     from PySide6.QtWebEngineCore import (QWebEnginePage, QWebEngineProfile, QWebEngineProfileBuilder,
@@ -89,6 +90,8 @@ NOTES_DRAFT_SCRIPT = '''(() => {
 NOTES_DRAFT_READ = "window.__lumenCaptureNotesDraft?.(); window.__lumenNotesDraft ?? ''"
 # The page of Chat & Meet says that no meeting is open, or that this one was left.
 MEETING_OVER = "!!document.querySelector('.ch-page:not([data-meeting]), .mt-after')"
+# She is in one, not at its entrance: the button for leaving is there.
+MEETING_ON = "!!document.querySelector('.mt-leave')"
 
 
 def _desktop_theme():
@@ -280,6 +283,8 @@ if WEBENGINE:
 
         def createWindow(self, kind):return None
         def chooseFiles(self, mode, old, types):
+            offered,self.window._offered=self.window._offered,None
+            if offered:return offered  # the chooser `share_in` asked the page to open
             if self.window._binding.app not in ('audio','vault','inbox','photos','chat'):return []
             from server_audio_permissions import choose
             return choose(self.window,mode)
@@ -295,13 +300,14 @@ class ServerAppWindow(QMainWindow):
         self._app_name = APP_NAMES.get(session.binding.app,('Lumen Compose',None))[0]  # what scripts and tests call it
         self._app_title = tr(self._app_name)
         self._binding=session.binding;self._bound_profile=None;self._profile_cookie=None
-        self._live = self._loaded = self._disposed = self._closing = False
+        self._live = self._loaded = self._disposed = self._closing = self._leaving = self._hangs = False
         self._granted = []  # what Chat & Meet was granted (microphone, camera, screen), taken back in block()
         self._meeting = False  # camera, screen or a meeting's service were used by the loaded page
         self._meeting_services = set()  # the `wss:` addresses the loaded page of Chat & Meet names
         self._generation = 0; self._worker = None; self._temporary = None
         self._opening_link=False
         self.start_url=None  # an object to open with the first load, instead of the app's start
+        self._offered=None  # the files of one „In Chat teilen“, until the page's chooser has taken them
         self._role_dialog = None
         self._role_pending = False
         self._cancelled_link=None
@@ -523,6 +529,34 @@ class ServerAppWindow(QMainWindow):
                 lambda accepted:completed(accepted if current() and type(accepted) is bool else None))
         self.verify(ready=ready,failed=lambda:completed(None))
 
+    def share_in(self, text, paths, completed):
+        """„In Chat teilen …“: the Server's own page asks where this goes, and she sends it herself. For files it opens
+        its file chooser on an F24 from here, answered with exactly these (`chooseFiles`): the page reads them from the
+        disk as with „+“, so no copy is made. `completed`: True it is there, False this Server's page cannot take it,
+        None not ready yet."""
+        page,generation=self.page,self._generation
+        def current():
+            return bool(not is_deleted(self) and not self._disposed and not self._closing and page is self.page
+                and generation==self._generation and self._live and self.session.usable)
+        # A page that is not on screen opens no chooser.
+        if not current() or self.stack.currentWidget() is not self.view or self.isMinimized():completed(None);return
+        def answered(taken):
+            if not current() or type(taken) is not bool:completed(None);return
+            if not taken or not paths:completed(taken);return
+            self._offered=list(paths);deadline=time.monotonic()+3
+            target=self.view.focusProxy() or self.view
+            for kind in (QEvent.Type.KeyPress,QEvent.Type.KeyRelease):
+                QApplication.sendEvent(target,QKeyEvent(kind,Qt.Key.Key_F24,Qt.KeyboardModifier.NoModifier))
+            def settle():
+                if current() and self._offered is None:completed(True)
+                elif current() and time.monotonic()<deadline:QTimer.singleShot(50,settle)
+                # Never left over for the next „+“.
+                else:self._offered=None;completed(None)
+            settle()
+        # A page of an older Server has the first hook only: it is there, and cannot take this.
+        page.runJavaScript('window.__lumenShare ? window.__lumenShare('+json.dumps(text)+','+json.dumps(bool(paths))+')'
+            ' : window.__lumenOpenReference ? false : null',QWebEngineScript.ScriptWorldId.MainWorld,answered)
+
     # The apps `interop_open.open_url` hands a Server thing to; Photos and Files have none here.
     NATIVE_APPS=('note','projects','code','media','inbox')
 
@@ -675,7 +709,7 @@ class ServerAppWindow(QMainWindow):
     def _verified(self, worker, generation, ready=None):
         self._worker = None;worker.deleteLater()
         if self._disposed:return
-        if self._closing:self._closing=False;self.close();return
+        if self._closing:self._closing=False;self._begin_close();return
         if generation!=self._generation:return
         if not self._pilot_current():self._invalidate_pilot();return
         self.retry.setEnabled(True)
@@ -890,8 +924,8 @@ class ServerAppWindow(QMainWindow):
             if self._import_lease is lease:self._invalidate_import('cancelled')
             if self._import_close:self._import_close=False;self.close()
 
-    def _capture(self, callback):
-        if (self.page is None or not self._loaded
+    def _capture(self, callback, ask=None):
+        if (self.page is None or not self._loaded or self._hangs
                 or self.page.lifecycleState()==QWebEnginePage.LifecycleState.Frozen):callback();return
         generation = self._generation
         def captured(value):
@@ -899,7 +933,7 @@ class ServerAppWindow(QMainWindow):
             if isinstance(value,str):self.session.remember_draft(value)
             self.copy.setEnabled(bool(self.session.draft(self.session.binding)) and self._copy_allowed())
             callback()
-        self.page.runJavaScript(PRIVATE_DRAFT_READ if self._binding.app=='vault' else NOTES_DRAFT_READ if self.session.binding.app=='notes' else DRAFT_READ if self.session.binding.app=='compose' else APP_DRAFT_READ,
+        (ask or self.page.runJavaScript)(PRIVATE_DRAFT_READ if self._binding.app=='vault' else NOTES_DRAFT_READ if self.session.binding.app=='notes' else DRAFT_READ if self.session.binding.app=='compose' else APP_DRAFT_READ,
             QWebEngineScript.ScriptWorldId.ApplicationWorld,captured)
 
     def _disconnected(self):
@@ -914,6 +948,7 @@ class ServerAppWindow(QMainWindow):
         self._cancel_theme()
         self._invalidate_import('session')
         self._generation += 1;self._live = False;self.timer.stop();self.session.suspend(reason)
+        self._offered=None
         # A blocked chat window keeps no microphone or camera. A frozen page would go on recording; taking the
         # permission back ends that, without waiting for the renderer, and the next recording asks again.
         for granted in self._granted:granted.reset()
@@ -959,8 +994,52 @@ class ServerAppWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self._disposed:event.accept();return
-        self._cancel_theme()
         event.ignore()
+        if self._meeting and self._loaded and not self._closing:self._leave_meeting()
+        else:self._begin_close()
+
+    def _leave_meeting(self):
+        """A browser asks before the page of a meeting she is in goes, a window does not: asked here, with the page's
+        own sentence. Nothing is closing yet, so an access that ends meanwhile still drops the meeting at once."""
+        if self._leaving:return
+        self._leaving=True
+        def answered(on):
+            if self._disposed:return
+            stay=on is True and QMessageBox.question(self,self._app_title,tr('Dabei verlässt du die Besprechung. Trotzdem weiter?'),
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Yes
+            self._leaving=False
+            if not stay and not self._disposed:self._begin_close()
+        self._ask_page(MEETING_ON,QWebEngineScript.ScriptWorldId.ApplicationWorld,answered)
+
+    def _ask_page(self, script, world, answered):
+        """Asks the page before its window goes. One that hangs never answers and would keep the window open: after a
+        moment she decides, and a late answer changes nothing any more."""
+        waiting=[True]
+        def answer(value):
+            if waiting:waiting.clear();answered(value)
+        def silent():
+            if not waiting or is_deleted(self) or self._disposed:return
+            waiting.clear()
+            leave=QMessageBox.question(self,self._app_title,
+                tr('Die Seite antwortet nicht. Fenster trotzdem schließen? Nicht gesendete Eingaben können verloren gehen.'),
+                QMessageBox.StandardButton.Yes|QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)==QMessageBox.StandardButton.Yes
+            if is_deleted(self) or self._disposed:return
+            if leave:self._hangs=True;answered(None)
+            else:self._stay()
+        self.page.runJavaScript(script,world,answer)
+        QTimer.singleShot(HANGS_MS,silent)
+
+    def _stay(self):
+        """She keeps the window: what came up while it was closing is caught up on."""
+        self._closing=self._leaving=self._hangs=False
+        if not self._pilot_current():self._invalidate_pilot()
+        elif not self.session.usable:self.block(self.session.state)
+        else:self._queue_theme(reveal=self._live and self._loaded)
+
+    def _begin_close(self):
+        self._cancel_theme()
         if self._role_dialog is not None:
             self._role_dialog.reject()
         self._invalidate_import('closed')
@@ -982,11 +1061,7 @@ class ServerAppWindow(QMainWindow):
             if (draft or self.session.uncertain) and QMessageBox.question(self,self._app_title,prompt,
                     QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Discard:
-                self._closing=False
-                if not self._pilot_current():self._invalidate_pilot()
-                elif not self.session.usable:self.block(self.session.state)
-                else:self._queue_theme(reveal=self._live and self._loaded)
-                return
+                self._stay();return
             from window_geometry import remember
             remember(self,self._window_settings,self._geometry_key)
             self.timer.stop();self._live=False;self._generation+=1
@@ -996,7 +1071,7 @@ class ServerAppWindow(QMainWindow):
                 self.page=self.profile=self.view=None;self._loaded=False
                 view.deleteLater();page.destroyed.connect(profile.deleteLater);page.deleteLater()
             else:self._finish_close()
-        self._capture(finish)
+        self._capture(finish,self._ask_page)
 
     def _finish_close(self):
         self._cancel_theme()

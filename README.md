@@ -18,7 +18,7 @@ git clone --branch main --single-branch https://github.com/ativaro/lumen.git && 
 
 The installer builds the native components and opens a welcome screen. Choose **Open file** to read and search a local document immediately. **Set up Lumen** opens the wizard. Choose English or German, select a model if you want assistant answers, and add dictation or a reading voice if you need them. Applying the Lumen panel and theme is optional. You can keep your existing Plasma layout and open the apps from KDE's application menu. For an existing installation, use **Lumen Updater**. [Installation, updates and recovery](INSTALL.md)
 
-**Updating to OpenCode 2.4.6 on Linux x86_64?** Install Lumen and the AI engine in Lumen Updater. Check again after updating if the engine was not listed. Lumen uses a separate profile. Connect your provider in Lumen Setup if needed and start a new conversation. Older conversations remain readable. [Update and sign-in instructions](INSTALL.md#ai-engine-and-personal-settings)
+**Updating to OpenCode 2.6.7 on Linux x86_64?** Install Lumen and the AI engine in Lumen Updater. Check again after updating if the engine was not listed. Conversations held with OpenCode 2.4.6 continue. Chats from before OpenCode 2 remain readable; start a new conversation to continue. [Update and sign-in instructions](INSTALL.md#ai-engine-and-personal-settings)
 
 ## Conversations and desktop search
 

@@ -134,7 +134,9 @@ class ServerMCPBindingTest(unittest.TestCase):
         self.assertEqual(result['plugin'][0], '@example/owned@1.0.0')
         self.assertEqual(len(result['plugin']), 2)
         plugin = Path(result['plugin'][1].removeprefix('file://'))
-        self.assertEqual(plugin.read_text(), (Path(__file__).parents[1]/'native/engine/src/lumen-continuity.mjs').read_text())
+        native = Path(__file__).parents[1]/'native'
+        self.assertEqual(plugin.read_text(), '\n'.join((native/name).read_text() for name in
+            ('engine/src/lumen-continuity.mjs', 'service/src/lumen-long-runs.mjs')))
         self.assertEqual(plugin.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.config.read_bytes(), before)
         self.assertEqual(os.environ['OPENCODE_CONFIG_CONTENT'], json.dumps(original))
@@ -253,7 +255,7 @@ class ServerMCPBindingTest(unittest.TestCase):
 class PluginTest(unittest.TestCase):
     def test_long_runs_keep_each_conversations_system_text_and_get_a_context_size(self):
         # The hooks' contract; native/service runs them in a real engine (its ignored test a_real_engine_...).
-        plugin = Path(__file__).parents[1]/'native/engine/src/lumen-continuity.mjs'
+        plugin = Path(__file__).parents[1]/'native/service/src/lumen-long-runs.mjs'
         result = subprocess.run([shutil.which('node'), '--input-type=module', '-e', """
 import assert from 'node:assert/strict';
 const {LumenLongRuns} = await import(process.argv[1]);

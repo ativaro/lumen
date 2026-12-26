@@ -239,7 +239,10 @@ class StudioSurface(QWidget):
         if not self.chat.backend.busy: task = self.chat.answer_task() or task
         self.directory.setText(Path(self.chat.backend.directory).name or '/')
         self.directory.setToolTip(self.chat.backend.directory)
-        status = STATES.get(task['status'], task['status']) if task else tr('Läuft') if self.chat.backend.busy else tr('Bereit')
+        status = STATES.get(task['status'], task['status']) if task else tr('Bereit')
+        # A finished task is not shown as done while its conversation still works.
+        if (self.chat.backend.busy or self.chat.backend.background) and (not task or task['status'] == 'completed'):
+            status = tr('Läuft')
         self.status_label.setText('•  '+status)
         backend = self.chat.backend
         turn = backend.message_id or next((m.get('info', {}).get('parentID', '') for m in reversed(backend.messages)

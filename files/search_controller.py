@@ -143,6 +143,7 @@ class SearchController(QObject):
     selectedIndex = Property(int, lambda self: self._selection, notify=selectionChanged)
     conversation = Property(bool, lambda self: self._conversation, notify=stateChanged)
     busy = Property(bool, lambda self: self.backend.busy, notify=stateChanged)
+    background = Property(bool, lambda self: self.backend.background, notify=stateChanged)
     hint = Property(str, lambda self: self._hint, notify=stateChanged)
     status = Property(str, lambda self: self._status, notify=stateChanged)
     error = Property(str, lambda self: self._error, notify=stateChanged)

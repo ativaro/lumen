@@ -35,17 +35,18 @@ def _chat_account(profile):
 
 
 def synchronize(config, profile, request, path=None, announce=None):
-    """`announce` is told, after each run, the number of chats with something new (the number on the icon of Chat & Meet)."""
+    """`announce` is told, after each run, the number on the icon of Chat & Meet: the unread messages as the Server counts
+    them, or the chats with something new where it does not say."""
     global _profile
     if profile.get("notification_protocol") != 1:
         return False
     _profile = ((config["server"], config["device_id"]),
                 {key: profile[key] for key in ("user_id", "capabilities", "notification_protocol") if key in profile})
     with _lock:
-        done = _synchronize(config, profile, request, path)
+        unread = _synchronize(config, profile, request, path)
     if announce:
-        announce(snapshot(path, wake=False)["chat_unread"])
-    return done
+        announce(snapshot(path, wake=False)["chat_unread"] if unread is None else unread)
+    return True
 
 
 def live():
@@ -62,6 +63,8 @@ def changed(config, request, path=None, announce=None):
 
 
 def _synchronize(config, profile, request, path=None):
+    """The number of unread chat messages the Server named, or None."""
+    unread = None
     scope = _scope(config, profile)
     account = _chat_account(profile)
     allowed = "notifications" in profile.get("capabilities", [])
@@ -96,7 +99,7 @@ def _synchronize(config, profile, request, path=None):
             (scope, time.time()),
         ).fetchone()[0]
     if not allowed:
-        return True
+        return None
 
     def take(row):
         # One notice that cannot be read must not end the synchronization, and with it the event channel.
@@ -157,8 +160,9 @@ def _synchronize(config, profile, request, path=None):
             )
         take(remote)
     def page(after):
+        nonlocal unread
         result = request(config, "/bridge/notifications?after=" + str(after))
-        rows = result["items"]
+        rows, unread = result["items"], result.get("chat_unread")
         if not isinstance(rows, list) or len(rows) > 100:
             raise ValueError("Invalid notification page")
         for row in rows:
@@ -177,7 +181,7 @@ def _synchronize(config, profile, request, path=None):
             after = following
         with database(path) as db:
             db.execute("UPDATE bindings SET cursor=0 WHERE scope=?", (scope,))
-        return True
+        return unread
     # First what came after the newest notice known here (the Server adds those it renewed under their old number),
     # so that a change shows at once, however long the list.
     if newest:
@@ -192,7 +196,7 @@ def _synchronize(config, profile, request, path=None):
             db.execute("UPDATE bindings SET cursor=? WHERE scope=?", (cursor, scope))
         if not cursor:
             break
-    return True
+    return unread
 
 
 def push(identity, path=None):

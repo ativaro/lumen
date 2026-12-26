@@ -45,9 +45,9 @@ Select the language in **Settings → Me → Language and appearance**. Reopen a
 
 ## AI engine and personal settings
 
-**Moving to OpenCode 2.4.6 on Linux x86_64.** Save your drafts and finish running tasks. In Lumen Updater, check for updates and install Lumen and the AI engine together when both are listed. Reopen the updater and check again if the engine was missing on the first pass. Lumen verifies the download and checks the engine with an empty profile before activation. An explicit `LUMEN_OPENCODE_BIN` takes precedence over the managed engine.
+**Moving to OpenCode 2.6.7 on Linux x86_64.** Save your drafts and finish running tasks. In Lumen Updater, check for updates and install Lumen and the AI engine together when both are listed. Reopen the updater and check again if the engine was missing on the first pass. Lumen verifies the download and checks the engine with an empty profile before activation. While the engine this Lumen needs is missing, the assistant says so and offers **Open Lumen Updater**; conversations are kept. An explicit `LUMEN_OPENCODE_BIN` takes precedence over the managed engine.
 
-Lumen uses its own OpenCode 2 profile in `$XDG_DATA_HOME/opencode/lumen-v2.db` (normally `~/.local/share/opencode/lumen-v2.db`). The previous database stays in place. You can read your old chats. Start a new chat to continue with the new engine.
+Lumen uses its own OpenCode 2 profile in `$XDG_DATA_HOME/opencode/lumen-v2.db` (normally `~/.local/share/opencode/lumen-v2.db`). Conversations held with OpenCode 2.4.6 are in this database and continue. Chats from before OpenCode 2 stay in their own database: read them in history and start a new chat to continue.
 
 For browser sign-in, open **Connect a provider…** in Lumen Setup or right-click Lumen in the Start menu and select the same action. Konsole opens the OpenCode sign-in flow. Choose **Switch account…** to use another account. The equivalent commands are `lumen-setup-wizard --auth login` and `lumen-setup-wizard --auth switch`. A separate OpenCode installation can have its own account.
 

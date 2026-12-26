@@ -241,6 +241,10 @@ class ChatPanel(QWidget):
         self.error.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.error.hide()
         layout.addWidget(self.error)
+        self.engine_setup = QPushButton(tr('Lumen Updater öffnen'))
+        self.engine_setup.hide()
+        self.engine_setup.clicked.connect(self.open_updater)
+        layout.addWidget(self.engine_setup)
         self.model_setup = QPushButton(tr('KI-Anbindung einrichten …'))
         self.model_setup.setFlat(True)
         self.model_setup.hide()
@@ -253,6 +257,7 @@ class ChatPanel(QWidget):
         self.composer.setAccessibleName(tr('Nachricht an Lumen'))
         self.composer.setMaximumHeight(115)
         layout.addWidget(self.composer)
+        self.error.installEventFilter(self)  # the updater button goes with the message it belongs to
         from lumen_context import ContextTools
         self.context_tools = ContextTools(self, layout)
         bottom = QHBoxLayout()
@@ -302,6 +307,8 @@ class ChatPanel(QWidget):
         self.execution_changed()
 
     def eventFilter(self, watched, event):
+        if watched is self.error and event.type() == QEvent.HideToParent:
+            self.engine_setup.hide()
         if (watched is self.composer and event.type() == QEvent.KeyPress
                 and event.key() in (Qt.Key_Return, Qt.Key_Enter)
                 and not event.modifiers() & Qt.ShiftModifier):
@@ -439,6 +446,13 @@ class ChatPanel(QWidget):
     def show_error(self, text):
         self.error.setText(text)
         self.error.show()
+        self.engine_setup.setVisible(getattr(self.backend, 'engine_setup_required', False)
+                                     and getattr(self.backend, 'execution', 'local') == 'local')
+
+    def open_updater(self):
+        from lumen_apps import launch
+        try: launch('updater')
+        except (ValueError, OSError) as error: self.show_error(str(error))
 
     def set_busy(self, busy):
         self.send_button.setEnabled(not busy)
@@ -447,7 +461,7 @@ class ChatPanel(QWidget):
         self.sessions.setEnabled(not busy)
         self.persona.setEnabled(not busy)
         self.execution_changed()
-        self.stop.setVisible(busy)
+        self.stop.setVisible(busy or self.backend.background)
         self.progress.setVisible(bool(self.action) and busy)
         self.close_action.setEnabled(not busy)
         self.action_more.setEnabled(not busy and bool(self.last_answer))

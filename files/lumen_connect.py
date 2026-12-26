@@ -69,7 +69,7 @@ def forget_seat():
 
 
 def announce_chat(count):
-    """The number of chats with something new, on the icon of Lumen Chat & Meet in the task manager (the service sends it
+    """The number of unread chat messages, on the icon of Lumen Chat & Meet in the task manager (the service sends it
     to the session). No service, no session bus: no number, and the connector goes on."""
     try:
         lumen_service.ask({"op": "launcher.count", "app": "lumen-chat", "count": count}, timeout=2)
@@ -850,7 +850,7 @@ def management_result(data):
         revision = data.get("revision")
         if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
             raise ValueError("Missing checked revision")
-        command += ["--revision", revision, "--components", "lumen"]
+        command += ["--revision", revision]
     # Reuse the updater's lock, revision check and installation paths. No OS updates.
     with tempfile.TemporaryFile() as output:
         proc = subprocess.Popen(

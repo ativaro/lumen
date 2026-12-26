@@ -64,7 +64,7 @@ class StudioChat(ChatPanel):
         self.rich.submitted.connect(self.submit_view)
         self.rich_widget = RichWidget(self.rich, self.settings, self)
         self.transcript.box.insertWidget(self.transcript.box.count()-1, self.rich_widget)
-        root.addWidget(self.transcript, 1); root.addWidget(self.requests); root.addWidget(self.error)
+        root.addWidget(self.transcript, 1); root.addWidget(self.requests); root.addWidget(self.error); root.addWidget(self.engine_setup)
         root.addWidget(self.action_buttons); root.addWidget(self.progress)
         voice = self.context_tools.conversation
         if voice: root.addWidget(voice.indicator)
@@ -112,6 +112,12 @@ class StudioChat(ChatPanel):
                 (tr('Merk dir das'), self.remember_button), (tr('Als Dateiaktion speichern …'), self.save_file_action)]:
             action = self.output_menu.addAction(title, control.click)
             self.output_menu.aboutToShow.connect(lambda a=action, c=control: a.setEnabled(c.isEnabled() and bool(self.last_answer) and (c is not self.save_file_action or not c.isHidden())))
+        from interop_open import share_in_chat
+        def share_answer():
+            try: share_in_chat(self.last_answer)
+            except (ValueError, OSError) as error: self.show_error(str(error))
+        self.share_action = self.output_menu.addAction(tr('In Chat teilen …'), share_answer)
+        self.output_menu.aboutToShow.connect(lambda: self.share_action.setEnabled(bool(self.last_answer) and not self.backend.busy))
         from lumen_detail_routes import launch
         self.save_tool_action = self.output_menu.addAction(tr('Als Werkzeug speichern'), lambda: launch('lumen-code', ['--save-task', self.tracker.task_id]))
         self.output_menu.aboutToShow.connect(lambda: self.save_tool_action.setEnabled(bool(self.tracker.task_id) and not self.backend.busy))

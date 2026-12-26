@@ -199,7 +199,8 @@ class DesktopBackend(OpenCodeBackend):
         if target == 'server' and not self._pair():
             self.failed.emit(tr('Bitte Lumen Desktop zuerst mit einem Lumen Server verbinden.'))
             return False
-        self.shutdown()
+        # Only the place changes: what this device's conversation still runs goes on.
+        self.detach()
         self.execution = target
         self.new_conversation()
         self.sessionsChanged.emit([])

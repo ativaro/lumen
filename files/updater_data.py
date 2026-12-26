@@ -219,7 +219,8 @@ def component_definitions():
     return [
         ('qt', tr('Lumen-Oberfläche'), tr('Gemeinsame Qt-Laufzeit'), (root/'qt6-env/bin/python').is_file(), ['bin/lumen-python']),
         ('engine', tr('KI-Engine'), tr('Die für Lumen geprüfte OpenCode-Version'),
-         bool(shutil.which('opencode') or (Path.home()/'.opencode/bin/opencode').is_file() or list((root/'engine').glob('*/opencode'))), ['files/lumen_setup.py','files/assistant_backend.py']),
+         bool(shutil.which('opencode') or (Path.home()/'.opencode/bin/opencode').is_file() or list((root/'engine').glob('*/opencode'))), ['files/lumen_setup.py','files/assistant_backend.py',
+         'native/service/src/engine.rs']),  # the service pins the engine; a new pin has to mark this row
         ('dictation', tr('Diktieren'), tr('Spracherkennung und Sprechpausen'), bool(list(speech.glob('whisper-*'))), ['files/lumen_setup.py']),
         ('dictation-quality', tr('Genauere Spracherkennung'), tr('Bereits installiertes großes Sprachmodell'), bool(list(speech.glob('ggml-large*'))), ['files/lumen_setup.py']),
         ('voice', tr('Sprachausgabe'), tr('Lokale Piper-Stimme'), (speech/'piper-env/bin/python').is_file(), ['files/lumen_setup.py']),
@@ -309,7 +310,9 @@ def apply(revision, selected):
             run(['git','status','--porcelain'], cwd=source)):
         raise ValueError(tr('Die Update-Auswahl ist veraltet. Bitte erneut prüfen.'))
     rows = {row['id']:row for row in plan['rows']}
-    if not selected or not set(selected)<=rows.keys(): raise ValueError(tr('Keine gültigen Updates ausgewählt.'))
+    if not selected:  # ordered from the server: Lumen, and the engine it cannot answer without when it pins a new one
+        selected = ['lumen', 'engine'] if rows.get('engine', {}).get('pending') else ['lumen']
+    if not set(selected)<=rows.keys(): raise ValueError(tr('Keine gültigen Updates ausgewählt.'))
     if rows['lumen']['pending'] and 'lumen' not in selected and any(not rows[key]['optional'] for key in selected):
         raise ValueError(tr('Bitte Lumen zusammen mit seinen Komponenten aktualisieren.'))
     saved = read_json(state_root()/'components.json'); failures = []

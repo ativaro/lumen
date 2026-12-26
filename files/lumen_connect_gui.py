@@ -1404,11 +1404,19 @@ class ConnectionPanel(ConnectionIdentity):
             "pause_requested": t("Wird angehalten", "Pausing"),
         }
         denied = t("Für dieses Gerät nicht freigegeben.", "Not shared with this device.")
+
+        def state(row):
+            if row["state"] == "waiting_approval" and "waits_for_part" in row:  # an older server says only the state
+                return t("Wartet auf Teilaufträge", "Waiting for subtasks") if row["waits_for_part"] else t("Wartet auf Erlaubnis", "Waiting for permission")
+            if row["state"] == "queued" and row.get("engine_trace"):
+                return t("Wartet auf den Anbieter", "Waiting for the provider")
+            return states.get(row["state"], row["state"])
+
         self.sections["tasks"].setText(
             "\n\n".join(
                 row["title"]
                 + "\n"
-                + states.get(row["state"], row["state"])
+                + state(row)
                 + " · "
                 + ("Server" if row["target"] == "server" else "Desktop")
                 for row in data["tasks"]

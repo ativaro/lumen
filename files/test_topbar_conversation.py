@@ -25,14 +25,15 @@ with tempfile.TemporaryDirectory() as tmp:
     b.session = PREFIX + b.binding + '/' + task
     note = dict(kind='note', title='A', revision=2)
     file = dict(kind='file', title='B', revision=3)
-    def part(**fields):
-        return dict(id=str(uuid4()), title='Check', state='running', **fields)
+    def part(state='running', **fields):
+        return dict(id=str(uuid4()), title='Check', state=state, **fields)
     parts = [
         part(quellen=dict(auswahl=[note], verwendet=[], stand='offen', start=False)),
         part(quellen=dict(auswahl=[file], verwendet=[dict(file, nachweis='auszug')], stand='offen', start=True)),
         part(quellen=dict(auswahl=[], verwendet=[], stand='belegt', start=True)),
         part(quellen=dict(auswahl='geerbt', verwendet=[dict(kind='web', nachweis='aktion')], stand='unvollständig', start=False)),
         part(),
+        part('queued', engine_trace=dict(provider=dict(state='waiting', quote='Overloaded'))),
     ]
     def poll(state, result=''):
         row = dict(id=task, state=state, waits_for_part=state=='waiting_approval', parts=parts)
@@ -43,14 +44,16 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(b, '_run'):
             state = poll('waiting_approval')
             steps = state['steps']
-            assert len(steps) == 5, steps
-            assert [s['title'] for s in steps] == ['Check'] * 5
+            assert len(steps) == 6, steps
+            assert [s['title'] for s in steps] == ['Check'] * 6
             assert steps[0]['details'] == ['Selected · Note “A” · Version 2', 'Delivery unconfirmed']
             assert steps[1]['details'] == ['Selected · File “B” · Version 3',
                                            'Confirmed so far · File “B” · Version 3 as an excerpt in the initial context']
             assert steps[2]['details'] == ['Selected · Task text only']
             assert steps[3]['details'] == ['Selected · Same as the main task', 'Used in this run · Web search performed', 'Delivery unconfirmed']
             assert steps[4]['details'] == []
+            assert steps[5]['status'] == 'Waiting for the provider', steps[5]
+            assert len(steps[5]['details']) == 1 and 'Overloaded' in steps[5]['details'][0], steps[5]
             assert not state['permissions'] and len(state['messages']) == 1
             parts[0]['quellen'].update(verwendet=[dict(note, nachweis='start')], start=True, stand='belegt')
             parts[1]['quellen'].update(auswahl=None, verwendet=[dict(kind='file', changed=True, revision=3, nachweis='werkzeug')])

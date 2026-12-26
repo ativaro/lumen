@@ -241,6 +241,8 @@
   "Keine Verbindung zum Server. Lumen versucht es selbst weiter.": "No connection to the server. Lumen keeps trying on its own.",
   "Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.": "Discard unsaved note changes and close? Content that is already saved stays on the server.",
   "Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.": "Discard unsent entries and close? A server task may keep running.",
+  "Dabei verlässt du die Besprechung. Trotzdem weiter?": "This leaves the meeting. Continue anyway?",
+  "Die Seite antwortet nicht. Fenster trotzdem schließen? Nicht gesendete Eingaben können verloren gehen.": "The page is not responding. Close the window anyway? Input that was not sent may be lost.",
   "Die Lumen-App-Sitzung ist nicht verfügbar.": "The Lumen app session is unavailable.",
   "Datei oder Aufnahme verwerfen und schließen? Nicht gesendete Nachrichten und Entwürfe bleiben für das nächste Öffnen erhalten.": "Discard the file or recording and close? Unsent messages and drafts stay for the next time you open it.",
   "Projektordner für Lumen Code öffnen": "Open project folder for Lumen Code",
@@ -252,5 +254,6 @@
   "{0} · App-Vorschau": "{0} · App preview",
   "Pfad in der App": "Path in the app",
   "Ergebnisse werden erst nach deiner Prüfung in Lumen gespeichert.": "Results are saved in Lumen only after you have reviewed them.",
-  "Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.": "The result is ready for review in the Lumen Code window."
+  "Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.": "The result is ready for review in the Lumen Code window.",
+  "Dein Server nimmt „In Chat teilen“ noch nicht an. Aktualisiere den Lumen Server.": "Your server does not take “Share in chat” yet. Update the Lumen Server."
 }

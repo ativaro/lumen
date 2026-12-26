@@ -24,7 +24,11 @@ SERVER = 'https://synthetic.invalid:9443'
 CONFIG = dict(server=SERVER, device_id=DEVICE)
 STATUS = dict(name='Demo', capabilities=['tasks', 'system_read'], tasks=[
     dict(title='Private example', state='running', target='server'),
-    dict(title='Held example', state='waiting_approval', target='server')], memory=None, backup=None)
+    dict(title='Held example', state='waiting_approval', target='server'),
+    dict(title='Parts example', state='waiting_approval', target='server', waits_for_part=True),
+    dict(title='Asking example', state='waiting_approval', target='server', waits_for_part=False),
+    dict(title='Provider example', state='queued', target='server', waits_for_part=False,
+         engine_trace=dict(provider=dict(state='waiting')))], memory=None, backup=None)
 
 
 def settle(panel):
@@ -140,8 +144,10 @@ class ConnectionPaths(SettingsFixture):
         self.assertIn(DEVICE, view.identity.text())
         self.assertIn('Demo', view.status.text())
         self.assertIn('Private example', view.sections['tasks'].text())
-        # The route says only the state, which also stands for a wait for subtasks.
-        self.assertIn('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', view.sections['tasks'].text())
+        # An older server says only the state, which also stands for a wait for subtasks.
+        for line in ('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', 'Parts example\nWartet auf Teilaufträge · Server',
+                     'Asking example\nWartet auf Erlaubnis · Server', 'Provider example\nWartet auf den Anbieter · Server'):
+            self.assertIn(line, view.sections['tasks'].text())
         d.nav_search.setText('Private example')
         self.assertFalse(d.navigation.hits)
         d.nav_search.clear()

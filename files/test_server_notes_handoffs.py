@@ -1,4 +1,5 @@
 """Native review/selection plumbing; actual capture HTTP is tested separately."""
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -10,7 +11,7 @@ from uuid import uuid4
 from PySide6.QtWidgets import QApplication,QWidget,QMessageBox
 from interop_data import Registry
 from server_app_session import AppSession,Binding
-from server_notes_handoffs import Requests
+from server_notes_handoffs import Requests,shared
 
 
 class NotesHandoffTest(unittest.TestCase):
@@ -90,5 +91,18 @@ class NotesHandoffTest(unittest.TestCase):
         with patch.object(interop_open,'launch') as launch:
             interop_open.open_url(url)
             launch.assert_called_once_with('wissen',['--ref',url],None)
+
+    def test_share_into_chat_takes_words_and_existing_files_in_the_chat_window_only(self):
+        source=Path(self.temp.name)/'Plan.pdf';source.write_bytes(b'%PDF')
+        value=json.dumps(dict(text='',paths=[str(source)]))
+        with self.assertRaises(ValueError):self.requests.activate({'share':value})  # this is the Notes window
+        self.assertEqual(shared(value),dict(text='',paths=[str(source)]))
+        self.assertEqual(shared(json.dumps(dict(text='Antwort',paths=[])))['text'],'Antwort')
+        for bad in (dict(text='',paths=[]),dict(text='',paths=['Plan.pdf']),dict(text=1,paths=[str(source)]),
+                    dict(text='',paths=[str(source)],send=True),dict(text='',paths=str(source)),
+                    dict(text='',paths=[self.temp.name]),dict(text='',paths=[str(source)+'.missing'])):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):shared(json.dumps(bad))
+        self.assertFalse(self.requests.pending)
+
 
 if __name__=='__main__':unittest.main()

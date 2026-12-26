@@ -112,9 +112,9 @@ Every `engine.*` request names its engine and carries what only the Qt view know
 | `engine.start` | `{"engine":{"database":"lumen"\|"inherited"\|"default","binary":"…","startup":{"outcome":"ready","elapsed_ms":420}}}`; a failed start answers `failed` with `engine.startup` = `{"outcome","hint","elapsed_ms","captured_bytes","exit_code"?,"process_error"?}` (classes only, never output) |
 | `engine.call` with `method`, `path`, `body` | `{"data":…,"diagnostic":{counts only},"facts":{"opencode_endpoint"\|"anonymous_opencode":bool}}`; only `GET /config`, `/config/providers`, `/provider`, `/provider/auth`, `/mcp`, `/skill` and `PUT /auth/<provider>` pass |
 | `engine.sessions` | `{"sessions":[…]}`: this directory's Lumen conversations of the current server binding |
-| `engine.conversation` with `session` | `{"messages":[…],"permissions":[…],"questions":[…],"busy":bool,"status":"…","reply_error":"…"\|null}` after checking the session belongs to this view |
+| `engine.conversation` with `session` | `{"messages":[…],"permissions":[…],"questions":[…],"busy":bool,"background":bool,"status":"…","reply_error":"…"\|null}` after checking the session belongs to this view. `busy`: the session or one its agents started works or asks. `background`: a subagent or shell command of the conversation still runs; a view that is not busy then looks again every few seconds, and a look that fails is only told. Where such work was lost with its engine (a restarted service), `status` says so until the conversation goes on |
 | `engine.reply` with `kind` (`permission`\|`question`), `id`, `allow` or `answers` | `{}` |
-| `engine.stop` | `{}`; the profile's engine ends once no turn uses it |
+| `engine.stop`, optionally with `session`, `closing`, `left` (booleans) | `{}`; the profile's engine ends. While a turn uses it, it goes on, and the named conversation's commands and working sessions are ended at once. Also in another engine that still runs some of them (the folder or the processing changed since); that one ends if nothing else runs in it. With `closing` (the view goes, nobody said stop) an engine that ends takes its commands with it unfinished, and the conversation says so when it is opened again; a conversation another view's turn runs in is left alone, with its engine. With `left` (a conversation the view left earlier) the profile's own engine stays |
 | `engine.turn` (below) | events |
 
 The settings view and the conversations' preset menus use the persona operations:
@@ -162,14 +162,28 @@ when they change; here and in `engine.conversation`, what the engine answers aft
 session names the person's prompt as `parentID`), `requests` (`permissions` not yet answered,
 `questions`), `status` (`text`) and last
 `end`: `{"ok":true,"answer":"…","status":"Bereit"}` (with `"learn":true` when the view is to ask
-`memory.learn` for the message), `{"ok":false,"failed":"…","provider":true}` for a
+`memory.learn` for the message; with `"background":true` when a subagent or shell command of the
+conversation still runs, or the engine already woke it for one), `{"ok":false,"failed":"…","provider":true}` for a
 reply the provider refused, `{"ok":false,"failed":"…","reset":…}` or `{"ok":false,"cancelled":true}`.
 The view may send `{"op":"cancel"}` and `{"op":"auto_approve","enabled":bool}`. Cancelling, or the
 view closing the connection (it ended or crashed), aborts the run (`POST …/abort`) and retires the
 engine, which then ends with its tools; nothing is sent again. With auto-approval each open permission
 of the session and of its agents' sessions is allowed once, never for proposals or the screen
 companion. An engine that goes idle without a reply fails the turn after 15 seconds; the policy's
-`timeout_seconds` (30 to 7200, default 900) bounds the reply. A changed or broken server pairing ends
+`timeout_seconds` (30 to 7200, default 900) bounds the reply.
+
+The engine's `subagent` runs on after the answer that started it and wakes the session with its
+result: such a turn ends only once no session of the conversation works, twice in a row. A shell
+command in the background does not hold the turn; the engine wakes the session when it ends, and
+`engine.conversation` shows that answer. `engine.conversation`, `engine.sessions` and `engine.reply` take
+the running engine as it is; they never replace one that is slow to answer. A conversation is looked at
+where it still works or runs something, and a permission or question is answered where it was asked,
+whatever engine the request would start today. Engines share their database and so list each other's
+jobs: an engine counts a shell command it knows (`GET /api/shell/<id>`) and a subagent whose session it
+runs. An engine that does not answer such a look within two seconds is passed over, unless it is the
+turn's own. Stopping a turn cancels the shell commands it started and interrupts the conversation's
+sessions until none works; a stopped or failed turn still says `"background":true` when something from before
+runs on. A turn that is stopped or fails ends its engine only when no other turn runs in it. A changed or broken server pairing ends
 the turn within half a second.
 
 ### Memory
@@ -464,12 +478,17 @@ replaced. The engine gets a random password, the view's environment without `OPE
 `OPENCODE_DB` by the earlier rule (the managed engine keeps away from a foreign schema and then keeps
 `lumen-v1.db`; nothing is migrated), and `OPENCODE_CONFIG_CONTENT` with the paired server's MCP entry
 and skills (`lumen-server/connection.json`, read without following links and only when private) and
-the crate's plugin, written to `$XDG_RUNTIME_DIR/lumen/lumen-continuity.mjs`. The binding
+the crate's plugin, written to `$XDG_RUNTIME_DIR/lumen/lumen-continuity.mjs`. For OpenCode 2 the plugin
+is the `continuity` folder beside it, and the engine's context cap for Claude is switched off, so long
+conversations keep their limit. Its OpenAI caps stay on. For the legacy engine the
+file also has `src/lumen-long-runs.mjs`: the system text of the session's prompt for the steps the engine
+takes under its own "Continue" message after compacting, and a context size of 128,000 tokens for a model
+it knows none for (`limit.context` in the engine's configuration states a model's own). The binding
 stamp stored in session metadata is the SHA-256 of the same text Python's `json.dumps` wrote.
 
 Each engine leads its own process group and is sent TERM when the service ends, also when it is killed
 (`PR_SET_PDEATHSIG`). The group is ended (TERM, five seconds, KILL) when the engine was idle for ten
-minutes, after `engine.stop` or a cancelled or failed turn once no turn uses it, after `quit` (the
+minutes with no subagent or command running and no session working, after `engine.stop` or a cancelled or failed turn while no other turn uses it, after `quit` (the
 answer comes first, so an update replaces the service at once), on TERM, INT or HUP, and when the
 session's runtime folder or the socket is gone.
 
@@ -507,7 +526,7 @@ cargo test --locked --offline --release
 ### Compaction with the pinned engine
 
 Use an isolated Linux x86_64 test profile with loopback networking only. Point
-`LUMEN_PROBE_ENGINE` at a separate copy of the pinned OpenCode 2.4.6 executable.
+`LUMEN_PROBE_ENGINE` at a separate copy of the pinned OpenCode 2.6.7 executable.
 From `native/service`, run the opt-in test with output enabled.
 
 ```bash
@@ -515,12 +534,19 @@ cargo test --locked --offline --release --bin lumen-service -- --ignored --nocap
 ```
 
 The test places the binary in a temporary profile and uses Desktop's normal
-engine selection. Check that the log reports `Managed OpenCode 2.4.6`. The
+engine selection. Check that the log reports `Managed OpenCode 2.6.7`. The
 loopback model reports high token usage to trigger compaction. Two concurrent
 conversations each read a different file, resume from their own summary and
 retain both answer parts when reopened. A third conversation finishes before
 compaction and must produce no extra answer. The earlier OpenCode 1.18.34
 comparison also requires `LUMEN_PROBE_SDK` pointing to its offline plugin package.
+
+### Work that outlives a turn
+
+The same call with `a_real_engine_keeps_what_outlives_a_turn` checks subagents, background commands,
+Stop and an ended engine's left-over job records, `a_real_engine_reaches_background_work_wherever_it_runs`
+the same across engines. The engine calls its job list experimental: run it
+with every new engine version.
 
 ### Other checks
 

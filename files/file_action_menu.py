@@ -336,6 +336,10 @@ def build_file_menu(self, paths):
         if not drive and not directory and Path(paths[0]).suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp'):
             menu.addAction(QIcon.fromTheme('preferences-desktop-wallpaper'), tr('Als Hintergrundbild verwenden …'),
                            lambda: self.show_settings(wallpaper=str(paths[0])))
+    if not drive and all(Path(p).is_file() for p in paths):
+        from interop_open import share_in_chat
+        from interop_ui import safe_action
+        menu.addAction(tr('In Chat teilen …'), lambda: safe_action(self, lambda: share_in_chat(paths=paths)))
     menu.addSeparator()
     organize = menu.addMenu(QIcon.fromTheme('folder'), tr('Organisieren'))
     safety = menu.addMenu(QIcon.fromTheme('document-save'), tr('Sichern & synchronisieren').replace('&', '&&'))

@@ -143,7 +143,7 @@ def run(app, activation=None, *, kind='notes'):
             def activate(value):
                 try:requests.activate(value)
                 except (ValueError,OSError) as error:QMessageBox.warning(window,title,str(error))
-            server = listen_window(window, activate, root=root, request_keys=('reference','save_task') if kind=='code' else ('reference','mode','handoff') if kind=='audio' else ('reference','handoff'))
+            server = listen_window(window, activate, root=root, request_keys=('reference','save_task') if kind=='code' else ('reference','mode','handoff') if kind=='audio' else ('reference','handoff','share') if kind=='chat' else ('reference','handoff'))
             if kind == 'chat':
                 from chat_reply import listen
                 listen(window)

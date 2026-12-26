@@ -252,7 +252,7 @@ mod tests {
         assert!(!facts.to_string().contains("SECRET"));
         assert_eq!(catalogue_limits(&model, None)["status"], "not_reported");
         // The plugin's assumed size, as the engine then lists it.
-        assert!(lumen_engine::PLUGIN.contains(&format!("limit.context = {ASSUMED_CONTEXT};")));
+        assert!(crate::engine::LONG_RUNS.contains(&format!("limit.context = {ASSUMED_CONTEXT};")));
         let listed = json!({"all":[{"id":"p","models":{"m":{"limit":
             {"context":ASSUMED_CONTEXT,"output":0}}}}]});
         assert_eq!(

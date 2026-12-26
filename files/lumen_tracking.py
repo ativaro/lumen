@@ -56,7 +56,7 @@ class TaskTracker(QObject):
         if self.task_id and self.lease is not None and session: self.store.update_task(self.task_id, session=session)
 
     def requests(self, permissions, questions):
-        if self.task_id and self.backend.busy:
+        if self.lease is not None and self.backend.busy:
             awaiting = questions or permissions
             self.store.update_task(self.task_id, status='needs_input' if awaiting else 'running')
             self.changed.emit()
@@ -79,10 +79,9 @@ class TaskTracker(QObject):
         self.backend.stop()
 
     def interrupt(self):
-        if self.task_id and self.backend.busy:
+        if self.lease is not None and self.backend.busy:
             self.store.update_task(self.task_id, status='interrupted', error=tr('Lumen wurde während der Ausführung geschlossen.'))
-            if self.lease is not None:
-                os.close(self.lease); self.lease = None
+            os.close(self.lease); self.lease = None
             self.changed.emit()
 
     def resume(self, task_id, panel):
