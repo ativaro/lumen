@@ -60,7 +60,7 @@ def part_steps(parts):
     steps = []
     for part in parts:
         note = provider_note(part)
-        status = 'Wartet auf den Anbieter' if note and part['state'] == 'queued' else _STATE.get(part['state'], '')
+        status = 'Wartet auf das Modell' if note and part['state'] == 'queued' else _STATE.get(part['state'], '')
         steps.append(dict(title=part['title'], status=tr(status), details=[note] * bool(note) + source_lines(part.get('quellen'))))
     return steps
 
@@ -81,6 +81,8 @@ class ConversationPipe(QObject):
                        controller.answerChecksChanged,controller.queryChanged,controller.rich.changed,
                        controller.rich.valuesChanged,controller.rich.tablesChanged,controller.rich.stateChanged):
             signal.connect(lambda: self.refresh.start() if not self.refresh.isActive() else None)
+        # A refusal gives her words back: at once, before the bar's own draft (empty since the send) overwrites them.
+        controller.backend.failed.connect(lambda _: self.publish())
 
     def refresh_steps(self):
         b = self.controller.backend
@@ -154,7 +156,7 @@ class ConversationPipe(QObject):
             if method=='submit':
                 if len(args)!=2 or not isinstance(args[0],str) or not isinstance(args[1],dict):raise ValueError('Invalid prompt')
                 prompt,note=args
-                if not prompt.strip() or len(prompt)>4000 or '\0' in prompt:raise ValueError('Invalid prompt')
+                if not prompt.strip() or '\0' in prompt:raise ValueError('Invalid prompt')
                 if c.busy:raise ValueError(c.text('Bitte den laufenden Vorgang zuerst abschließen oder abbrechen.'))
                 if note:
                     from topbar_context import validate_note
@@ -179,7 +181,7 @@ class ConversationPipe(QObject):
                         b.clear_steps()
                         b.refresh_steps(b.message_id)
             elif method=='draft':
-                if len(args)!=2 or not isinstance(args[0],str) or not isinstance(args[1],dict) or len(args[0])>4000 or '\0' in args[0]:raise ValueError('Invalid conversation draft')
+                if len(args)!=2 or not isinstance(args[0],str) or not isinstance(args[1],dict) or '\0' in args[0]:raise ValueError('Invalid conversation draft')
                 if args[1]:
                     from topbar_context import validate_note
                     args[1]=validate_note(args[1])
@@ -224,6 +226,7 @@ def main():
                 controller.note_context=validate_note(saved['topbar_note'])
         except (TypeError,ValueError,KeyError,OSError):controller.show_error(controller.text('Das gespeicherte Gespräch konnte nicht wiederhergestellt werden. Bitte in Lumen erneut öffnen.'))
     bridge=ConversationPipe(controller,sys.stdout,app)
+    longest=16*1024**2  # one line of the pipe: transport only, twice what the Server takes in one request
     buffer=bytearray();fd=sys.stdin.fileno();os.set_blocking(fd,False)
     notifier=QSocketNotifier(fd,QSocketNotifier.Read,app)
     def read():
@@ -233,12 +236,12 @@ def main():
         buffer.extend(data)
         while b'\n' in buffer:
             line,_,rest=buffer.partition(b'\n');buffer[:]=rest
-            if len(line)>65536:bridge.write({'id':'','error':'Invalid conversation request'});continue
+            if len(line)>longest:bridge.write({'id':'','error':'Invalid conversation request'});continue
             try:request=json.loads(line)
             except (ValueError,UnicodeError):bridge.write({'id':'','error':'Invalid conversation request'});continue
             if isinstance(request,dict) and request.get('method')=='close':app.quit();return
             bridge.dispatch(request)
-        if len(buffer)>65536:buffer.clear();bridge.write({'id':'','error':'Invalid conversation request'})
+        if len(buffer)>longest:buffer.clear();bridge.write({'id':'','error':'Invalid conversation request'})
     notifier.activated.connect(read)
     previous=None
     def save():

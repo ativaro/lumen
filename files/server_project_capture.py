@@ -103,7 +103,7 @@ def capture(token,choice,session,revision,job,*,root=None,retry=False):
     if choice['mode']=='link' and not files:raise ValueError(tr('Text als eigenständigen Projektinhalt übernehmen.'))
     text=payload.get('text','')
     if request['action']=='workbench.question' and not text.strip():raise ValueError(tr('Bitte einen Fragetext auswählen.'))
-    if len(text)>12000:raise ValueError(tr('Höchstens 12.000 Zeichen als Projektinhalt übernehmen.'))
+    if request['action']!='workbench.question' and len(text)>12000:raise ValueError(tr('Höchstens 12.000 Zeichen als Projektinhalt übernehmen.'))
     if previous and previous.get('attempted') and not previous.get('receipt') and not retry:
         raise ValueError(tr('Das Ergebnis ist unklar. Dieselbe Übernahme ausdrücklich erneut prüfen.'))
     if previous and previous['payload_hash']!=_digest(payload):raise ValueError(tr('Die bestätigte Quelle wurde verändert.'))
@@ -116,7 +116,6 @@ def capture(token,choice,session,revision,job,*,root=None,retry=False):
             if choice['id'] or error.code!=404:raise
             row=_project(session.request('/api/project-collections',dict(id=identity,title=choice['title'],notes=''),max_bytes=MAX_REPLY))
         question=text+'\n\nQuelle der Auswahl: '+payload['source_url']
-        if request['action']=='workbench.question' and len(question)>12000:raise ValueError(tr('Die Projektfrage überschreitet 12.000 Zeichen.'))
         body=(dict(request_id=str(UUID(token)),revision=row['revision'],question=question,project_chat=True,sources=[]) if request['action']=='workbench.question'
               else dict(operation_id=str(UUID(token)),revision=row['revision'],title=choice['title'],text=text,source_url=payload['source_url'],files=files))
         # Replays must use the original CAS and original confirmed reference versions.
@@ -142,7 +141,9 @@ def capture(token,choice,session,revision,job,*,root=None,retry=False):
         ref=validate_ref(dict(version=2,app='projects',id=identity,title=row['title'],locator={k:binding[k] for k in ('server','account')}))
         registry.finish(token,registry.register(ref));return ref
     except Exception as error:
-        registry.release(token,tr('Die Projektübernahme ist nicht bestätigt. Ergebnis zuerst prüfen.'));raise
+        registry.release(token,tr('Die Projektübernahme ist nicht bestätigt. Ergebnis zuerst prüfen.'))
+        if isinstance(error,HTTPError) and (reason:=lumen_connect.server_reason(error)):raise ValueError(reason) from None
+        raise
 
 
 def begin_files(token,session,revision,job,*,root=None):

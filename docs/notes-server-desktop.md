@@ -28,6 +28,23 @@ failed session request in a row locks the window. It then tries again by itself
 every five seconds as long as the session can be renewed, and comes back without a
 click; meanwhile the page is only frozen. Audio Studio, Vault and a
 running meeting are discarded when the window locks and loaded again afterwards.
+
+The page of Chat & Meet copes without a connection, as in a browser. When only the
+connection is missing, its window keeps the page on screen: the chat stays readable,
+what is written is held and, while the window stays open, goes out by itself once the
+session is proven again. If the window is closed before that, the words are kept
+(`window.lumenKept`) and are sent by hand after reopening, as in every new window.
+Until the session is proven nothing the page asks for leaves the window. Files can be
+picked as before and wait in the page. A voice message cannot be started: the window
+grants the microphone only with a proven session and the recorder is loaded from the
+server; the page says that the connection is missing.
+Closing the window asks first whenever the page holds something only it has, such as a
+file or a recording. Only silence or a gateway's "no server" keeps the page on screen:
+after any other answer (an error, a certificate or other TLS failure) it is covered
+while the window tries again. A window opened while the server does not answer, and
+the question of the launcher before it, try again by themselves until there is any
+answer. Opening the chat without the server is not possible, because the window keeps
+no copy of pages or chats.
 A refused access, another account, a disconnected device and errors of cookies,
 certificates or the renderer lock as before, without attempts of its own. After
 a change of version the window does not reload the page by itself, like an

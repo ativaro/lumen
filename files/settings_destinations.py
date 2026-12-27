@@ -56,7 +56,7 @@ PAGES = (
 # Dialog results have their own title but open over the corresponding settings page.
 DESTINATIONS = PAGES + (
     ('--server-programs', 'server_page', 'Programme für Lumen', 'programme programs for für lumen mcp'),
-    ('--computer', 'server_page', 'Befehle auf diesem Rechner', 'befehle rechner lumen an diesem computer commands on this file transfers'),
+    ('--computer', 'server_page', 'Befehle auf diesem Rechner', 'befehle rechner lumen an diesem computer commands on this file transfers ki modell ai model ollama lokales'),
     ('--krunner-modules', 'search', 'KRunner-Module',
      'plasma suchergebnisse suchmodule favoriten reihenfolge priorität searches plugins favorites favourites order priority'),
 )

@@ -44,9 +44,11 @@ class ContextTranslationTest(unittest.TestCase):
             self.assertEqual(Library('translate',root).get(inspected[0])['result'],'Hello 🌍')
             source.close()
 
-    def test_empty_or_oversized_text_does_not_create_translation(self):
+    def test_empty_text_does_not_create_translation_and_a_long_one_is_offered(self):
+        from interop_targets import available
+        self.assertIn('translate.import', available(dict(text='x'*50000, paths=[])))
         with tempfile.TemporaryDirectory() as tmp:
             source = ToolWindow('reader','Test','','',Path(tmp))
-            for text in ('', 'x'*12001):
+            for text in ('', '  '):
                 with self.assertRaises(ValueError): open_translation(source,dict(text=text))
             self.assertIsNone(source.job); source.close()

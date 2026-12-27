@@ -22,6 +22,15 @@ Item {
     signal collapseRequested()
     signal reattachRequested()
     function focusInput(){composer.forceActiveFocus()}
+    // A refusal arrives after the pipe took the question and the field was emptied: her words come back, once.
+    Connections {
+        target:pane.controller
+        function onDataChanged() {
+            const words=pane.request.submitted
+            if(!words||pane.request.pending||pane.request.draft||!pane.controller.data.error||pane.controller.data.query!==words.trim())return
+            pane.request.submitted="";pane.request.draft=words
+        }
+    }
     function submit(){if(!request.draft.trim()||request.pending||controller.busy)return;following=true;request.error="";request.submitted=request.draft;request.submittedNote=JSON.stringify(request.note);request.pending=true;request.pendingAction=host.ask(request.submitted,request.note)}
     function latest(){if(conversation.contentItem){following=true;jumping=true;conversation.contentItem.cancelFlick();conversation.contentItem.contentY=Math.max(0,conversation.contentHeight-conversation.availableHeight);jumping=false}}
     function followLatest(){if(following&&!scrollbar.pressed&&!conversation.contentItem.moving)latest()}

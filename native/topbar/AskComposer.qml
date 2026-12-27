@@ -57,7 +57,8 @@ Item {
             readOnly:composer.pending
             placeholderText:composer.listening?translate("Ich höre zu …"):composer.busy?translate("Lumen arbeitet")+(composer.conversation.title?" · "+composer.conversation.title:""):translate("Frag Lumen oder erledige etwas …")
             Accessible.name:translate("Neue Frage an Lumen")
-            maximumLength:4000;selectByMouse:true;onAccepted:composer.submit()
+            // Qt's own default would cut the draft this field shares with the pane at 32767 characters.
+            maximumLength:2147483647;selectByMouse:true;onAccepted:composer.submit()
             palette.text:composer.pending?composer.colors.muted:composer.colors.text;palette.placeholderText:composer.colors.muted
             background:Item {}
         }

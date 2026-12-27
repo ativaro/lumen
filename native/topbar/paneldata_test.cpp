@@ -138,6 +138,18 @@ private slots:
         QCOMPARE(failed[0][0].toString(),first);QCOMPARE(failed[1][0].toString(),second);
         if(previous.isNull())qunsetenv("LUMEN_BIN_DIR");else qputenv("LUMEN_BIN_DIR",previous);
     }
+    void aLongQuestionReachesTheConversation(){
+        QTemporaryDir directory;QVERIFY(directory.isValid());
+        QFile helper(directory.filePath("lumen-panel"));QVERIFY(helper.open(QIODevice::WriteOnly));
+        helper.write("#!/bin/sh\nif [ \"$1\" = --conversation ]; then exec cat > \"$0.asked\"; fi\nprintf '%s' '{\"version\":1,\"apps\":[],\"palette\":null}'\n");helper.close();
+        QVERIFY(helper.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+        const auto previous=qgetenv("LUMEN_BIN_DIR");qputenv("LUMEN_BIN_DIR",directory.path().toUtf8());
+        PanelData data;const QString words(200000,'x');
+        data.ask(words);
+        QFile asked(directory.filePath("lumen-panel.asked"));
+        QTRY_VERIFY(asked.size()>words.size());
+        if(previous.isNull())qunsetenv("LUMEN_BIN_DIR");else qputenv("LUMEN_BIN_DIR",previous);
+    }
     void systemThemeClearsTheExplicitLumenPalette(){
         QTemporaryDir directory;QVERIFY(directory.isValid());
         QFile helper(directory.filePath("lumen-panel"));QVERIFY(helper.open(QIODevice::WriteOnly));

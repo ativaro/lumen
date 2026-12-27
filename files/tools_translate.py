@@ -107,7 +107,7 @@ class Translate(ToolWindow):
         mode=self.mode.currentData()
         for control in (self.source_language,self.target_language,self.language_arrow,self.swap_button):control.setVisible(mode=='translate')
         self.style.setEnabled(mode!='correct');self.source_language.setEnabled(mode=='translate');self.target_language.setEnabled(mode=='translate')
-        self.run_button.setText(tr(data.MODES[mode]));self.count.setText(tr('{0} / 12.000 Zeichen',len(self.input.toPlainText())))
+        self.run_button.setText(tr(data.MODES[mode]));self.count.setText(tr('{0} Zeichen',len(self.input.toPlainText())))
 
     def save(self):
         super().save()

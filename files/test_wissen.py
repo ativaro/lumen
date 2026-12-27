@@ -137,3 +137,11 @@ class WissenTest(unittest.TestCase):
         self.assertEqual(resolve_link('ordner/a.md','../Extern.md',notes),'Extern.md')
         self.assertIsNone(resolve_link('a.md','../../Extern.md',notes))
         self.store.delete_memory(old);self.assertFalse((book.root/path).exists())
+
+    def test_the_whole_question_goes_to_the_model(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from tools_wissen import Wissen
+        window=SimpleNamespace(ai=Mock(),response=Mock());question='Frage '*2000+'ENDE'
+        Wissen.ask_sources(window,question,[])
+        self.assertIn(question,window.ai.call_args.args[0])

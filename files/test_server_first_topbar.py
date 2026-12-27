@@ -6,7 +6,7 @@ import unittest
 from uuid import uuid4
 
 from lumen_i18n import tr
-from test_server_first import Pairing, LINE, SERVER
+from test_server_first import Pairing, LINE, SERVER, refused
 
 
 class TopbarTest(Pairing, unittest.TestCase):
@@ -43,6 +43,33 @@ class TopbarTest(Pairing, unittest.TestCase):
                 self.assertEqual(pipe.snapshot()['notice'], tr(LINE))
             finally:
                 controller.shutdown()
+
+    def test_a_refusal_puts_the_words_back_into_the_top_bar_with_the_servers_reason(self):
+        from desktop_backend import _workers
+        from search_controller import SearchController
+        from topbar_conversation import ConversationPipe
+        words = ('Ein langer Text. ' * 20_000).strip()
+
+        def route(path, body):
+            if path == '/bridge/tasks':
+                raise refused(422, 'Bitte prüfe deine Eingaben.')
+        folder = self.pairing(route=route)
+        controller = SearchController(folder.as_posix(), applications=[])
+        self.addCleanup(controller.shutdown)
+        controller.show_conversation()
+        out = io.StringIO()
+        pipe = ConversationPipe(controller, out)
+        self.wait(lambda: not _workers)
+        published = []
+        # The pipe tells the bar at once: its own draft (empty since the send) must not arrive first.
+        controller.backend.failed.connect(lambda _: published.append(json.loads(out.getvalue().splitlines()[-1]).get('state', {})))
+        pipe.dispatch(dict(method='submit', args=[words, {}], id='ask'))
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([row['error'] for row in rows if row.get('id') == 'ask'], [''])
+        self.wait(lambda: published and not _workers)
+        self.assertEqual((published[0].get('query'), published[0].get('error')), (words, 'Bitte prüfe deine Eingaben.'))
+        pipe.dispatch(dict(method='draft', args=[words, {}], id='draft'))
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-2]), dict(id='draft', error=''))
 
     def test_the_top_bar_of_an_unpaired_desktop_has_nothing_to_choose(self):
         from search_controller import SearchController

@@ -37,6 +37,16 @@ def fresh(window, proof):
     return run_job(window,window._app_title+' · '+tr('Gerätefreigabe wird geprüft …'),check) is True and current(window,proof)
 
 
+def held(window, proof):
+    """Chat's page stays while the Server is silent, and what she picks only waits in it: nothing is asked of the Server
+    then, and window, page and pairing only have to be hers still, however often the session is read meanwhile."""
+    page,profile,session,*_=proof
+    return bool(not is_deleted(window) and window._binding.app=='chat' and not window._disposed and not window._closing
+        and (window._away or window._live and session.missed and not session.answered)
+        and page is window.page and profile is window.profile and session is window.session and session.can_renew
+        and session.binding==window._binding and window._pilot_current() and not window._disconnected())
+
+
 def choose(window, mode):
     if window._binding.app not in ('audio','vault','inbox','photos','chat'):return []
     audio=window._binding.app=='audio'
@@ -46,7 +56,7 @@ def choose(window, mode):
     multiple=mode==QWebEnginePage.FileSelectionMode.FileSelectOpenMultiple
     if mode!=QWebEnginePage.FileSelectionMode.FileSelectOpen and not ((inbox or photos or chat) and multiple):return []
     proof=context(window)
-    if not current(window,proof):return []
+    if not (current(window,proof) or held(window,proof)):return []
     if audio:
         path=choose_local_path(window,tr('Aufnahme für Lumen Audio Studio auswählen'),'',tr('Audio (*.wav *.mp3 *.ogg *.m4a *.flac *.webm)'))
     elif inbox or photos or chat:
@@ -55,10 +65,11 @@ def choose(window, mode):
         else:
             path=choose_local_path(window,tr('Lumen Photos · Foto oder Video auswählen') if photos else tr('Lumen Chat & Meet · Anhang auswählen') if chat else tr('Lumen Inbox · Anhang auswählen'),'')
             paths=[path] if path else []
-        if not paths or not fresh(window,proof):return []
+        if chat:proof=context(window)  # while she chose, the connection may have gone or come back
+        if not paths or not (fresh(window,proof) or held(window,proof)):return []
         try:
             if any(not stat.S_ISREG(Path(value).lstat().st_mode) for value in paths):raise ValueError
-            return paths if current(window,proof) else []
+            return paths if current(window,proof) or held(window,proof) else []
         except (OSError,ValueError):
             QMessageBox.warning(window,window._app_title,tr('Bitte reguläre Dateien auswählen.'))
             return []

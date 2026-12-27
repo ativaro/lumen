@@ -5,9 +5,11 @@ from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 import hashlib
+import http.client
 import json
 import re
 import secrets
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -24,6 +26,19 @@ APP_NAMES = {'notes': ('Lumen Notes', 'lumen-wissen'), 'projects': ('Lumen Proje
              'code': ('Lumen Code', 'lumen-code'), 'audio': ('Lumen Audio Studio', 'lumen-meetings'),
              'vault': ('Lumen Vault', 'lumen-vault'), 'inbox': ('Lumen Inbox', 'lumen-inbox'),
              'photos': ('Lumen Photos', 'lumen-photos'), 'chat': ('Lumen Chat & Meet', 'lumen-chat')}
+
+
+def no_answer(error):
+    """The Server said nothing, or only a gateway that there is none: the connection is missing, nothing is refused. A proxy
+    that takes the connection and closes it says nothing either. A certificate or another TLS failure is an answer, and a
+    file of this computer that cannot be read is neither."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in (502, 503, 504)
+    if isinstance(error, urllib.error.URLError):
+        if not isinstance(error.reason, ssl.SSLError):
+            return True
+        error = error.reason
+    return isinstance(error, (ConnectionError, TimeoutError, http.client.HTTPException, ssl.SSLEOFError))
 
 
 class SessionError(ValueError):
@@ -192,6 +207,7 @@ class AppSession:
         self._draft = ''
         self._generation = 0
         self.missed = 0  # failed reads of the session since the last good one
+        self.answered = False  # the last of them was an answer (an error, a certificate), not silence (`no_answer`)
         self.uncertain = False
         self.state = 'disconnected'
         # What the service did with the ticket: "used" (the person's own key), "missing" or "rejected" (issued
@@ -245,7 +261,7 @@ class AppSession:
 
     def request(self, path, body=None, *, max_bytes=65536):
         """Native reviewed handoffs use the same restricted app cookie and live proof."""
-        if (type(max_bytes) is not int or not 1<=max_bytes<=1024**2 or not isinstance(path,str)
+        if (type(max_bytes) is not int or not 1<=max_bytes<=16*1024**2 or not isinstance(path,str)
                 or len(path)>4096 or any(c.isspace() or ord(c)<32 or ord(c)==127 or c=='\\' for c in path)):
             raise SessionError('request')
         target=urlsplit(path)
@@ -342,10 +358,10 @@ class AppSession:
         except SessionError as e:
             self.close(e.kind); raise
         except urllib.error.HTTPError as e:
-            e.close(); self.close(self._refused() if e.code == 401 else 'unavailable')
+            e.close(); self.close(self._refused() if e.code == 401 else 'offline' if no_answer(e) else 'unavailable')
             raise SessionError(self.state) from None
-        except Exception:
-            self.close('unavailable'); raise SessionError() from None
+        except Exception as e:
+            self.close('offline' if no_answer(e) else 'unavailable'); raise SessionError(self.state) from None
 
     def _rights_fit(self, rights):
         """A window holds the one right of its app; the chat window the rights of its device, among them chat, as the Server
@@ -377,25 +393,25 @@ class AppSession:
                     or user.get('csrf') != self._csrf):
                 self.close('identity'); return False
             self.state = 'uncertain' if self.uncertain else 'ready'
-            self.missed = 0
+            self.missed = 0; self.answered = False
             if display_role is not None and self.usable:
                 from lumen_service import account_role
                 display_role(account_role(user, self.seat))
             return generation == self._generation and self.usable
         except urllib.error.HTTPError as e:
             if e.code in (401, 403, 410):self.close(self._refused())
-            else:self._miss()
+            else:self._miss(e)
             e.close()
         except SessionError as e:
             self.close(e.kind)
-        except Exception:
-            self._miss()
+        except Exception as e:
+            self._miss(e)
         return False
 
-    def _miss(self):
+    def _miss(self, error):
         """One rule for every window: a ready session outlives two failed reads in a row, so that a short drop neither
         locks a window nor takes a running meeting's page; the third locks, and the window then keeps trying."""
-        self.missed += 1
+        self.missed += 1; self.answered = not no_answer(error)
         if not (self.state=='ready' and self.missed<3):self.suspend('offline')
 
     def _refused(self):

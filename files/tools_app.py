@@ -50,7 +50,9 @@ def forward_window(root, request, *, private=False):
     client=QLocalSocket();client.connectToServer(endpoint)
     if not client.waitForConnected(400):return False
     client.write(json.dumps(request,ensure_ascii=False).encode()+b'\n')
-    sent=client.waitForBytesWritten(1000);client.disconnectFromServer();return sent
+    sent=client.waitForBytesWritten(1000)
+    while sent and client.bytesToWrite():sent=client.waitForBytesWritten(1000)
+    client.disconnectFromServer();return sent
 
 
 def listen_window(page, activate, *, root=None, request_keys=()):
@@ -66,7 +68,7 @@ def listen_window(page, activate, *, root=None, request_keys=()):
             socket.disconnected.connect(socket.deleteLater)
             def receive():
                 buffer.extend(bytes(socket.readAll()))
-                if len(buffer)>65536:socket.disconnectFromServer();return
+                if len(buffer)>16*1024**2:socket.disconnectFromServer();return  # transport: a long selection fits
                 if b'\n' not in buffer:return
                 try:
                     request=json.loads(buffer.split(b'\n',1)[0])

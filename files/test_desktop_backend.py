@@ -214,8 +214,8 @@ class ServerConversationTest(unittest.TestCase):
         from datetime import datetime
         today = datetime.now().astimezone().replace(hour=23, minute=59, second=0, microsecond=123456)
         note = dict(state='waiting', until=today.isoformat(), quote='Overloaded\u202e,\ntry later')
-        for lang, words in [('de', ['Wartet auf den Anbieter. Nächster Versuch: 23:59', 'Der Modellanbieter schreibt: „Overloaded\\u{202E}, try later“']),
-                            ('en', ['Waiting for the provider. Next attempt: 11:59', 'The model provider writes: “Overloaded\\u{202E}, try later”'])]:
+        for lang, words in [('de', ['Wartet auf das Modell. Nächster Versuch: 23:59', 'Der Modellanbieter schreibt: „Overloaded\\u{202E}, try later“']),
+                            ('en', ['Waiting for the model. Next attempt: 11:59', 'The model provider writes: “Overloaded\\u{202E}, try later”'])]:
             with self.subTest(lang=lang), tempfile.TemporaryDirectory() as tmp, patch('lumen_i18n.language', return_value=lang), \
                     patch('desktop_backend.language', return_value=lang):
                 backend = DesktopBackend(tmp); backend.execution = 'server'
@@ -248,6 +248,52 @@ class ServerConversationTest(unittest.TestCase):
                 finally:
                     backend.timer.stop(); backend.shutdown()
 
+    def test_a_sentence_the_server_marks_as_lumens_own_is_said_without_the_provider(self):
+        """`engine_trace.provider.lumen` (`tool_host`, `own_model.rs`): the mark decides, not the wording."""
+        import lumen_i18n
+        from datetime import datetime
+        from desktop_backend import provider_note
+        from topbar_conversation import part_steps
+        until = datetime.now().astimezone().replace(hour=23, minute=59).isoformat()
+        sentences = [
+            ('Dein Rechner ist gerade nicht erreichbar. Ist er an, sieh in Lumen Desktop unter „Befehle auf diesem '
+             'Rechner“ nach dem Haken für das KI-Modell.', 'Your computer cannot be reached right now.'),
+            ('Dieser Rechner ist nicht mehr verbunden. Wähle unter „KI und Modelle“ neu.', 'This computer is no longer connected.'),
+            ('Auf deinem Rechner antwortet kein KI-Modell. Starte dort dein KI-Programm.', 'No AI model answers on your computer.'),
+            ('Die Verbindung zum KI-Modell auf deinem Rechner ist abgebrochen.', 'The connection to the AI model on your computer broke off.'),
+            ('Das KI-Programm auf deinem Rechner verlangt einen Schlüssel. Schalte dort die Schlüsselpflicht ab.',
+             'The AI program on your computer asks for a key.'),
+            ('Die Werkzeugverbindung ist beendet.', 'The tool connection has ended.'),
+            ('Der Dienst ist vorübergehend nicht verfügbar.', 'The service is temporarily unavailable.')]
+        for german, english in sentences:
+            note = dict(state='waiting', until=until, quote=None, lumen=german)
+            row = dict(state='queued', title='Teil', engine_trace=dict(provider=note))
+            for lang, start, next_try, waits in [('de', german, 'Nächster Versuch: 23:59', 'Wartet auf das Modell'),
+                                                 ('en', english, 'Next attempt: 11:59', 'Waiting for the model')]:
+                with self.subTest(lang=lang, sentence=german), patch('lumen_i18n.language', return_value=lang), \
+                        patch('desktop_backend.language', return_value=lang):
+                    said = provider_note(row)
+                    self.assertTrue(said.startswith(start), said)
+                    self.assertIn(next_try, said)
+                    self.assertNotRegex(said, 'Anbieter|provider')
+                    step, = part_steps([row])
+                    self.assertEqual(step['status'], waits)
+                    refused = dict(row, engine_trace=dict(provider=dict(note, state='refused')))
+                    self.assertTrue(provider_note(refused).startswith(start))
+        # An older Server writes no mark: its note is shown as the provider's words, and nothing breaks.
+        with patch('lumen_i18n.language', return_value='de'), patch('desktop_backend.language', return_value='de'):
+            german = sentences[0][0]
+            old = dict(state='queued', title='Teil', engine_trace=dict(provider=dict(state='waiting', until=until, quote=german)))
+            self.assertIn('Der Modellanbieter schreibt: „' + german, provider_note(old))
+
+    def test_a_wait_whose_next_attempt_runs_is_still_a_wait(self):
+        """The Server names no time and no reason once the attempt runs and has not answered."""
+        from desktop_backend import provider_note, still_waits
+        row = dict(state='running', engine_trace=dict(provider=dict(state='waiting')))
+        with patch('lumen_i18n.language', return_value='de'), patch('desktop_backend.language', return_value='de'):
+            self.assertTrue(still_waits(row))
+            self.assertEqual(provider_note(row), 'Wartet auf das Modell')
+
     def test_a_wait_of_a_run_on_this_computer_says_why_and_until_when(self):
         """The same words as for a task of the Server, from the events of the service."""
         from datetime import datetime
@@ -260,8 +306,8 @@ class ServerConversationTest(unittest.TestCase):
             try:
                 channel = backend.turn = MagicMock()
                 wait = dict(state='waiting', until=until, quote='Overloaded')
-                backend.turn_event(channel, dict(event='status', text='Wartet auf den Anbieter', wait=wait))
-                self.assertEqual(said[-1], 'Wartet auf den Anbieter. Nächster Versuch: 23:59 Der Modellanbieter schreibt: „Overloaded“')
+                backend.turn_event(channel, dict(event='status', text='Wartet auf das Modell', wait=wait))
+                self.assertEqual(said[-1], 'Wartet auf das Modell. Nächster Versuch: 23:59 Der Modellanbieter schreibt: „Overloaded“')
                 backend.turn_event(channel, dict(event='status', text='Lumen arbeitet …'))
                 self.assertEqual(said[-1], 'Lumen arbeitet …')
                 backend.turn_event(channel, dict(event='end', ok=False, provider=True, failed='Synthetic failure',
@@ -363,10 +409,6 @@ class ServerConversationTest(unittest.TestCase):
                 controller.submit(True);self.assertEqual(controller.query,'Keep search draft')
                 self.assertIsNotNone(window.findChild(QObject, 'executionChoice'))
                 self.assertEqual(controller.execution,'server')
-                panel.paths=[];panel.composer.setPlainText('x'*20001);panel.submit(panel.composer.toPlainText())
-                self.assertEqual(len(panel.composer.toPlainText()),20001)
-                controller._attachments=[];controller.set_query('x'*20001);controller.submit(True)
-                self.assertEqual(len(controller.query),20001)
             finally:
                 controller.shutdown();window.hide();engine.deleteLater()
                 panel.context_tools.close();panel.backend.shutdown();panel.close();panel.deleteLater();self.app.processEvents()

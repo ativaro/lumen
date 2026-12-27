@@ -1,8 +1,10 @@
 //! The OpenCode engines of the desktop's conversations: the service starts, supervises and ends
 //! them. One engine serves one profile (the view's environment, directory and options); a profile
-//! asked for again reuses its engine while it answers. Engines end when they have been idle for ten
-//! minutes, when the view stops them, with `quit` and when the service ends; each leads its own
-//! process group, which is ended with it, and is told to end should the service die first.
+//! asked for again reuses its engine while it answers. A conversation ends only its own work; an
+//! engine ends once no turn holds it and nothing runs in it: when a view or a turn is done with it,
+//! else after ten minutes of rest. A changed server binding, `quit` and the service's end end it at
+//! once. Each leads its own process group, which is ended with it, and is told to end should the
+//! service die first.
 use crate::texts::Texts;
 use lumen_engine::{Client, python};
 use serde_json::{Map, Value, json};
@@ -759,6 +761,8 @@ pub struct Engine {
     pub facts: Value,
     turns: Cell<usize>,
     used: Cell<Instant>,
+    /// Set once its process was taken to be ended.
+    ended: Cell<bool>,
     /// When its process was started, in milliseconds since the epoch.
     since: i64,
 }
@@ -779,11 +783,15 @@ impl Engine {
         self.turns.get()
     }
 
+    /// Whether the job can be of this process: nothing older than the process is its own.
+    pub fn may_run(&self, job: &Value) -> bool {
+        job["time"]["started"].as_i64() >= Some(self.since)
+    }
+
     /// Whether a job listed as running runs in this process. Engines of one person share their
     /// database and list each other's work, also that of processes that have ended.
     async fn runs(&self, job: &Value) -> bool {
-        // Nothing older than the process is its own.
-        if job["time"]["started"].as_i64() < Some(self.since) {
+        if !self.may_run(job) {
             return false;
         }
         let text = |key: &str| job[key].as_str().unwrap_or_default();
@@ -838,11 +846,13 @@ impl Engine {
         unbound(t, now.as_ref(), self.stamp.as_ref()).map_or(Ok(()), Err)
     }
 
-    fn exited(&self) -> bool {
-        self.child
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
+    pub fn exited(&self) -> bool {
+        self.ended.get()
+            || self
+                .child
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
     }
 
     /// Why the engine stopped answering, when its process has ended.
@@ -886,6 +896,7 @@ impl Engine {
             facts: Value::Null,
             turns: Cell::new(0),
             used: Cell::new(Instant::now()),
+            ended: Cell::default(),
             since: 0,
         })
     }
@@ -1021,6 +1032,7 @@ impl Engines {
                     facts: json!({"database": "default", "startup": {"outcome": "attached"}}),
                     turns: Cell::new(0),
                     used: Cell::new(Instant::now()),
+                    ended: Cell::default(),
                     since: 0,
                 }));
             }
@@ -1048,6 +1060,8 @@ impl Engines {
             if (engine.turns.get() > 0 || engine.facts["binary"] == binary(view))
                 && !engine.exited()
                 && engine.client.health(Duration::from_secs(2)).await
+                // Not one that was taken out of use while it was asked.
+                && self.current.borrow().contains_key(key)
             {
                 engine.used.set(Instant::now());
                 return Ok(engine);
@@ -1233,6 +1247,7 @@ impl Engines {
                 "startup": {"outcome": "ready", "elapsed_ms": elapsed() as u64}}),
             turns: Cell::new(0),
             used: Cell::new(Instant::now()),
+            ended: Cell::default(),
             since,
         });
         self.current
@@ -1278,13 +1293,19 @@ impl Engines {
         attended.push((session.to_owned(), Rc::downgrade(lost)));
     }
 
-    /// Whether a turn runs in the conversation whose view is still there.
-    pub fn attended(&self, session: &str) -> bool {
+    /// The turns that run in the conversation now, of views that are still there.
+    pub fn waiting(&self, session: &str) -> Vec<Weak<Cell<bool>>> {
         let here = |lost: &Weak<Cell<bool>>| lost.upgrade().is_some_and(|lost| !lost.get());
         let attended = self.attended.borrow();
-        attended
+        let turns = attended
             .iter()
-            .any(|(of, lost)| of == session && here(lost))
+            .filter(|(of, lost)| of == session && here(lost));
+        turns.map(|(_, lost)| lost.clone()).collect()
+    }
+
+    /// Whether a turn runs in the conversation whose view is still there.
+    pub fn attended(&self, session: &str) -> bool {
+        !self.waiting(session).is_empty()
     }
 
     /// The engines in use, whatever a request would start today: what runs in them goes on.
@@ -1344,7 +1365,10 @@ impl Engines {
 async fn end(engines: Vec<Rc<Engine>>) {
     let reaps: Vec<_> = engines
         .iter()
-        .filter_map(|e| e.child.borrow_mut().take())
+        .filter_map(|e| {
+            e.ended.set(true);
+            e.child.borrow_mut().take()
+        })
         .map(|mut child| {
             tokio::task::spawn_local(async move { lumen_engine::reap(&mut child, true).await })
         })

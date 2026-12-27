@@ -90,7 +90,7 @@ DEFINITIONS['lumen_present_view'] = definition(
     VIEW_SCHEMA['properties'], VIEW_SCHEMA['required'])
 
 
-from translate_data import LANGUAGES, STYLES, MODES, MAX_TEXT
+from translate_data import LANGUAGES, STYLES, MODES
 TRANSLATE_OPTIONS = dict(
     source={'type':'string','enum':['auto',*LANGUAGES]},
     target={'type':'string','enum':list(LANGUAGES)},
@@ -99,7 +99,7 @@ TRANSLATE_OPTIONS = dict(
 DEFINITIONS.update({
     'lumen_translate_options': definition('List supported text modes, languages, styles and limits. No model call.'),
     'lumen_translate_text': definition('Use Lumen Compose to translate, rewrite or correct explicitly supplied text using the configured Lumen model. Correction preserves the author tone; rewrite stays in the source language. Sends text to the configured provider, with tools and memory disabled. No local draft or file is written.',
-        dict(text={'type':'string','minLength':1,'maxLength':MAX_TEXT}, **TRANSLATE_OPTIONS), ('text',), external=True),
+        dict(text={'type':'string','minLength':1}, **TRANSLATE_OPTIONS), ('text',), external=True),
     'lumen_translate_pdf': definition('Process the text layer of an explicitly selected PDF and save a NEW PDF. Never overwrites files. Sends extracted text to the configured model. Preserves page geometry, images and vector lines; font substitution/shrinking may occur. No OCR, forms, annotations or rotated text. Requires MCP actions enabled. Review the exported layout.',
         dict(path=TEXT, output=TEXT, **TRANSLATE_OPTIONS), ('path','output'), action=True, external=True),
 })
@@ -248,7 +248,7 @@ def invoke(name, args):
     if name.startswith('lumen_translate_'):
         from translate_data import options, text_segments, joined, translate_sync
         if name == 'lumen_translate_options':
-            return dict(languages=LANGUAGES, styles=STYLES, modes=MODES, max_text=MAX_TEXT,
+            return dict(languages=LANGUAGES, styles=STYLES, modes=MODES,
                         pdf=dict(max_bytes=50*1024**2, max_pages=100, max_characters=100000, ocr=False))
         settings = options(**{k:args[k] for k in TRANSLATE_OPTIONS if k in args})
         if name == 'lumen_translate_text':

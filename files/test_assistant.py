@@ -707,6 +707,19 @@ class AssistantTest(unittest.TestCase):
             finally:
                 backend.shutdown()
 
+    def test_a_view_closes_also_where_its_settings_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = OpenCodeBackend(tmp)
+            backend.used, backend.session, backend.left = True, 'ses_now', {'ses_before'}
+            asked = []
+            def payload(op, **fields):
+                asked.append(fields['session'])
+                raise OSError('no space left on device')
+            backend.payload = payload
+            backend.shutdown()
+            self.assertEqual(asked, ['ses_now', 'ses_before'])
+            self.assertEqual(backend.left, set())
+
     def test_background_work_is_watched_and_stopped_with_its_conversation(self):
         with tempfile.TemporaryDirectory() as tmp:
             backend = OpenCodeBackend(tmp)
@@ -773,7 +786,7 @@ class AssistantTest(unittest.TestCase):
             backend = OpenCodeBackend(tmp)
             looks, failures, released, statuses = [], [], [], []
             backend.ask = lambda op, done=None, error=None, **values: looks.append(error or backend.fail)
-            backend.release = lambda session='', **how: released.append(session)
+            backend.release = lambda session='', **how: released.append((session, how.get('closing', False)))
             backend.failed.connect(failures.append); backend.statusChanged.connect(statuses.append)
             running = dict(messages=[], permissions=[], questions=[], busy=False, status='Bereit', background=True)
             try:
@@ -784,11 +797,12 @@ class AssistantTest(unittest.TestCase):
                     self.assertEqual((failures, released, backend.busy), ([], [], busy))
                     self.assertTrue(backend.timer.isActive())
                     self.assertEqual(statuses[-1], 'Die Engine antwortet nicht.')
-                # A failed turn names no conversation to end; closing the view ends what its conversation does.
+                # After a failure the view looks no more: what its conversation does ends with it, as when
+                # the view closes, and not where another view waits.
                 backend.fail('Zeitlimit')
-                self.assertEqual(released, [''])
+                self.assertEqual(released, [('ses_lumen', True)])
                 backend.shutdown()
-                self.assertEqual(released, ['', 'ses_lumen'])
+                self.assertEqual(released, [('ses_lumen', True)] * 2)
             finally:
                 backend.shutdown()
 
@@ -820,6 +834,61 @@ class AssistantTest(unittest.TestCase):
                 self.assertEqual(backend.left, set())
             finally:
                 backend.shutdown()
+
+    def test_what_ran_before_a_conversation_went_on_in_a_new_session_ends_with_it(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('lumen_service.ask') as service, \
+                patch('assistant_backend.Channel') as unwaited:
+            backend = OpenCodeBackend(tmp)
+            backend.ask = lambda *args, **kwargs: None
+            def goes_on(session):  # another persona or memory: the service begins a new session
+                backend.turn = SimpleNamespace(close=lambda: None)
+                backend.turn_event(backend.turn, dict(event='session', id=session, created=True))
+                backend.turn = None
+            def named():
+                asked = [call.args[0] for call in service.call_args_list]
+                asked += [call.args[1] for call in unwaited.call_args_list]
+                service.reset_mock(); unwaited.reset_mock()
+                return [(a['session'], a['closing'], a['left']) for a in asked]
+            try:
+                backend.session, backend.used = 'ses_a', True
+                goes_on('ses_b')
+                backend.stop()
+                # The window waits for one answer, not for one per earlier session.
+                self.assertEqual([call.args[0]['session'] for call in service.call_args_list], ['ses_b'])
+                # A turn another view runs in the earlier session is not hers to stop.
+                self.assertEqual(named(), [('ses_b', False, False), ('ses_a', True, True)])
+                # Left for another conversation, Stop there ends nothing of it; closing does.
+                goes_on('ses_c')
+                backend.new_conversation()
+                backend.session, backend.used = 'ses_d', True
+                backend.stop()
+                self.assertEqual(named(), [('ses_d', False, False)])
+                backend.used = True
+                backend.shutdown()
+                self.assertEqual(sorted(named()), [('ses_a', True, True), ('ses_b', True, True), ('ses_d', True, False)])
+            finally:
+                backend.shutdown()
+
+    def test_a_stop_the_window_does_not_wait_for_still_reaches_the_service(self):
+        import gc
+        import socket
+        heard = []
+        with tempfile.TemporaryDirectory() as tmp, closing(socket.socket(socket.AF_UNIX)) as service:
+            path = Path(tmp) / 'service.sock'
+            service.bind(str(path)); service.listen()
+            def serve():
+                connection, _ = service.accept()
+                with connection, connection.makefile() as lines: heard.append(json.loads(lines.readline()))
+            threading.Thread(target=serve, daemon=True).start()
+            backend = OpenCodeBackend(tmp)
+            try:
+                with patch('lumen_service.ensure'), patch('lumen_service.channel', return_value=path):
+                    backend.release('ses_a', closing=True, left=True, wait=False)
+                    gc.collect()  # nothing but the view holds the request
+                    self.wait(lambda: heard)
+            finally:
+                backend.shutdown()
+        self.assertEqual([heard[0][key] for key in ('op', 'session', 'left')], ['engine.stop', 'ses_a', True])
 
     def test_native_process_closes_during_engine_startup(self):
         import os

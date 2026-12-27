@@ -70,6 +70,11 @@ class Worker(QThread):
                 if error.code == 410
                 else t("Der Server hat die Anfrage abgelehnt.", "The server rejected this request.")
             )
+        except client.TooLarge:
+            self.error = t(
+                "Der Server hat geantwortet, aber die Antwort ist für dieses Fenster zu groß.",
+                "The server answered, but the answer is too large for this window.",
+            )
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             self.error = t(
                 "Die Verbindung konnte nicht eingerichtet werden. Prüfe Serveradresse, Zertifikat und Netzwerk.",
@@ -1099,7 +1104,7 @@ class ConnectionPanel(ConnectionIdentity):
         self.programs = self.local_action(layout, "program_dialog.py", t("Programme für Lumen", "Programs for Lumen"),
             t("Eintragen oder entfernen. Danach im Web verbinden.", "Add or remove. Then connect on the web."), self.open_programs)
         self.computer = self.local_action(layout, "computer_dialog.py", t("Befehle auf diesem Rechner", "Commands on this computer"),
-            t("Befehle und Dateiübertragungen erlauben oder stoppen", "Allow or stop commands and file transfers"), self.open_computer)
+            t("Befehle, Dateiübertragungen und KI-Modell erlauben oder stoppen", "Allow or stop commands, file transfers and the AI model"), self.open_computer)
         self.system_access_button = QCheckBox(t("Automatische Systemabfragen", "Automatic system queries"))
         self.system_access_button.clicked.connect(self.change_system_access)
         layout.addWidget(self.system_access_button)
@@ -1284,8 +1289,8 @@ class ConnectionPanel(ConnectionIdentity):
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(self.config["server"] + "\n\n" + t("Das fällt für diesen Desktop weg:", "This desktop loses:") + "\n" + lost)
         dialog.setInformativeText(t(
-            "„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
-            "“Commands on this computer” is turned off and running commands end. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
+            "„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Auch das KI-Modell dieses Rechners benutzt Lumen dann nicht mehr; soll Lumen es wieder benutzen, setz den Haken nach dem Wiederherstellen neu. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
+            "“Commands on this computer” is turned off and running commands end. Lumen also stops using this computer’s AI model; to use it again, tick its box again after restoring the connection. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
         cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
         proceed = dialog.addButton(t("Trennen und Daten behalten", "Disconnect and keep data"), QMessageBox.AcceptRole)
         dialog.setDefaultButton(cancel)
@@ -1409,7 +1414,7 @@ class ConnectionPanel(ConnectionIdentity):
             if row["state"] == "waiting_approval" and "waits_for_part" in row:  # an older server says only the state
                 return t("Wartet auf Teilaufträge", "Waiting for subtasks") if row["waits_for_part"] else t("Wartet auf Erlaubnis", "Waiting for permission")
             if row["state"] == "queued" and row.get("engine_trace"):
-                return t("Wartet auf den Anbieter", "Waiting for the provider")
+                return t("Wartet auf das Modell", "Waiting for the model")
             return states.get(row["state"], row["state"])
 
         self.sections["tasks"].setText(

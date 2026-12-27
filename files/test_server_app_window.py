@@ -84,8 +84,10 @@ class PrivateHostFixture(unittest.TestCase):
             def do_POST(self):self.handle_request()
             def do_PUT(self):self.handle_request()
             def handle_request(self):
-                cls.calls.append(dict(path=self.path,method=self.command,bearer=bool(self.headers.get('Authorization')),
-                                      cookie=bool(self.headers.get('Cookie')),web='QtWebEngine' in self.headers.get('User-Agent','')))
+                # Chromium asks for the page's icon by itself, at its own time: nobody's call, neither the window's nor the page's.
+                if self.path!='/favicon.ico':
+                    cls.calls.append(dict(path=self.path,method=self.command,bearer=bool(self.headers.get('Authorization')),
+                                          cookie=bool(self.headers.get('Cookie')),web='QtWebEngine' in self.headers.get('User-Agent','')))
                 raw_body=self.rfile.read(int(self.headers.get('Content-Length','0')))
                 body=raw_body if self.command=='PUT' else json.loads(raw_body or b'{}')
                 status=200;cookie=False
@@ -155,6 +157,10 @@ class PrivateHostFixture(unittest.TestCase):
                         cls.write_started.set();cls.release_write.wait(timeout=10)
                     status=403;data={'detail':'App jobs remain gated.'}
                 elif self.path=='/api/ping':data={'cookie':'lumen_session='+'c'*43 in self.headers.get('Cookie','')}
+                elif self.path=='/api/desktop/events/stream':
+                    # One event and the end: the page's own stream then asks again by itself, as after a lost connection.
+                    self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
+                    self.wfile.write(b'retry: 200\nevent: ready\ndata: {}\n\n');return
                 elif self.path.startswith('/api/chats/'):
                     self.send_response(200);self.send_header('Content-Type','image/png')
                     self.send_header('Content-Disposition','attachment; filename="picture.png"')

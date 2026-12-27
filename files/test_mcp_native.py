@@ -11,6 +11,7 @@ from unittest.mock import patch
 from PySide6.QtCore import QSettings
 from lumen_store import Store
 from lumen_mcp_tools import invoke, DEFINITIONS
+from lumen_service import ask
 from test_mcp import mcp
 
 
@@ -49,6 +50,17 @@ class NativeMCPTest(unittest.TestCase):
         self.assertIn('lumen_task_get', caps['read_tools'])
         self.assertEqual(caps['available_write_tools'], [])
         self.assertFalse(DEFINITIONS['lumen_provider_limits']['action'])
+
+    def test_release_news_reach_the_person_whole(self):
+        # install.json as the package writes it, read by the service with limits of its own (self_info.rs): a record
+        # that is too large reads as nothing, and news beyond its limits are cut. So it holds this version's news only.
+        repo = Path(__file__).resolve().parents[1]
+        written = subprocess.run([sys.executable, repo/'packaging/source-identity.py', repo, '--kind', 'system'],
+            env=dict(os.environ, LUMEN_SOURCE_URL='https://example.org/lumen.git'), capture_output=True, check=True).stdout
+        (self.root/'install.json').write_bytes(written)
+        told = ask(dict(op='desktop.info', topic='release', manifest=str(self.root/'install.json')), timeout=7)
+        news = json.loads((repo/'packaging/desktop-release.json').read_text())['changes']
+        self.assertEqual(told['installed_changes'], news, f'install.json has {len(written)} bytes')
 
     def test_notification_options_share_ui_settings_and_validate_before_changes(self):
         settings = QSettings('Lumen', 'Assistant')

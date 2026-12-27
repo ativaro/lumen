@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from tools_data import Library, validate_segments, meeting_result, selected_sources, fetch_article, ArticleParser, web_url, Cancelled
+from tools_data import Library, validate_segments, meeting_result, fetch_article, ArticleParser, web_url, Cancelled
 from tools_ui import Job
 
 
@@ -44,8 +44,6 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(parser.text(),'Titel\nInhalt & mehr')
         with self.assertRaises(ValueError): web_url('file:///etc/passwd')
         with self.assertRaises(ValueError): web_url('https://user:pw@example.com')
-        self.assertEqual(len(selected_sources([dict(text='yes'),dict(text='no',selected=False)])),1)
-        with self.assertRaises(ValueError): selected_sources([dict(text='x'*70001)])
 
 
     def test_household_deadlines_and_document_persistence(self):

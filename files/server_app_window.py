@@ -53,7 +53,8 @@ DRAFT_READ = "window.__lumenComposeDraft ?? ''"
 APP_DRAFT_SCRIPT = """(() => {
  const capture=()=>{
   const warning=new Event('beforeunload',{cancelable:true});
-  if(window.dispatchEvent(warning)){window.__lumenAppDraft='';return;}
+  window.__lumenAppAsks=!window.dispatchEvent(warning);
+  if(!window.__lumenAppAsks){window.__lumenAppDraft='';return;}
   window.__lumenAppDraft=Array.from(document.querySelectorAll(
    'main textarea,main input[type=text],main input:not([type]),dialog[open] textarea,dialog[open] input[type=text]'))
    .map(el=>el.value).filter(Boolean).join('\\n\\n').slice(0,262000);
@@ -62,7 +63,10 @@ APP_DRAFT_SCRIPT = """(() => {
  document.addEventListener('change',()=>setTimeout(capture,0),true);
  window.__lumenCaptureAppDraft=capture;
 })()"""
-APP_DRAFT_READ = "window.__lumenCaptureAppDraft?.(); window.__lumenAppDraft ?? ''"
+# Its words, and beside them whether it would ask before it goes: a file or a recording only it holds has no words.
+# As JSON text: a list does not come back from `runJavaScript`.
+APP_DRAFT_READ = ("window.__lumenCaptureAppDraft?.(); "
+                  "JSON.stringify([window.__lumenAppDraft ?? '', window.__lumenAppAsks === true])")
 PRIVATE_DRAFT_SCRIPT = """window.__lumenPrivateDraft=()=>{
  const warning=new Event('beforeunload',{cancelable:true});
  return window.dispatchEvent(warning)?'':'unsaved';
@@ -301,6 +305,8 @@ class ServerAppWindow(QMainWindow):
         self._app_title = tr(self._app_name)
         self._binding=session.binding;self._bound_profile=None;self._profile_cookie=None
         self._live = self._loaded = self._disposed = self._closing = self._leaving = self._hangs = False
+        self._away = False  # Chat's page is on screen without the Server, as it is in a browser without a connection
+        self._page_asks = False  # an app page's own word at the last read of its draft (`APP_DRAFT_READ`)
         self._granted = []  # what Chat & Meet was granted (microphone, camera, screen), taken back in block()
         self._meeting = False  # camera, screen or a meeting's service were used by the loaded page
         self._meeting_services = set()  # the `wss:` addresses the loaded page of Chat & Meet names
@@ -347,7 +353,9 @@ class ServerAppWindow(QMainWindow):
         if session.binding.app=='notes':self.copy.setText(tr('Textkopie der ungespeicherten Notiz'))
         if pilot_connection is not None and session.binding.app=='compose':self.copy.hide()
         layout.addStretch();self.stack.addWidget(self.status_page)
-        self.timer = QTimer(self);self.timer.timeout.connect(self.verify)
+        self.timer = QTimer(self)
+        # A window the Server never answered has no session to read: it connects instead.
+        self.timer.timeout.connect(lambda:self.verify(reconnect=not self._loaded and not self.session.has_cookie))
         if not WEBENGINE:
             self.status.setText(tr('Qt WebEngine fehlt. Diese Serveransicht ist nicht verfügbar.'))
             self.retry.setEnabled(False);return
@@ -719,7 +727,7 @@ class ServerAppWindow(QMainWindow):
         self._show_seat_hint()
         if self._loaded:
             if not self._cookie_valid():self.block('cookie');return
-            self._live=True;self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+            self._live=True;self._away=False;self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
             self._queue_theme(reveal=True);self.timer.start(POLL_MS)
             if ready is not None:ready()
             return
@@ -727,7 +735,7 @@ class ServerAppWindow(QMainWindow):
         if self._live:return
         cookies = QNetworkCookie.parseCookies(self.session.web_cookie())
         if len(cookies)!=1 or cookies[0].sameSitePolicy()!=QNetworkCookie.SameSite.Strict:self.block('cookie');return
-        self._live = True
+        self._live = True;self._away=False
         # A discarded page keeps its profile and cookie. Set again, the cookie would first be removed, which blocks
         # the window for good: load the app directly.
         if self._cookie_valid():
@@ -928,13 +936,15 @@ class ServerAppWindow(QMainWindow):
         if (self.page is None or not self._loaded or self._hangs
                 or self.page.lifecycleState()==QWebEnginePage.LifecycleState.Frozen):callback();return
         generation = self._generation
+        read = (PRIVATE_DRAFT_READ if self._binding.app=='vault' else NOTES_DRAFT_READ if self.session.binding.app=='notes'
+                else DRAFT_READ if self.session.binding.app=='compose' else APP_DRAFT_READ)
         def captured(value):
             if self._disposed or generation!=self._generation:return
+            if read==APP_DRAFT_READ and value:value,self._page_asks=json.loads(value)
             if isinstance(value,str):self.session.remember_draft(value)
             self.copy.setEnabled(bool(self.session.draft(self.session.binding)) and self._copy_allowed())
             callback()
-        (ask or self.page.runJavaScript)(PRIVATE_DRAFT_READ if self._binding.app=='vault' else NOTES_DRAFT_READ if self.session.binding.app=='notes' else DRAFT_READ if self.session.binding.app=='compose' else APP_DRAFT_READ,
-            QWebEngineScript.ScriptWorldId.ApplicationWorld,captured)
+        (ask or self.page.runJavaScript)(read,QWebEngineScript.ScriptWorldId.ApplicationWorld,captured)
 
     def _disconnected(self):
         # A revoked device loses its pairing file through the connector, or the Server refuses it first.
@@ -953,12 +963,21 @@ class ServerAppWindow(QMainWindow):
         # permission back ends that, without waiting for the renderer, and the next recording asks again.
         for granted in self._granted:granted.reset()
         self._granted=[]
-        self.stack.setCurrentWidget(self.status_page);self.retry.setEnabled(True)
+        self.retry.setEnabled(True)
         # A lock for want of a connection opens by itself: the same read, in calm intervals, for as long as the session
-        # can be renewed. Refused access, another account and a disconnected device end that; what the page itself
-        # refuses (cookie, certificate, crashed renderer) waits for the person.
-        trying=reason in ('offline','expired','load') and self.session.can_renew and not self._disconnected()
+        # can be renewed, or was never there because the Server did not answer. Refused access, another account and a
+        # disconnected device end that; what the page itself refuses (cookie, certificate, crashed renderer) waits for
+        # the person.
+        trying=(reason in ('offline','expired','load') and not self._disconnected() and (self.session.can_renew
+                or reason=='offline' and not self._loaded and not self.session.has_cookie))
         if trying:self.timer.start(RETRY_MS)
+        # For want of a connection alone, Chat's own page copes as in a browser: it stays on screen, holds what she
+        # writes and sends it once the session is proven again; until then nothing of it goes out (`OriginRequests`).
+        # Only silence counts as that want: after an answer (an error, an unknown certificate) the page is covered while
+        # the window tries again. A meeting is dropped as before, and whatever else ends here covers the page.
+        self._away=(trying and reason!='load' and not self.session.answered and self._binding.app=='chat'
+                    and self._loaded and not self._meeting)
+        self.stack.setCurrentWidget(self.view if self._away else self.status_page)
         if self._disconnected():
             text=tr('Dieses Gerät wurde vom Server getrennt. Eingaben werden nicht erneut gesendet. '
                     'Verbinde es neu und öffne die App noch einmal.')
@@ -968,6 +987,9 @@ class ServerAppWindow(QMainWindow):
         elif trying and reason!='load':text=tr('Keine Verbindung zum Server. Lumen versucht es selbst weiter.')
         else:text=tr('App-Sitzung nicht verfügbar. Eingaben werden nicht erneut gesendet.')
         self.status.setText(text)
+        if self._away:
+            # Covered a moment ago (an error before the silence), the page is frozen.
+            self.page.setLifecycleState(QWebEnginePage.LifecycleState.Active);return
         if self._binding.app=='vault' or self._meeting:
             # A hung renderer must never keep an unlocked Vault alive after revocation, nor share a screen: a shared
             # screen survives the withdrawn permission, and a frozen page stays in the meeting. No draft read first.
@@ -1053,12 +1075,13 @@ class ServerAppWindow(QMainWindow):
         if self._closing:return
         self._closing=True
         def finish():
-            draft=self.session.draft(self.session.binding)
+            # Words she typed, or what only the page holds: a page that was dropped holds nothing any more.
+            unsent=self.session.draft(self.session.binding) or self._page_asks and self._loaded
             keep=getattr(self,'_chat_keep',None)
             prompt=(tr('Ungespeicherte Notizänderungen verwerfen und schließen? Bereits gespeicherte Inhalte bleiben auf dem Server.')
-                if self.session.binding.app=='notes' else keep.question if keep is not None and keep.kept and draft else
+                if self.session.binding.app=='notes' else keep.question if keep is not None and keep.kept and unsent else
                 tr('Ungesendete Eingaben verwerfen und schließen? Ein Serverauftrag kann weiterlaufen.'))
-            if (draft or self.session.uncertain) and QMessageBox.question(self,self._app_title,prompt,
+            if (unsent or self.session.uncertain) and QMessageBox.question(self,self._app_title,prompt,
                     QMessageBox.StandardButton.Discard|QMessageBox.StandardButton.Cancel,
                     QMessageBox.StandardButton.Cancel)!=QMessageBox.StandardButton.Discard:
                 self._stay();return

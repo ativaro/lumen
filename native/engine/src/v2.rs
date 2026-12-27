@@ -117,6 +117,19 @@ fn providers_own(error: &Value) -> bool {
         .is_some_and(|status| (500..600).contains(&status))
 }
 
+/// A tool call the engine ran to an end, also one that ended in an error. A call it never ran it closes with an
+/// error too, then without `time.ran`; one it cut off itself as `aborted`.
+fn ran(part: &Value) -> bool {
+    part["type"] == "tool"
+        && match part["state"]["status"].as_str() {
+            Some("completed") => true,
+            Some("error") => {
+                !part["time"]["ran"].is_null() && part["state"]["error"]["type"] != "aborted"
+            }
+            _ => false,
+        }
+}
+
 fn messages(sid: &str, data: &Value) -> Result<Value, Error> {
     // History pages are newest first, exports already chronological.
     project_messages(sid, list(data)?.iter().rev())
@@ -129,6 +142,8 @@ fn project_messages<'a>(
     let mut rows = Vec::<Value>::new();
     let mut ids = std::collections::HashSet::new();
     let mut parent = None;
+    // Whether the engine tried to shorten the history in this turn: it does so when a request does not fit the model.
+    let mut shortened = false;
     // Only the closing idle record can confirm a completed turn.
     for row in rows_in {
         let id = string(&row["id"])?;
@@ -140,6 +155,7 @@ fn project_messages<'a>(
         // or an internal system update in a conversation event.
         let mut info = json!({"sessionID":sid,"id":id,"time":{"created":row["time"]["created"]}});
         match string(&row["type"])? {
+            "compaction" => shortened = true,
             "user" => {
                 parent = Some(id);
                 info["role"] = json!("user");
@@ -152,20 +168,31 @@ fn project_messages<'a>(
                 rows.push(json!({"info":info,"parts":parts}));
             }
             "assistant" => {
-                if !row["error"].is_null() {
-                    // Failure is final only when the corresponding idle record arrives.
+                // A failed answer keeps the calls it ran: she sees the steps, and a new attempt hears of them. Its
+                // words are left to the next attempt, and failure is final only with the corresponding idle record.
+                let broken = !row["error"].is_null();
+                if broken && !row["content"].as_array().is_some_and(|c| c.iter().any(ran)) {
                     continue;
                 }
                 info["role"] = json!("assistant");
-                info["finish"] = row["finish"].clone();
-                info["tokens"] = row["tokens"].clone();
-                info["cost"] = row["cost"].clone();
+                if broken {
+                    // Never a finished answer, and nothing is counted by it: the Server counts a broken answer
+                    // from its relay.
+                    info["finish"] = json!("broken");
+                } else {
+                    info["finish"] = row["finish"].clone();
+                    info["tokens"] = row["tokens"].clone();
+                    info["cost"] = row["cost"].clone();
+                }
                 info["parentID"] = json!(parent);
                 info["modelID"] = row["model"]["id"].clone();
                 info["providerID"] = row["model"]["providerID"].clone();
                 info["time"]["completed"] = Value::Null;
                 let mut parts = vec![];
                 for (n, c) in list(&row["content"])?.iter().enumerate() {
+                    if broken && !ran(c) {
+                        continue;
+                    }
                     check_owner(c, sid, id)?;
                     let mut part = c.clone();
                     if c["type"] == "tool" {
@@ -201,6 +228,13 @@ fn project_messages<'a>(
                         // rejected request. Never parse or expose its body.
                         (Some("provider.no-route"), _)
                         | (Some("provider.invalid-request"), Some(404)) => "model",
+                        // The engine names neither a kind nor the provider's code here. That it tried to shorten the
+                        // history says the request did not fit, and here neither that nor the request itself helped.
+                        (Some("provider.invalid-request" | "compaction.failed"), _)
+                            if shortened =>
+                        {
+                            "long"
+                        }
                         _ => "failed",
                     };
                     let mut failure = json!({"name":"ProviderError","lumen_v2":kind});
@@ -212,12 +246,14 @@ fn project_messages<'a>(
                         json!({"info":{"id":id,"sessionID":sid,"role":"assistant","parentID":parent,
                         "time":row["time"],"error":failure},"parts":[]}),
                     );
-                } else if let Some(last) =
-                    rows.last_mut().filter(|v| v["info"]["role"] == "assistant")
+                } else if let Some(last) = rows
+                    .last_mut()
+                    .filter(|v| v["info"]["role"] == "assistant" && v["info"]["finish"] != "broken")
                 {
                     last["info"]["time"]["completed"] = row["time"]["created"].clone();
                 }
                 parent = None;
+                shortened = false;
             }
             _ => {}
         }
@@ -988,6 +1024,72 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_answer_keeps_the_calls_it_ran_and_is_never_the_answer() {
+        // As OpenCode 2.6.7 stores an answer that broke off: it closes the calls it never ran with an error too.
+        let call = |status: &str, ran: bool, kind: &str| {
+            let mut time = json!({"created":1});
+            if ran {
+                time["ran"] = json!(2);
+            }
+            json!({"type":"tool","id":format!("call_{kind}"),"name":"write","time":time,
+                   "state":{"status":status,"input":{},"error":{"type":kind,"message":"gone"}}})
+        };
+        let broken = json!({"type":"assistant","id":"a","finish":"error","time":{"created":1,"completed":3},
+            "tokens":{"input":9},"cost":1,"retry":{"error":{"response":{"body":"SECRET"}}},
+            "error":{"type":"provider.transport","message":"SECRET"},
+            "content":[{"type":"text","text":"I will wri"},
+                       call("completed", true, "none"),
+                       call("error", true, "tool.execution"),
+                       call("error", false, "provider.transport"),
+                       call("error", true, "aborted"),
+                       call("running", true, "unfinished")]});
+        let asked = json!({"type":"user","id":"u","text":"ask"});
+        for end in [
+            None,
+            Some(json!({"outcome":"succeeded"})),
+            Some(json!({"outcome":"failed","error":{"type":"empty-response"}})),
+            Some(json!({"outcome":"failed","error":{"type":"provider.transport"}})),
+        ] {
+            let mut data = vec![asked.clone(), broken.clone()];
+            if let Some(mut idle) = end.clone() {
+                idle["type"] = json!("idle");
+                idle["id"] = json!("e");
+                idle["time"] = json!({"created":4});
+                data.push(idle);
+            }
+            let newest_first: Vec<&Value> = data.iter().rev().collect();
+            let rows = messages("ses_1", &json!(newest_first)).unwrap();
+            let step = &rows[1];
+            let kept: Vec<&str> = step["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(kept, ["prt_a_1", "prt_a_2"], "{rows}");
+            assert_eq!(step["info"]["parentID"], "u");
+            assert_eq!(step["info"]["finish"], "broken");
+            assert!(step["info"]["time"]["completed"].is_null(), "{rows}");
+            for absent in ["error", "tokens", "cost"] {
+                assert!(step["info"].get(absent).is_none(), "{absent} {rows}");
+            }
+            assert!(!rows.to_string().contains("SECRET"), "{rows}");
+            let failed = end.is_some_and(|idle| idle["error"]["type"] == "provider.transport");
+            assert_eq!(
+                rows.as_array().unwrap().len(),
+                if failed { 3 } else { 2 },
+                "{rows}"
+            );
+            assert_eq!(rows[2]["info"]["error"].is_object(), failed, "{rows}");
+            // A kept history reads the same.
+            let saved = json!({"info":{"id":"ses_1","agent":"a","projectID":"p","model":{"id":"m","providerID":"p"},
+                "location":{"directory":"/"},"permissions":[]},"messages":data});
+            let saved = transfer::SessionSnapshot::decode("ses_1", saved.to_string().as_bytes());
+            assert_eq!(saved.unwrap().messages().unwrap(), rows);
+        }
+    }
+
+    #[test]
     fn a_model_that_says_nothing_ends_its_turn_normally() {
         // Newest first: the engine asked again and then gave up with a failure of its own.
         let data = json!([
@@ -1037,6 +1139,30 @@ mod tests {
             assert_eq!(rows[1]["info"]["parentID"], "u");
             assert!(!rows.to_string().contains("sensitive"));
         }
+    }
+
+    #[test]
+    fn a_request_that_does_not_fit_the_model_is_told_apart() {
+        // As OpenCode 2.6.7 records it, newest first: the refused answer, its attempt to shorten the history, the end.
+        let kind = |end: &str, shortening: Option<&str>| {
+            let error = json!({"type":end,"status":400,"message":"SECRET"});
+            let mut data = vec![
+                json!({"id":"i","type":"idle","outcome":"failed","error":error}),
+                json!({"id":"a","type":"assistant","error":error,"content":[]}),
+            ];
+            if let Some(status) = shortening {
+                data.push(json!({"id":"c","type":"compaction","status":status,"error":error}));
+            }
+            data.push(json!({"id":"u","type":"user","text":"question"}));
+            let rows = messages("s", &json!(data)).unwrap();
+            assert!(!rows.to_string().contains("SECRET"), "{rows}");
+            rows[1]["info"]["error"]["lumen_v2"].clone()
+        };
+        assert_eq!(kind("provider.invalid-request", Some("failed")), "long");
+        assert_eq!(kind("provider.invalid-request", Some("completed")), "long");
+        assert_eq!(kind("compaction.failed", Some("failed")), "long");
+        assert_eq!(kind("provider.invalid-request", None), "failed");
+        assert_eq!(kind("provider.internal", Some("failed")), "failed");
     }
 
     #[test]

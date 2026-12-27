@@ -3,15 +3,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import threading
 from uuid import UUID
 
-from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QUrl
+from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtWidgets import QMessageBox
 from lumen_i18n import tr
 from lumen_activation import present
 from interop_data import Registry
-from server_app_session import AppSession, Binding, SessionError, APPS, APP_NAMES, origin
-from server_app_window import ServerAppWindow, _connection
+from server_app_session import AppSession, Binding, SessionError, APPS, APP_NAMES, origin, no_answer
+from server_app_window import ServerAppWindow, _connection, RETRY_MS
 import lumen_connect
 
 
@@ -37,6 +38,9 @@ def verify_context(kind='notes'):
         try:return context(job, kind)
         # Job.failed preserves only text; retain the category for actionable recovery.
         except SessionError as error:return error
+        except Exception as error:
+            if not no_answer(error):raise
+            return SessionError('offline')
     while True:
         try:
             result = run_job(None, tr(APP_NAMES[kind][0])+' · '+tr('Serververbindung wird geprüft …'), check)
@@ -73,10 +77,34 @@ def runtime_root(binding, stamp):
     return root
 
 
+def wait_for_server(dialog, retry):
+    """Without an answer of the Server the dialog reads again by itself, in the calm intervals of a locked window, and
+    goes on once there is an answer: no click, and no new window each time it does not. The timer is the caller's."""
+    back = threading.Event()
+    reading = []
+    def read():
+        try:lumen_connect.request(_connection()[0], '/bridge/me', timeout=10)
+        except Exception as error:
+            if no_answer(error):return
+        back.set()  # any other outcome is an answer: the start reads again and says what it means
+    def look():
+        if not dialog.isVisible():return
+        if back.is_set():retry.click()
+        elif not (reading and reading[-1].is_alive()):
+            reading[:] = [threading.Thread(target=read, daemon=True)]
+            reading[0].start()
+    timer = QTimer()
+    timer.timeout.connect(look)
+    timer.start(RETRY_MS)
+    return timer
+
+
 def recover(kind='notes', error=None):
     title=tr(APP_NAMES[kind][0])
     permission = isinstance(error, SessionError) and error.kind == 'permission'
-    message = (tr('Für dieses Gerät fehlt die Freigabe für {app}. Öffne auf deinem Lumen Server '
+    offline = isinstance(error, SessionError) and error.kind == 'offline'
+    message = (tr('Keine Verbindung zum Server. Lumen versucht es selbst weiter.') if offline else
+               tr('Für dieses Gerät fehlt die Freigabe für {app}. Öffne auf deinem Lumen Server '
                   'Einstellungen → Verbindungen und Geräte → Geräte → dieses Gerät → Serverdaten und aktiviere {app}. '
                   'Danach „Erneut prüfen“ wählen.').format(app=title) if permission else
                tr('Diese Lumen-App benötigt eine gültige Serververbindung und ihre Gerätefreigabe. '
@@ -89,6 +117,7 @@ def recover(kind='notes', error=None):
     close = dialog.addButton(tr('Schließen'), QMessageBox.RejectRole)
     dialog.setDefaultButton(retry)
     dialog.setEscapeButton(close)
+    watch = wait_for_server(dialog, retry) if offline else None  # ends with this call
     while True:
         dialog.exec()
         selected = dialog.clickedButton()

@@ -32,8 +32,10 @@ class Keep(QObject):
 
     def _ours(self):
         w = self.window
-        # A window that is still open when its pairing ends keeps nothing and gives nothing.
-        return bool(not w._disposed and w._live and w.session.usable and w.page is not None and not w._disconnected()
+        # A window that is still open when its pairing ends keeps nothing and gives nothing. One that only lost its
+        # connection goes on keeping: what she writes meanwhile must survive closing it.
+        return bool(not w._disposed and (w._live and w.session.usable or w._away) and w.page is not None
+                    and not w._disconnected()
                     and w.session.binding == w._binding
                     and w.page.url().toString().startswith(w._binding.origin + '/'))
 

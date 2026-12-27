@@ -54,9 +54,11 @@ def visible(text):
 
 
 def provider_note(row):
-    """What the Server says of a wait for the AI provider (`engine_trace.provider`), as the web shows it
+    """What the Server says of a wait for the model (`engine_trace.provider`), as the web shows it
     (web/src/conversations.tsx, ProviderNote): when it tries again or from when the provider answers again, and the
-    provider's words. '' where the Server says nothing."""
+    provider's words; where the Server marks a sentence as Lumen's own (`lumen`), that and the next attempt. A note
+    without the mark, as an older Server writes it, counts as the provider's words. '' where the Server says
+    nothing."""
     note = (row.get('engine_trace') or {}).get('provider')
     if not isinstance(note, dict) or note.get('state') == 'waiting' and row.get('state') in TERMINAL:
         return ''
@@ -72,8 +74,13 @@ def provider_note(row):
         day = locale.toString(QTime(until.hour, until.minute), QLocale.ShortFormat)
         if until.date() != date.today():
             day = locale.toString(QDate(until.year, until.month, until.day), QLocale.ShortFormat) + ' ' + day
+    if note.get('lumen'):
+        words.append(visible(tr(str(note['lumen']))))
+        if day and note.get('state') == 'waiting':
+            words.append(tr('Nächster Versuch: {0}', day))
+        return ' '.join(words)
     if note.get('state') == 'waiting':
-        words.append(tr('Wartet auf den Anbieter. Nächster Versuch: {0}', day) if day else tr('Wartet auf den Anbieter'))
+        words.append(tr('Wartet auf das Modell. Nächster Versuch: {0}', day) if day else tr('Wartet auf das Modell'))
     elif day:
         words.append(tr('Laut Modellanbieter frühestens wieder ab {0}.', day))
     quote = visible(' '.join(str(note.get('quote') or '').split()))
@@ -83,10 +90,13 @@ def provider_note(row):
 
 
 def still_waits(row):
-    """Whether a running run sits out the provider now: a note of a wait whose next attempt is still to come."""
+    """Whether a running run sits out the model now: a note of a wait whose next attempt is still to come, or
+    runs and has not answered (the Server names no time then)."""
     note = (row.get('engine_trace') or {}).get('provider')
     if not isinstance(note, dict) or note.get('state') != 'waiting':
         return False
+    if not note.get('until'):
+        return True
     try:
         return datetime.fromisoformat(str(note.get('until'))).astimezone() > datetime.now().astimezone()
     except (ValueError, OverflowError, OSError):
@@ -284,7 +294,7 @@ class DesktopBackend(OpenCodeBackend):
         origin = self.server_origin
         def work():
             try:
-                from lumen_connect import request, request_seated
+                from lumen_connect import request, request_seated, server_reason
                 config, current = connection()
                 if current != binding:
                     raise ValueError('Connection changed')
@@ -299,16 +309,21 @@ class DesktopBackend(OpenCodeBackend):
                         raise ValueError('Connection changed')
                 return generation, operation, result, False
             except HTTPError as error:
-                rejected = operation == 'submit' and bool(submission[2]) and error.code == 413 and error.geturl() == origin + '/bridge/tasks'
+                # The task route judged the request itself: it is surely not taken, and why is the Server's to say.
+                rejected = operation == 'submit' and bool(submission[2]) and error.code in (400, 413, 422) and error.geturl() == origin + '/bridge/tasks'
+                reason = server_reason(error) if rejected else ''
                 error.close()
                 if rejected:
-                    return generation, operation, dict(rejected_submission=submission, local_context_error=tr('Die gewählten Inhalte überschreiten das Serverlimit. Bitte weniger oder kleinere Quellen auswählen.')), False
+                    reason = reason or (tr('Der Auftrag überschreitet das Serverlimit. Bitte den Text kürzen oder weniger Quellen auswählen.') if error.code == 413
+                                        else tr('Der Server hat den Auftrag nicht angenommen (HTTP {0}).', error.code))
+                    return generation, operation, dict(rejected_submission=submission, local_context_error=reason), False
                 if operation in ('submit', 'receipt') and error.code in DISTURBED:
                     return generation, operation, dict(later=submission), False
                 return generation, operation, None, True
-            except Exception:
-                # Never expose bearer headers, provider responses or credentials.
-                return generation, operation, None, True
+            except Exception as error:
+                # Never expose bearer headers, provider responses or credentials. An answer that is too large is told
+                # apart from none: the Server is there, and what was sent has arrived.
+                return generation, operation, getattr(error, 'too_large', None), True
         reply = Reply()
         reply.result.connect(self._received)
         def deliver():
@@ -372,7 +387,8 @@ class DesktopBackend(OpenCodeBackend):
                 self.handover = None
                 self.remember(self.remote_key,remove=True);self.remote_key='';self.remote_active=False
                 self.polling=False;self.timer.stop();self.set_busy(False)
-                self.failed.emit(data['local_context_error']);self.statusChanged.emit(tr('Auswahl verkleinern und erneut senden.'))
+                self.failed.emit(data['local_context_error'])
+                self.statusChanged.emit(tr('Anfrage fehlgeschlagen') if 'rejected_submission' in data else tr('Auswahl verkleinern und erneut senden.'))
                 return
         if error:
             if operation in ('models','approvals','approval_reply'):
@@ -393,8 +409,10 @@ class DesktopBackend(OpenCodeBackend):
             self.polling = False
             self.timer.stop()
             self.set_busy(False)
-            self.failed.emit(tr('Server nicht erreichbar oder Zugriff nicht erlaubt. Verbindung prüfen; der Auftrag wurde nicht erneut gesendet.'))
-            self.statusChanged.emit(tr('Serverstatus unbekannt · Verbindung prüfen'))
+            large = data == 'too_large'
+            self.failed.emit(tr('Der Lumen Server hat geantwortet, aber die Antwort ist für dieses Gerät zu groß. Das Gespräch steht im Browser.')
+                             if large else tr('Server nicht erreichbar oder Zugriff nicht erlaubt. Verbindung prüfen; der Auftrag wurde nicht erneut gesendet.'))
+            self.statusChanged.emit(tr('Server · Antwort zu groß für dieses Gerät') if large else tr('Serverstatus unbekannt · Verbindung prüfen'))
             return
         if operation == 'approvals':
             if self.waits_for_part:
@@ -632,7 +650,7 @@ class DesktopBackend(OpenCodeBackend):
             return super().send(text, files, *args, **kwargs)
         if self.busy or not text.strip() or not self.preflight(files or kwargs.get('screen_image')):
             return False
-        if len(text) > 20000 or kwargs.get('proposal') or kwargs.get('project_task'):
+        if kwargs.get('proposal') or kwargs.get('project_task'):
             self.failed.emit(tr('Dieser Auftrag wird in Servergesprächen noch nicht unterstützt. Dafür in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'))
             return False
         try:
@@ -709,7 +727,9 @@ class DesktopBackend(OpenCodeBackend):
                 file=request('/bridge/context-files/'+str(uuid5(receipt,str(index))),item)
                 refs.append(dict(id=file['id'],kind='file',revision=file['version']))
             if drive_refs and connection()[1]!=self.binding:raise ValueError('Connection changed')
-            answer, state = request.seated('/bridge/tasks', dict(body, attachments=refs))
+            try:answer, state = request.seated('/bridge/tasks', dict(body, attachments=refs))
+            except OverflowError:  # more than the service carries, so also more than the Server takes: nothing was sent
+                return dict(local_context_error=tr('Der Auftrag überschreitet das Serverlimit. Bitte den Text kürzen oder weniger Quellen auswählen.'))
             return dict(answer, seat=state)
         self.submitting = True
         self.handover, self.disturbed = submit, 0

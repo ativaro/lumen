@@ -1,5 +1,6 @@
 """Missing device rights stay actionable through the real background-job dialog."""
 import threading
+import time
 import sys
 import hashlib
 import json
@@ -126,6 +127,59 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(opened, [self.config['server'] + '/?app=devices&device=' + self.config['device_id']])
         self.assertEqual(len(requests), 2)
         self.assertTrue(all(thread != owner_thread for thread in requests))
+
+    def recovery(self, *failures):
+        """The texts of the recovery dialogs of one start whose reads of the Server fail as `failures` say, in turn;
+        a dialog that stays for two seconds is closed by hand."""
+        self.me['capabilities'] = ['notes', 'code']
+        failures, reads, seen = list(failures), [], []
+        def profile(*args, **kwargs):
+            reads.append(None)
+            if failures:
+                raise failures.pop(0)
+            return dict(self.me)
+        self.enterContext(patch.object(launch.lumen_connect, 'request', side_effect=profile))
+        self.enterContext(patch.object(launch, 'RETRY_MS', 100, create=True))
+        since = [None, 0]  # the dialog on screen and since when
+        def watch():
+            dialog = QApplication.activeModalWidget()
+            if not isinstance(dialog, QMessageBox):
+                return
+            if dialog is not since[0]:
+                since[:] = [dialog, time.monotonic()]; seen.append(dialog.text())
+            elif time.monotonic() - since[1] > 2:
+                next(b for b in dialog.buttons() if b.text() == 'Schließen').click()
+        timer = self.timer(watch)
+        checked = launch.verify_context('code')
+        timer.stop()
+        return checked, seen, len(reads)
+
+    def test_a_start_without_an_answer_of_the_server_goes_on_by_itself(self):
+        import urllib.error
+        gateway = urllib.error.HTTPError('https://synthetic.invalid/bridge/me', 503, 'update', {}, None)
+        checked, seen, reads = self.recovery(ConnectionRefusedError(), gateway, ConnectionRefusedError())
+        self.assertIsNotNone(checked)
+        # One dialog that says what is going on and goes by itself once the Server answers: no click, no flicker.
+        self.assertEqual(seen, ['Keine Verbindung zum Server. Lumen versucht es selbst weiter.'])
+        self.assertGreaterEqual(reads, 4)
+
+    def test_a_refusal_waits_for_the_person(self):
+        import urllib.error
+        refused = urllib.error.HTTPError('https://synthetic.invalid/bridge/me', 403, 'no', {}, None)
+        checked, seen, reads = self.recovery(refused)
+        self.assertIsNone(checked)
+        self.assertEqual((len(seen), reads), (1, 1))
+        self.assertIn('Serververbindung', seen[0])
+
+    def test_a_refusal_after_the_silence_is_said(self):
+        import urllib.error
+        refused = lambda: urllib.error.HTTPError('https://synthetic.invalid/bridge/me', 401, 'gone', {}, None)
+        checked, seen, reads = self.recovery(ConnectionRefusedError(), refused(), refused())
+        self.assertIsNone(checked)
+        # The wait ends with the Server's answer, whatever it says: the start reads it and waits for the person.
+        self.assertEqual((len(seen), reads), (2, 3))
+        self.assertIn('versucht es selbst weiter', seen[0])
+        self.assertNotIn('selbst weiter', seen[1])
 
     def test_close_keeps_rights_unchanged(self):
         def answer():

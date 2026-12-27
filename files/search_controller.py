@@ -8,6 +8,7 @@ import sys
 from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QProcess, QSettings, QUrl, QFileSystemWatcher
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QPalette, QColor
 from lumen_i18n import tr, worker_process
+from conversation_actions import prompt_title
 from desktop_backend import DesktopBackend as OpenCodeBackend
 from lumen_conversation_binding import has_pairing
 from appearance_tokens import COLORS, RADII, DEFAULT_DESIGN, normalize_design
@@ -267,7 +268,7 @@ class SearchController(QObject):
         if text == self._query: return
         self.pending_app_submit = None
         self.clear_place_error()
-        self._query = text[:100000]; self.queryChanged.emit()
+        self._query = text; self.queryChanged.emit()
         if not self._conversation and not self._hidden:
             self.search(delay_files=True)
 
@@ -805,7 +806,7 @@ class SearchController(QObject):
         if len(self.last_answer) > 20000: self.show_error(tr('Bitte einen Abschnitt bis 20.000 Zeichen auswählen.')); return
         from lumen_memory import worker as memory_worker
         from wissen_data import worker as notebook_worker
-        title = (self.last_prompt or tr('Gespräch mit Lumen')).splitlines()[0][:120]
+        title = prompt_title(self.last_prompt or tr('Gespräch mit Lumen'))
         source = tr('Von dir gespeichert · Gespräch „')+title+'“'; text = self.last_answer
         job = Job(lambda job: memory_worker(job, self.tracker.store, 'remember', title=title, text=text, source=source) if remember else notebook_worker(job, self.tracker.store, 'save_memory', title=title, text=text, source=source), self)
         self.memory_job = job

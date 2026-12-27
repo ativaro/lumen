@@ -49,7 +49,7 @@ def available(payload):
         return result
     paths = payload.get('paths', []); text = bool(payload.get('text', '').strip())
     result = ['wissen.import', 'workbench.add', 'household.add', 'inbox.draft', 'inbox.task', 'inbox.event']
-    if (text and len(payload.get('text','')) <= 12000) or (not text and len(paths)==1 and Path(paths[0]).suffix.lower()=='.pdf'): result.append('translate.import')
+    if text or (len(paths)==1 and Path(paths[0]).suffix.lower()=='.pdf'): result.append('translate.import')
     if text:
         if not paths: result.append('workbench.question')
         result.append('meetings.agenda')
@@ -217,7 +217,6 @@ def apply(action, payload, choice, job, root=None, store=None, *, session=None, 
                 payload.pop('references')
                 if action=='translate.import' and Path(paths[0]).suffix.lower()!='.pdf':
                     text=Path(paths[0]).read_text(encoding='utf-8-sig')
-                    if len(text)>12000:raise ValueError(tr('Für Lumen Compose höchstens 12.000 Zeichen auswählen.'))
                     payload.update(text=text,paths=[])
             values, extend = _prepare(library, action, payload, choice, job, created)
             job.check()

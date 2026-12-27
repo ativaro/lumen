@@ -12,9 +12,6 @@ LANGUAGES = {
 }
 STYLES = {'neutral': 'Neutral', 'formal': 'Professionell', 'informal': 'Locker', 'friendly': 'Freundlich', 'concise': 'Kurz und klar'}
 MODES = {'translate': 'Übersetzen', 'rewrite': 'Umformulieren', 'correct': 'Rechtschreibung korrigieren'}
-MAX_TEXT = 12000
-
-
 def options(source='auto', target='de', style='neutral', mode='translate'):
     if source not in ('auto', *LANGUAGES) or target not in LANGUAGES or style not in STYLES or mode not in MODES:
         raise ValueError(tr('Bitte gültige Sprachen und einen Übersetzungsstil wählen.'))
@@ -23,8 +20,8 @@ def options(source='auto', target='de', style='neutral', mode='translate'):
 
 
 def text_segments(text):
-    if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT or '\0' in text:
-        raise ValueError(tr('Bitte einen Text mit 1 bis 12.000 Zeichen eingeben.'))
+    if not isinstance(text, str) or not text.strip() or '\0' in text:
+        raise ValueError(tr('Bitte einen Text eingeben.'))
     chunks = []
     pieces = re.split(r'(\n\s*\n)', text)
     for index in range(0, len(pieces), 2):
@@ -47,7 +44,6 @@ def batches(segments):
     result = []; current = []; count = 0
     for item in segments:
         size = sum(len(s) for s in item['parts'])
-        if size > 12000: raise ValueError(tr('Ein Textblock ist zu lang. Bitte das Dokument in kleinere Abschnitte teilen.'))
         if current and (count + size > 6000 or len(current) >= 12):
             result.append(current); current = []; count = 0
         current.append(dict(id=item['id'], parts=item['parts'])); count += size
@@ -103,6 +99,7 @@ def translate_sync(segments, settings, timeout=150):
         loop = QEventLoop(); timer = QTimer(); timer.setSingleShot(True)
         pending = batches(segments); result = {}; errors = []; index = 0
         def next_batch():
+            timer.start(timeout*1000)  # per request: a long text is many of them
             backend.send(prompt(pending[index], settings), proposal=True, title='Lumen Compose')
         def completed(success, answer):
             nonlocal index
@@ -114,7 +111,7 @@ def translate_sync(segments, settings, timeout=150):
             else: QTimer.singleShot(0, next_batch)
         def expired():
             errors.append(tr('Die Übersetzung hat zu lange gedauert.')); backend.stop(); loop.quit()
-        backend.completed.connect(completed); timer.timeout.connect(expired); timer.start(timeout*1000)
+        backend.completed.connect(completed); timer.timeout.connect(expired)
         QTimer.singleShot(0, next_batch)
         try:
             loop.exec()

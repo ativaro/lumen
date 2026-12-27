@@ -28,6 +28,7 @@ except ValueError:
 
 DEVICE = 'a5c704e4-c826-479b-bcde-41b2c8dc8efb'
 TOKEN = 'synthetic-device-token-0123456789-abcdefghi'
+SEAT = 'synthetic-seat-key-0123456789-abcdefghijklmnop'
 
 # A program speaking MCP over stdio. It records what reaches it.
 FAKE = r'''
@@ -256,7 +257,17 @@ class Paired(unittest.TestCase):
         self.polls = []
         self.stop = []
         self.old_server = False
+        self.seat_known = True
+        self.seen = []  # every request: path, bearer, body, the port it came from
+        self.refuse = lambda body: False  # a reply the Server no longer expects
         self.serve()
+
+    def pick(self, body, key):
+        """The request this question gets, if one waits."""
+        try:
+            return self.asked.get(timeout=2)
+        except queue.Empty:
+            return None
 
     def serve(self):
         certificates = self.root / 'ca'
@@ -273,11 +284,16 @@ class Paired(unittest.TestCase):
         test = self
 
         class Server(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'  # as a real one: a connection serves the next request too
+
             def log_message(self, *_): pass
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                if self.headers['Authorization'] != 'Bearer ' + TOKEN:
+                key = self.headers['Authorization'].removeprefix('Bearer ')
+                test.seen.append((self.path, key, body, self.client_address[1]))
+                # The person's own key is taken like the device token; an earlier Server knows no keys.
+                if key != TOKEN and (key != SEAT or not test.seat_known):
                     self.send_error(401)
                     return
                 if self.path == '/bridge/programs/poll':
@@ -285,15 +301,15 @@ class Paired(unittest.TestCase):
                     if test.old_server and 'computer' in body:
                         self.send_error(422)
                         return
-                    try:
-                        answer = dict(request=test.asked.get(timeout=2))
-                    except queue.Empty:
-                        answer = dict(request=None)
+                    answer = dict(request=test.pick(body, key))
                     running = body.get('computer', {}).get('running', [])
                     if stop := [job for job in test.stop if job in running]:
                         answer['stop'] = stop
                 else:
                     assert self.path == '/bridge/programs/reply', self.path
+                    if test.refuse(body):
+                        self.send_error(409)
+                        return
                     test.replies[body['id']] = body['message']
                     answer = dict(ok=True)
                 raw = json.dumps(answer).encode()
@@ -710,7 +726,7 @@ class ComputerTest(Paired):
         pending = self.send('status', switch_job, wait=60)
         time.sleep(1)
         _, off = self.window(dict(op='off'))
-        self.assertEqual(off, dict(enabled=False, commands=[]))
+        self.assertEqual((off['enabled'], off['commands']), (False, []))
         answer = self.answer(pending)
         self.assertEqual(answer['exit_code'] == 0, False)
         self.assertIn('ausgeschaltet', answer['interrupted'])

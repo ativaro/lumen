@@ -124,8 +124,8 @@ def read_config(path=None):
 
 
 def stop_computer():
-    """Turns "Lumen may use this computer" off, which also ends its running commands. The switch itself lives in the
-    service (native/service/src/computer.rs)."""
+    """Turns "Lumen may use this computer" off, which also ends its running commands, and with it "Lumen may use this
+    computer's AI model". The switches themselves live in the service (native/service/src/computer.rs, model.rs)."""
     try:
         subprocess.run([lumen_service.program(), "computer", "off"], check=True, capture_output=True, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -212,6 +212,20 @@ def _failure(answer, url):
     return cause if kind in ("ca", "file") else ValueError(reason)
 
 
+class TooLarge(ValueError):
+    """The Server's answer is more than the service reads. The Server is there, and what was sent has arrived."""
+    too_large = 'too_large'
+
+
+def server_reason(error):
+    """The Server's own sentence for a refusal (`detail`), or '' where something else answered, as a proxy does."""
+    try:
+        detail = json.loads(error.read(65536)).get("detail")
+    except (AttributeError, KeyError, ValueError, OSError):
+        return ""
+    return detail if isinstance(detail, str) else ""
+
+
 def tls_context(config):
     """For the Qt side's own TLS connections (Drive, apps): what the service's client trusts, the CA file
     alone, or the system's CAs and the Lumen Server CAs the user trusted in the NSS store."""
@@ -248,7 +262,7 @@ def _ask(config, path, body, timeout, seat=False):
         if answer.get("seat") == "stale":
             answer = send(False)
     if answer.get("failure") == "too_large":
-        raise ValueError("Serverantwort ist zu groß.")
+        raise TooLarge("Serverantwort ist zu groß.")
     if not 200 <= answer.get("status", 0) < 300:
         raise _failure(answer, config["server"] + path)
     return answer
@@ -263,7 +277,7 @@ class Answer(dict):
 def request(config, path, body=None, *, timeout=15, seat=False):
     """`body` as JSON to the server (POST, or GET without one) through the service's client, and the JSON
     answer. Raises what urllib raised: HTTPError for a status outside 2xx (a redirect too), URLError when no
-    connection comes about, TimeoutError, and ValueError for an answer above 4 MiB. `seat`: the service sends
+    connection comes about, TimeoutError, and TooLarge for an answer above the service's limit. `seat`: the service sends
     its seat key as the bearer when it holds one, so that the server counts what follows as the person's own; it
     takes this only for the ticket of an app session, a task and a decision, and for any other path refuses. The
     key never comes back; the answer says only what the service did (`Answer.seat`)."""

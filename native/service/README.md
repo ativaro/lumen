@@ -112,9 +112,9 @@ Every `engine.*` request names its engine and carries what only the Qt view know
 | `engine.start` | `{"engine":{"database":"lumen"\|"inherited"\|"default","binary":"…","startup":{"outcome":"ready","elapsed_ms":420}}}`; a failed start answers `failed` with `engine.startup` = `{"outcome","hint","elapsed_ms","captured_bytes","exit_code"?,"process_error"?}` (classes only, never output) |
 | `engine.call` with `method`, `path`, `body` | `{"data":…,"diagnostic":{counts only},"facts":{"opencode_endpoint"\|"anonymous_opencode":bool}}`; only `GET /config`, `/config/providers`, `/provider`, `/provider/auth`, `/mcp`, `/skill` and `PUT /auth/<provider>` pass |
 | `engine.sessions` | `{"sessions":[…]}`: this directory's Lumen conversations of the current server binding |
-| `engine.conversation` with `session` | `{"messages":[…],"permissions":[…],"questions":[…],"busy":bool,"background":bool,"status":"…","reply_error":"…"\|null}` after checking the session belongs to this view. `busy`: the session or one its agents started works or asks. `background`: a subagent or shell command of the conversation still runs; a view that is not busy then looks again every few seconds, and a look that fails is only told. Where such work was lost with its engine (a restarted service), `status` says so until the conversation goes on |
+| `engine.conversation` with `session` | `{"messages":[…],"permissions":[…],"questions":[…],"busy":bool,"background":bool,"status":"…","reply_error":"…"\|null}` after checking the session belongs to this view. `busy`: the session or one its agents started works or asks. `background`: a subagent or shell command of the conversation still runs; a view that is not busy then looks again every few seconds, and a look that fails is only told. Where such work was lost with its engine (a restarted service), `status` says so until the conversation goes on. An engine that does not say in two seconds what it runs has lost nothing: `background` stays true |
 | `engine.reply` with `kind` (`permission`\|`question`), `id`, `allow` or `answers` | `{}` |
-| `engine.stop`, optionally with `session`, `closing`, `left` (booleans) | `{}`; the profile's engine ends. While a turn uses it, it goes on, and the named conversation's commands and working sessions are ended at once. Also in another engine that still runs some of them (the folder or the processing changed since); that one ends if nothing else runs in it. With `closing` (the view goes, nobody said stop) an engine that ends takes its commands with it unfinished, and the conversation says so when it is opened again; a conversation another view's turn runs in is left alone, with its engine. With `left` (a conversation the view left earlier) the profile's own engine stays |
+| `engine.stop`, optionally with `session`, `closing`, `left` (booleans) | `{}`; the view is done with the conversation or with its engine. The profile's engine ends unless a turn uses it or it runs something that is not of the named conversation; an engine that goes on has that conversation's commands and working sessions ended, and nothing else. An engine that does not answer is asked until it does or has ended, also for a conversation the view left. Once a later turn of the conversation can reach the engine, only the commands from before the stop still end there and none of its sessions is interrupted. A broken or changed server binding ends the engine here too, whatever it runs. Also in another engine that still runs some of them (the folder or the processing changed since). With `closing` (nobody said stop: the view goes, or a failure ended it) an engine that ends takes its commands with it unfinished, and the conversation says so when it is opened again; a conversation another view's turn runs in is left alone, with its engine. With `left` (a conversation the view left earlier, or one this conversation went on from with another persona or memory) only engines that still run something of it, or do not say in time, are concerned |
 | `engine.turn` (below) | events |
 
 The settings view and the conversations' preset menus use the persona operations:
@@ -166,8 +166,9 @@ session names the person's prompt as `parentID`), `requests` (`permissions` not 
 conversation still runs, or the engine already woke it for one), `{"ok":false,"failed":"…","provider":true}` for a
 reply the provider refused, `{"ok":false,"failed":"…","reset":…}` or `{"ok":false,"cancelled":true}`.
 The view may send `{"op":"cancel"}` and `{"op":"auto_approve","enabled":bool}`. Cancelling, or the
-view closing the connection (it ended or crashed), aborts the run (`POST …/abort`) and retires the
-engine, which then ends with its tools; nothing is sent again. With auto-approval each open permission
+view closing the connection (it ended or crashed), aborts the run (`POST …/abort`) and cancels the
+commands it started, also those of an engine that answers only later; a view that is gone takes its
+conversation's earlier work along unless another view's turn waits in it. Nothing is sent again. With auto-approval each open permission
 of the session and of its agents' sessions is allowed once, never for proposals or the screen
 companion. An engine that goes idle without a reply fails the turn after 15 seconds; the policy's
 `timeout_seconds` (30 to 7200, default 900) bounds the reply.
@@ -181,10 +182,11 @@ where it still works or runs something, and a permission or question is answered
 whatever engine the request would start today. Engines share their database and so list each other's
 jobs: an engine counts a shell command it knows (`GET /api/shell/<id>`) and a subagent whose session it
 runs. An engine that does not answer such a look within two seconds is passed over, unless it is the
-turn's own. Stopping a turn cancels the shell commands it started and interrupts the conversation's
-sessions until none works; a stopped or failed turn still says `"background":true` when something from before
-runs on. A turn that is stopped or fails ends its engine only when no other turn runs in it. A changed or broken server pairing ends
-the turn within half a second.
+turn's own or the request is `engine.stop`, and nothing is ended or called lost for its silence. Stopping a turn cancels the shell
+commands it started and interrupts the conversation's sessions until none works; a stopped or failed
+turn still says `"background":true` when something from before runs on. It ends its engine only when
+no other turn holds it and nothing runs in it. A changed or broken server pairing ends the turn
+within half a second.
 
 ### Memory
 
@@ -290,6 +292,10 @@ person connects, the key runs once through the Python process of the connection 
 `save_seat`) before it is in `seat.json`; in operation only the service reads and sends it. The command line `task`,
 MCP and the synchronization send the device token only.
 
+*The model of this computer.* The service also sends the key on its own, never lent to a request: with the
+`model` field of the programs' poll and with the parts of a model answer (below). With the device token alone any
+program of the computer could pass itself off as her model, read whole tasks and steer them.
+
 *Servers that do not know the key.* A 401 for the key, whatever its text, is sent once more with the device token (and
 only then): the key was replaced by a new pairing, or the Server is older or rolled back and knows no keys, and the
 token still works there. A revoked device is refused with the token as well, so it gets two 401 and nothing more. The
@@ -309,7 +315,8 @@ refusal, network, connect or TLS timeout, with the system's error number), `cert
 `IncompleteRead`, `ValueError("Serverantwort ist zu groß.")`.
 
 The rules are those of the earlier Python client: HTTPS only, HTTP/1.1 with one connection per
-request, no redirects, at most 4 MiB per answer (a refusal's body is cut there), every step (connect,
+request (the parts of one model answer share one), no redirects, at most 23 MiB per answer (a refusal's body is cut
+there; the poll that offers the model reads up to 24 MiB), every step (connect,
 TLS, answer, each read) within `timeout` and the whole request within four times it. A download is
 written to `file` (0600, created anew, never through a link) as it arrives, synced, and checked
 against `limit`; a refusal, a failure or a client that closes its side (a cancelled view) removes it.
@@ -338,8 +345,8 @@ stored with the command's full path in `lumen-server/programs.json` (0600), boun
 server and device. At most 16; entering a name again replaces it under a new id.
 
 The second is started by the server connection (`lumen_connect.py watch`) and ends when its input
-closes. It asks the Server with the device token; nothing listens on the desktop. The Server has to
-answer as follows.
+closes. It asks the Server with the device token (with the seat key while this computer's model is
+offered, below); nothing listens on the desktop. The Server has to answer as follows.
 
 | Request | Body | Answer |
 |---|---|---|
@@ -357,8 +364,8 @@ answer as follows.
 * Errors: `-32600` nothing reached the program (entry gone, program does not start, no request);
   `-32000` the outcome is unclear (the program ended or gave no answer within 120 seconds). An answer
   above 1 MiB becomes, for `tools/call`, a result with `isError` that says so, else `-32000`.
-* `401`/`403` or any other refusal: the desktop asks again after up to 64 seconds, after a `404`
-  (a Server without programs) after five minutes.
+* `401`/`403` or any other refusal: the desktop asks again after up to 64 seconds (8 while the model of
+  this computer is offered), after a `404` (a Server without programs) after five minutes.
 
 A program runs with the person's rights, without a sandbox, with the folder of its command before
 `PATH`, in the home folder; it starts with its first request and ends when its entry, the pairing or
@@ -368,8 +375,9 @@ the desktop, its error output goes to the connection's journal.
 ### Lumen on this computer
 
 `lumen-service computer` (`src/computer.rs`) opens the window with the switch "Lumen may use this
-computer" and the running commands (`files/computer_dialog.py`); `computer off` turns it off. The
-switch is `lumen-server/computer.json` (0600), off unless the person turns it on, and counts only for
+computer", the switch for this computer's AI model (below) and the running commands
+(`files/computer_dialog.py`); `computer off`, which disconnecting calls, turns both switches off. The
+commands' switch is `lumen-server/computer.json` (0600), off unless the person turns it on, and counts only for
 the pairing it was turned on for. Off, no request is run, and turning it off ends the running commands.
 
 While it is on, the poll of the programs above asks even without programs and takes `"stop":["<job>"]`
@@ -399,6 +407,43 @@ a missing receipt is never `0`. A disk that cannot take the folder and one answe
 (full) does not stop the command: its folder is then `$XDG_RUNTIME_DIR/lumen/computer/<job>`, gone at
 sign-out, and a mark in the state folder, where the disk takes one, keeps the job from a second start.
 A window request to turn the switch on that cannot be saved answers with `"problem":"full"` or `"unsaved"`.
+
+### The AI model of this computer
+
+"Lumen may use this computer's AI model" (`src/model.rs`) is a switch of its own in the same window: sharing the
+model allows no commands. It is `lumen-server/model.json` (0600, `{"server","device_id","enabled","address"}`), off
+unless the person turns it on, and counts only for the pairing it was turned on for. The address is plain `http`
+on this computer (`127.x`, `[::1]` or `localhost`, kept as `127.0.0.1`; a trailing `/v1` goes), by default
+`http://127.0.0.1:11434`; written without scheme and port it gets `:11434`, as on the web. The Server never names a
+host, a port or a path, and no redirect is followed. While the switch is on the window says whether `GET /v1/models`
+there lists a model (`ok`, `empty`, `unreachable`), that the desktop holds no seat key (`no_key`), or that the Server
+refused the offer (`refused`, noted in `model-refused.json` until a question with the key is taken again). No API key
+is sent to the model program.
+
+Lumen sends the requests to the program that answers at this address. It does not check which program that is: while
+the AI program is not running, another one can answer there on a computer with further accounts or sandboxed
+programs, and would then read the requests and write the answers.
+
+While it is on, the poll above asks even without programs, with the seat key as its bearer and `"model":true`;
+after it was turned off it says `"model":false` once. A Server that refuses that question (`401`, `403`, `422`) is
+asked without `model` and with the device token for five minutes, commands and programs unchanged. The answer of
+such a question may bring `{"request":{"id","model":{"call","body"}}}`:
+
+| `call` | What the desktop does |
+|---|---|
+| `chat` | `POST <address>/v1/chat/completions` with the decoded `body` (base64) as `application/json` |
+| `models` / `lmstudio` / `ollama` | `GET <address>/v1/models` / `/api/v1/models` / `/api/ps` |
+
+The answer goes back through `programs/reply` under the same `id`, in parts
+`{"n","status","type","retry_after","data","end","error"}`, all but `n` optional. `n` counts from 0; the first
+part, sent before the model is asked, has nothing else. `status`, `type` and `retry_after` come once, `data`
+(base64) holds at most 512 KiB, `end` closes a whole answer. `error` stands alone: `off` (the switch), `unreachable`
+(no connection within 5 seconds, or a redirect), `broken` (an unknown call, or the answer broke off). One part is
+under way at a time, over one connection: what has arrived at most every 250 ms, and after 5 seconds without
+anything an empty one. A part that is not answered with 2xx within 20 seconds closes the connection to the model
+(the Server may take one up to 15 seconds late while the run is busy), and so does turning the switch off while a
+part waits; nothing is sent twice, and there is no limit for the answer as a whole. While a request runs, the
+computer does not go to sleep by itself.
 
 ### Lumen Notes
 
@@ -487,10 +532,11 @@ it knows none for (`limit.context` in the engine's configuration states a model'
 stamp stored in session metadata is the SHA-256 of the same text Python's `json.dumps` wrote.
 
 Each engine leads its own process group and is sent TERM when the service ends, also when it is killed
-(`PR_SET_PDEATHSIG`). The group is ended (TERM, five seconds, KILL) when the engine was idle for ten
-minutes with no subagent or command running and no session working, after `engine.stop` or a cancelled or failed turn while no other turn uses it, after `quit` (the
-answer comes first, so an update replaces the service at once), on TERM, INT or HUP, and when the
-session's runtime folder or the socket is gone.
+(`PR_SET_PDEATHSIG`). The group is ended (TERM, five seconds, KILL) once no turn holds the engine
+and nothing runs in it (no subagent or command, no session working): right after `engine.stop` or a
+cancelled or failed turn, else after ten minutes of rest. A changed or broken server pairing ends it
+whatever it runs, and so do `quit` (the answer comes first, so an update replaces the service at
+once), TERM, INT or HUP, and a runtime folder or socket that is gone.
 
 ## Memory search
 
@@ -545,7 +591,8 @@ comparison also requires `LUMEN_PROBE_SDK` pointing to its offline plugin packag
 
 The same call with `a_real_engine_keeps_what_outlives_a_turn` checks subagents, background commands,
 Stop and an ended engine's left-over job records, `a_real_engine_reaches_background_work_wherever_it_runs`
-the same across engines. The engine calls its job list experimental: run it
+the same across engines, and `a_real_engine_ends_only_what_is_a_conversations_own` with
+`a_real_engine_spares_the_work_of_others` that one conversation ends no other's. The engine calls its job list experimental: run it
 with every new engine version.
 
 ### Other checks

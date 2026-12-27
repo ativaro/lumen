@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert steps[2]['details'] == ['Selected · Task text only']
             assert steps[3]['details'] == ['Selected · Same as the main task', 'Used in this run · Web search performed', 'Delivery unconfirmed']
             assert steps[4]['details'] == []
-            assert steps[5]['status'] == 'Waiting for the provider', steps[5]
+            assert steps[5]['status'] == 'Waiting for the model', steps[5]
             assert len(steps[5]['details']) == 1 and 'Overloaded' in steps[5]['details'][0], steps[5]
             assert not state['permissions'] and len(state['messages']) == 1
             parts[0]['quellen'].update(verwendet=[dict(note, nachweis='start')], start=True, stand='belegt')
@@ -171,7 +171,7 @@ with tempfile.TemporaryDirectory() as directory:
   pipe.dispatch(dict(method='rich.set_value',args=['quality',70]))
   assert c.rich.values['quality']==70
   with patch.object(c.backend,'send') as send:
-   for args in (['',{}],['x'*4001,{}],['a\\0b',{}],['x',{'invalid':True}]):
+   for args in (['',{}],['a\\0b',{}],['x',{'invalid':True}]):
     pipe.dispatch(dict(method='submit',args=args,id='bad'))
    pipe.dispatch(dict(method='permission',args=['permission-one','yes'],id='bad'))
    pipe.dispatch(dict(method='__getattribute__',args=['settings'],id='bad'))
@@ -237,13 +237,14 @@ with tempfile.TemporaryDirectory() as directory:
         self.run_qt6('''
 import json,os,subprocess,sys,lumen_panel
 from pathlib import Path
-commands=[dict(method='width',args=[640],id='width'),dict(method='draft',args=['Keep my unsent draft',{}],id='draft'),dict(method='close',args=[])]
+text='Keep my unsent draft '*10000  # longer than the old pipe line and the old field
+commands=[dict(method='width',args=[640],id='width'),dict(method='draft',args=[text,{}],id='draft'),dict(method='close',args=[])]
 p=subprocess.run([sys.executable,lumen_panel.__file__,'--conversation'],input=''.join(json.dumps(c)+'\\n' for c in commands),text=True,capture_output=True,timeout=10)
 assert p.returncode==0,p.stderr
 rows=[json.loads(line) for line in p.stdout.splitlines()]
 assert any(row.get('id')=='draft' and not row['error'] for row in rows),rows
 saved=json.loads((Path(os.environ['LUMEN_DATA'])/'topbar-conversation.json').read_text())
-assert saved['chat']['draft']=='Keep my unsent draft'
+assert saved['chat']['draft']==text[:100000]  # the recovery file has its own size
 assert not saved['chat']['session']
 ''')
 

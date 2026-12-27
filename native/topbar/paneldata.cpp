@@ -294,7 +294,7 @@ QString PanelData::attachNote(int pid){
 QString PanelData::ask(const QString &prompt,const QVariantMap &note){
     const QString action="ask:"+QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto reject=[&](const QString &message){QTimer::singleShot(0,this,[this,action,message]{actionError(action,message);});return action;};
-    if(prompt.trimmed().isEmpty() || prompt.size()>4000 || prompt.contains(QChar::Null))return reject(tr("Bitte eine Frage mit höchstens 4000 Zeichen eingeben."));
+    if(prompt.trimmed().isEmpty() || prompt.contains(QChar::Null))return reject(tr("Bitte eine Frage eingeben."));
     if(m_helper.isEmpty())return reject(tr("Lumen ist nicht vollständig installiert."));
     if(!note.isEmpty()){
         const auto object=QJsonObject::fromVariantMap(note);

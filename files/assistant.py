@@ -7,6 +7,7 @@ import sqlite3
 from pathlib import Path
 
 from lumen_i18n import tr
+from conversation_actions import prompt_title
 from private_input import AssistantInput
 from search_document import written
 from tool_title import running
@@ -339,7 +340,7 @@ class ChatPanel(QWidget):
         from tools_ui import Job
         from lumen_memory import worker as memory_worker
         from wissen_data import worker as notebook_worker
-        store=self.tracker.store;title=(self.last_prompt or tr('Gespräch mit Lumen')).splitlines()[0][:120];source=tr('Von dir gespeichert · Gespräch „')+title+'“'
+        store=self.tracker.store;title=prompt_title(self.last_prompt or tr('Gespräch mit Lumen'));source=tr('Von dir gespeichert · Gespräch „')+title+'“'
         job=Job(lambda job:memory_worker(job,store,'remember',title=title,text=text,source=source) if remember else notebook_worker(job,store,'save_memory',title=title,text=text,source=source),self)
         self.memory_capture_job=job;job.result.connect(lambda _:(self.memory_status.setText(tr('Im Lumen-Gedächtnis gespeichert.') if remember else tr('In deinem Notizbuch gespeichert.')),self.memory_status.show()));job.failed.connect(self.show_error)
         def finished():self.memory_capture_job=None;job.deleteLater()

@@ -269,7 +269,7 @@ class VaultInboxHostTest(PrivateHostFixture):
         window = self.import_window(drive=False, pilot=True, app='chat')
         self.assertTrue(window.page.settings().testAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled))
         with patch('server_audio_permissions.ask_permission', side_effect=AssertionError('As on the iPhone')):
-            # A voice message: a blocked window takes the microphone back and keeps its page, frozen.
+            # A voice message: a blocked window takes the microphone back and keeps its page.
             self.assertEqual(self.record(window, '{audio:true}'), 'live')
             self.interrupt(window)
             self.assertEqual(self.js(window, "window.tracks.map(track=>track.readyState).join()"), 'ended')
@@ -323,7 +323,8 @@ class VaultInboxHostTest(PrivateHostFixture):
                 self.assertEqual(proven, [None])  # a tolerated failure proves nothing
                 read(502)
                 self.assertFalse(window._live)
-                self.assertIs(window.stack.currentWidget(), window.status_page)
+                # Chat's page copes without the Server and stays; the others are covered.
+                self.assertIs(window.stack.currentWidget(), window.view if app == 'chat' else window.status_page)
                 window.timer.stop()
 
     def test_chat_says_that_the_device_was_disconnected(self):
@@ -455,8 +456,9 @@ class VaultInboxHostTest(PrivateHostFixture):
                         "const field=document.querySelector('textarea');field.value='Noch nicht gesendet';"
                         "field.dispatchEvent(new Event('input',{bubbles:true}))")
         window.block('offline')
-        self.wait(lambda: window.page.lifecycleState() == QWebEnginePage.LifecycleState.Frozen)
-        self.assertEqual(window.session.draft(window._binding), 'Noch nicht gesendet')
+        # Without a connection the chat page stays as it is, with what was typed in it: only a meeting is dropped.
+        self.assertIs(window.stack.currentWidget(), window.view)
+        self.assertEqual(self.js(window, "document.querySelector('textarea').value"), 'Noch nicht gesendet')
 
     def test_chat_shares_only_the_screen_picked_here(self):
         window = self.import_window(drive=False, pilot=True, app='chat')

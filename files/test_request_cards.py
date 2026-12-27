@@ -475,7 +475,7 @@ from desktop_backend import tool_card
 ''' + QML_CHECKS + '''
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
-for name in ('ConversationPane.qml', 'BarButton.qml'):
+for name in ('ConversationPane.qml', 'AskComposer.qml', 'BarButton.qml'):
     shutil.copy(Path('../native/topbar') / name, root / name)
 (root / 'search').symlink_to(Path('qml/search').resolve())
 kirigami = root / 'org/kde/kirigami'; kirigami.mkdir(parents=True)

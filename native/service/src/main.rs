@@ -9,7 +9,8 @@
 //! the reply field of the notification service (`notices.rs`).
 //! `lumen-service computer` is the person's switch "Lumen may use this computer";
 //! with it on, the same connection runs the Server's commands here, each in a systemd unit of its own
-//! (`computer.rs`).
+//! (`computer.rs`). Its window also has the switch "Lumen may use this computer's AI model"; with that on,
+//! the same connection carries the Server's model requests to the model program here (`model.rs`).
 //!
 //! It listens on `$XDG_RUNTIME_DIR/lumen/service.sock` (folder 0700, socket 0600, both the user's)
 //! and answers only processes of the same user. A lock file beside the socket keeps one service
@@ -31,6 +32,7 @@ mod kept;
 mod launcher;
 mod learning;
 mod memory;
+mod model;
 mod notebook;
 mod notices;
 mod persona;
@@ -738,9 +740,11 @@ fn main() -> ExitCode {
     {
         let done = match rest {
             [] => computer::settings(),
-            [off] if off == "off" => {
-                computer::Computer::process().and_then(|computer| computer.switch_off())
-            }
+            // Disconnecting turns off both, the model here and the commands.
+            [off] if off == "off" => computer::Computer::process().and_then(|computer| {
+                let model = model::forget(&computer.own);
+                computer.switch_off().and(model)
+            }),
             _ => Err("usage: lumen-service computer [off]".into()),
         };
         return report(done);

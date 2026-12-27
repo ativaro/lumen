@@ -99,6 +99,33 @@ class ChatKeepTest(PrivateHostFixture):
         self.assertEqual((text(one), text(other)), (TEXT, 'anderer'))
         self.assertEqual(len(list(self.kept_folder().iterdir())), 2)
 
+    def test_words_written_while_the_server_is_away_are_kept(self):
+        window = self.chat()
+        type(self).gone = True
+        window.timer.start(50)
+        self.wait(lambda: window.session.state == 'offline' and window._worker is None)
+        self.assertIs(self.put(window, TEXT), True)
+        self.assertEqual(self.kept_file().read_text(), TEXT)
+        self.assertEqual(self.get(window), TEXT)
+        type(self).gone = False
+
+    def test_closing_asks_for_what_only_the_page_holds_with_the_input_empty(self):
+        """A recording or a file below the empty input: only the page's own question says that it would be lost."""
+        for away in (False, True):
+            with self.subTest(away=away):
+                window = self.chat()
+                self.put(window, TEXT)
+                self.js(window, "addEventListener('beforeunload',e=>e.preventDefault());0")
+                if away:
+                    type(self).gone = True
+                    window.timer.start(50)
+                    self.wait(lambda: window.session.state == 'offline' and window._worker is None)
+                question = self.close(window)
+                self.assertTrue(question.called, 'closed without asking')
+                self.assertEqual(question.call_args.args[2], window._chat_keep.question)
+                type(self).gone = False
+        self.assertFalse(self.close(self.chat()).called, 'nothing to lose, nothing asked')
+
     def test_a_window_that_cannot_keep_is_not_told_to_have_kept(self):
         window = self.chat()
         keep = window._chat_keep

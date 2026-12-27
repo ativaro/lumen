@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QScrollArea
 from appearance import DEFAULT_DESIGN, apply_design
 import lumen_connect_gui as gui
 from settings_destinations import matching_pages, requested_page
@@ -146,7 +146,7 @@ class ConnectionPaths(SettingsFixture):
         self.assertIn('Private example', view.sections['tasks'].text())
         # An older server says only the state, which also stands for a wait for subtasks.
         for line in ('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', 'Parts example\nWartet auf Teilaufträge · Server',
-                     'Asking example\nWartet auf Erlaubnis · Server', 'Provider example\nWartet auf den Anbieter · Server'):
+                     'Asking example\nWartet auf Erlaubnis · Server', 'Provider example\nWartet auf das Modell · Server'):
             self.assertIn(line, view.sections['tasks'].text())
         d.nav_search.setText('Private example')
         self.assertFalse(d.navigation.hits)
@@ -168,6 +168,7 @@ class ConnectionPaths(SettingsFixture):
             for proceed in (False, True):
                 def answer(box):
                     self.assertIn('„Befehle auf diesem Rechner“', box.informativeText())
+                    self.assertIn('setz den Haken nach dem Wiederherstellen neu', box.informativeText())
                     self.assertNotIn('Lumen an diesem Rechner', box.informativeText())
                     self.assertEqual(box.defaultButton().text(), 'Abbrechen')
                     next(b for b in box.buttons() if (b == box.defaultButton()) != proceed).click()
@@ -336,6 +337,7 @@ class ConnectionPaths(SettingsFixture):
                 self.assertEqual(box.windowTitle(), 'Lumen · Disconnect')
                 self.assertEqual(box.defaultButton().text(), 'Cancel')
                 self.assertIn('“Commands on this computer” is turned off and running commands end.', box.informativeText())
+                self.assertIn('tick its box again after restoring the connection', box.informativeText())
                 self.assertNotIn('Lumen on this computer', box.informativeText())
                 self.assertNotIn('Lumen an diesem Rechner', box.informativeText())
                 box.defaultButton().click()
@@ -488,10 +490,12 @@ class LocalChoosers(unittest.TestCase):
         previous = self.app.property('lumenDesign') or DEFAULT_DESIGN
         self.addCleanup(apply_design, self.app, previous)
         item = dict(id='one', name='Example', command='example', args=[], env={})
+        model = dict(enabled=True, address='http://127.0.0.1:11434', state='unreachable')
         for language in ('de', 'en'):
             with patch('lumen_i18n.language', return_value=language):
                 prog = programs.Programs(dict(programs=[item]))
-                comp = computer.Computer(dict(enabled=True, commands=[dict(id='one', command='example', started=1000)]))
+                comp = computer.Computer(dict(enabled=True, commands=[dict(id='one', command='example', started=1000)],
+                                              model=model))
                 comp.timer.stop()
                 self.addCleanup(prog.close); self.addCleanup(comp.close)
                 for dialog in (prog, comp):
@@ -504,6 +508,8 @@ class LocalChoosers(unittest.TestCase):
                         with self.subTest(language=language, theme=theme, window=name):
                             self.assertEqual(dialog.width(), 390)
                             self.assertEqual(clipped_texts(dialog), [])
+                            for area in dialog.findChildren(QScrollArea):  # nothing wider than what scrolls it
+                                self.assertLessEqual(area.widget().width(), area.viewport().width())
 
     def test_local_choosers_at_390px_in_all_four_panorama_themes(self):
         import computer_dialog as computer

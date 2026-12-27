@@ -17,6 +17,10 @@ Window {
     width: 760; height: 560; visible: true
     property var snapshot: ({})
     property var log: []
+    AskComposer {
+        visible: false; request: pane.request; translate: pane.translate; colors: pane.colors
+        controller: QtObject {property QtObject conversation: QtObject {property var state: ({})}}
+    }
     ConversationPane {
         id: pane; objectName: "pane"; anchors.fill: parent
         host: QtObject {function ask(text, note) {return ""}}
@@ -55,7 +59,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
-for name in ('ConversationPane.qml', 'BarButton.qml'):
+for name in ('ConversationPane.qml', 'BarButton.qml', 'AskComposer.qml'):
     shutil.copy(Path('../native/topbar') / name, root / name)
 (root / 'search').symlink_to(Path('qml/search').resolve())
 kirigami = root / 'org/kde/kirigami'; kirigami.mkdir(parents=True)
@@ -140,6 +144,21 @@ send = item('conversationSend')
 assert send.mapToScene(QPointF(send.width(), 0)).x() <= window.width() - 24
 show(paired=True, execution='server', steps=[])
 assert not list(labels(window.contentItem()))
+# A refusal arrives after the pipe took the question: her words come back into the field, once.
+request = item('pane').property('request')
+request.setProperty('submitted', 'Eine lange Frage')
+show(paired=True, execution='server', query='Eine lange Frage', error='')
+assert request.property('draft') == ''  # without a refusal, a state from before the send brings nothing back
+show(paired=True, execution='server', query='Eine lange Frage', error='Bitte prüfe deine Eingaben.')
+assert request.property('draft') == 'Eine lange Frage', request.property('draft')
+assert item('conversationComposer').property('text') == 'Eine lange Frage'
+request.setProperty('draft', '')  # she deletes it: it stays deleted
+show(paired=True, execution='server', query='Eine lange Frage', error='Bitte prüfe deine Eingaben.', status='x')
+assert request.property('draft') == ''
+# The field in the bar shares that draft and cuts nothing from it.
+request.setProperty('draft', 'x' * 40000); settle()
+assert len(request.property('draft')) == 40000, len(request.property('draft'))
+assert item('lumenQuestion').property('length') == 40000
 ''' % HOST, timeout=60)
 
 

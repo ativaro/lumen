@@ -244,6 +244,8 @@ assert state['count'] == 50, state['count']
             dialog = OrganizeDialog(paths, root, 'rename', root / 'undo.json', backend=backend)
             dialog.show()
             try:
+                dialog.instruction.setText('x' * 40000)
+                self.assertEqual(len(dialog.instruction.text()), 40000)
                 dialog.generate_button.click()
                 self.wait(lambda: dialog.table.rowCount() == 2 and not dialog.busy())
                 self.assertTrue(all(path.exists() for path in paths))

@@ -10,7 +10,8 @@
 //!   watch`) and ends when its input closes. Nothing listens: it asks the Server
 //!   (`/bridge/programs/poll`) with the device token, also for this computer's commands while the
 //!   person's switch is on (`computer.rs`), and answers each request
-//!   (`/bridge/programs/reply`). One process per program, started by its first request and kept (a
+//!   (`/bridge/programs/reply`). While her switch for this computer's AI model is on, the question
+//!   offers that too and carries her seat key instead (`model.rs`). One process per program, started by its first request and kept (a
 //!   browser stays connected between runs); the handshake happens once and every run's
 //!   `initialize` is answered from it; request ids are rewritten so that runs cannot meet each
 //!   other. Of what a program asks, only `ping` is answered. Nothing is repeated.
@@ -31,7 +32,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{bridge, computer, computer::Computer, seat};
+use crate::{bridge, computer, computer::Computer, model, seat};
 
 /// The most programs one desktop offers (the Server's number of active connections).
 const PROGRAMS: usize = 16;
@@ -43,6 +44,8 @@ const PROTOCOL: &str = "2025-11-25";
 const START: Duration = Duration::from_secs(100);
 /// One request; the Server's exchange ends after as long.
 const ANSWER: Duration = Duration::from_secs(120);
+/// The answer to a question that offers the model: a chat request of 16 MiB, as base64.
+const MODEL_QUESTION: usize = 24 * 1024 * 1024;
 
 pub(crate) const UNPAIRED: &str = "Dieser Rechner ist nicht mit einem Lumen Server verbunden.";
 const NO_CHOOSER: &str = "Das Fenster auf diesem Rechner ließ sich nicht öffnen.";
@@ -255,7 +258,7 @@ fn choose(
     }
 }
 
-fn same_pairing(a: &seat::Link, b: &seat::Link) -> bool {
+pub(crate) fn same_pairing(a: &seat::Link, b: &seat::Link) -> bool {
     a.server == b.server && a.device == b.device
 }
 
@@ -565,16 +568,27 @@ impl Running {
     }
 }
 
-/// A JSON request to the paired server with the device token. `Err`: the status, 0 without one.
-async fn post(link: &seat::Link, path: &str, body: &Value, wait: Duration) -> Result<Value, u16> {
-    let connection = bridge::Connection {
+/// The paired server as this process reaches it, with `token` as the bearer.
+pub(crate) fn connection(link: &seat::Link, token: &str) -> bridge::Connection {
+    bridge::Connection {
         server: link.server.clone(),
-        token: link.token.clone(),
+        token: token.to_owned(),
         ca_file: link.ca_file.clone(),
         home: std::env::var_os("HOME").map(Into::into),
         language: String::new(),
-    };
-    let reply = bridge::request(&connection, path, Some(body.to_string().into_bytes()), wait)
+    }
+}
+
+/// A JSON request to the paired server, its answer up to `limit` bytes. `Err`: the status, 0 without one.
+async fn post(
+    connection: &bridge::Connection,
+    path: &str,
+    body: &Value,
+    wait: Duration,
+    limit: usize,
+) -> Result<Value, u16> {
+    let body = Some(body.to_string().into_bytes());
+    let reply = bridge::request_up_to(connection, path, body, wait, limit)
         .await
         .map_err(|_| 0u16)?;
     if !(200..300).contains(&reply.status) {
@@ -584,7 +598,7 @@ async fn post(link: &seat::Link, path: &str, body: &Value, wait: Duration) -> Re
 }
 
 /// One request the Server handed out: answered by its program or by this computer, and the answer
-/// sent back once.
+/// sent back once; the answer of this computer's model goes back in parts (`model.rs`).
 async fn handle(
     computer: Rc<Computer>,
     link: seat::Link,
@@ -592,6 +606,9 @@ async fn handle(
     mut request: Value,
 ) {
     let own = &computer.own;
+    if request["model"].is_object() {
+        return model::relay(own, &link, request).await;
+    }
     let paired = seat::link(own).filter(|now| same_pairing(now, &link));
     let message = if request["computer"].is_object() {
         match &paired {
@@ -610,10 +627,11 @@ async fn handle(
     };
     let body = json!({"id": request["id"], "message": message});
     if let Err(status) = post(
-        &link,
+        &connection(&link, &link.token),
         "/bridge/programs/reply",
         &body,
         Duration::from_secs(15),
+        bridge::LIMIT,
     )
     .await
     {
@@ -621,7 +639,7 @@ async fn handle(
     }
 }
 
-/// Asks the Server for requests as long as this process lives. Without programs and with the switch
+/// Asks the Server for requests as long as this process lives. Without programs and with the switches
 /// off it asks once more, so that the Server learns that nothing is left, and then waits.
 async fn relay(computer: Computer) {
     let computer = Rc::new(computer);
@@ -630,6 +648,10 @@ async fn relay(computer: Computer) {
     let mut failures = 0u32;
     // A Server that does not know this computer's commands is not asked about them for a while.
     let mut unknown = Instant::now();
+    // Nor about its model, as long as the key is the one it refused.
+    let mut refused: Option<(String, Instant)> = None;
+    // The Server was last told that the model here is offered: it hears once that this has ended.
+    let mut model_offered = false;
     loop {
         let link = seat::link(&computer.own);
         let programs = match link.as_ref().map(|link| load(&computer.own, link)) {
@@ -639,7 +661,22 @@ async fn relay(computer: Computer) {
         let on =
             link.as_ref().is_some_and(|link| computer.enabled(link)) && Instant::now() >= unknown;
         running.keep(&programs);
-        let Some(link) = link.filter(|_| offered || on || !programs.is_empty()) else {
+        // The model of this computer is offered, and taken back, with the person's key alone.
+        let model_on = link
+            .as_ref()
+            .is_some_and(|link| model::on(&computer.own, link).is_some());
+        let key = link
+            .as_ref()
+            .filter(|_| model_on || model_offered)
+            .and_then(|link| seat::key(&computer.own, link))
+            .filter(|key| {
+                !refused
+                    .as_ref()
+                    .is_some_and(|(old, until)| old == key && Instant::now() < *until)
+            });
+        model_offered &= key.is_some();
+        let Some(link) = link.filter(|_| offered || on || key.is_some() || !programs.is_empty())
+        else {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         };
@@ -650,18 +687,30 @@ async fn relay(computer: Computer) {
             // Without a successful listing the state is unknown, not "every command ended".
             body["computer"] = json!({"running": active});
         }
+        if key.is_some() {
+            body["model"] = json!(model_on);
+        }
         let asked = Instant::now();
         // The Server holds the question for up to 25 seconds.
         match post(
-            &link,
+            &connection(&link, key.as_deref().unwrap_or(&link.token)),
             "/bridge/programs/poll",
             &body,
             Duration::from_secs(40),
+            if key.is_some() && model_on {
+                MODEL_QUESTION
+            } else {
+                bridge::LIMIT
+            },
         )
         .await
         {
             Ok(mut answer) => {
+                if key.is_some() {
+                    model::set_refused(&computer.own, &link, false);
+                }
                 offered = on || !programs.is_empty();
+                model_offered = key.is_some() && model_on;
                 failures = 0;
                 // Commands whose task the person has cancelled.
                 let stop: Vec<String> = answer["stop"]
@@ -687,12 +736,24 @@ async fn relay(computer: Computer) {
                         .await;
                 }
             }
+            // An earlier Server takes no key here (401), and one that will not have this key says 403 or 422: all
+            // goes on without the model, with the device token.
+            Err(401 | 403 | 422) if key.is_some() => {
+                model::set_refused(&computer.own, &link, true);
+                refused = key.map(|key| (key, Instant::now() + Duration::from_secs(300)));
+                model_offered = false;
+            }
             // An earlier Server (also after going back to one) refuses the unknown field.
             Err(422) if on => unknown = Instant::now() + Duration::from_secs(300),
             Err(status) => {
                 failures = (failures + 1).min(5);
                 // 404: a Server that does not know programs yet.
-                let pause = if status == 404 { 300 } else { 2u64 << failures };
+                let pause = match status {
+                    404 => 300,
+                    // A model answer may wait for this computer to be back.
+                    _ if model_on => (2u64 << failures).min(8),
+                    _ => 2u64 << failures,
+                };
                 tokio::time::sleep(Duration::from_secs(pause)).await;
             }
         }

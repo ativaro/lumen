@@ -51,6 +51,18 @@ class StartupIsolation(unittest.TestCase):
             self.assertEqual(received,[{}])
         finally:server.close();window.deleteLater()
 
+    def test_a_long_selection_reaches_the_open_window(self):
+        from PySide6.QtWidgets import QWidget
+        from test_wait import until
+        root,profile,env=self.pilot_environment();window=QWidget();received=[]
+        server=tools_app.listen_window(window,received.append,root=profile/'runtime',request_keys=('reference',))
+        request={'reference':'x'*150000}
+        try:
+            self.assertTrue(tools_app.forward_window(profile/'runtime',request,private=True))
+            until(lambda:received)
+            self.assertEqual(received,[request])
+        finally:server.close();window.deleteLater()
+
     def test_share_reaches_the_chat_window_only(self):
         with patch('server_notes_app.run',return_value=0) as run,patch.object(tools_app,'create_app',return_value=self.app), \
              patch.dict(os.environ,{'LUMEN_SHARE':'{"text":"","paths":["/fixture/Plan.pdf"]}'}), \
@@ -139,6 +151,7 @@ class StartupIsolation(unittest.TestCase):
             def waitForConnected(self,*args):return True
             def write(self,*args):pass
             def waitForBytesWritten(self,*args):return True
+            def bytesToWrite(self):return 0
             def disconnectFromServer(self):pass
         with tempfile.TemporaryDirectory() as tmp:
             for platform in ('offscreen','wayland'):

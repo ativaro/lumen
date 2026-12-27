@@ -1,9 +1,10 @@
-//! "Lumen may use this computer": the switch, commands and file transfers once it is on.
+//! "Lumen may use this computer": the switch, commands and file transfers once it is on. Its window also keeps
+//! the switch for this computer's AI model (`model.rs`), which is apart from this one.
 //!
 //! * The switch is `computer.json` (0600) beside the pairing, bound to that server and device, off
 //!   without it. Only the local window (`files/computer_dialog.py`, through `lumen-service computer`)
 //!   turns it on; the service socket has no operation for it. `lumen-service computer off` only
-//!   turns it off. Off ends every running command.
+//!   turns it off, and the model's switch with it. Off ends every running command.
 //! * Every command is its own systemd user service (`lumen-computer-<job>.service`), so it is no
 //!   child of the server connection: it survives its restart, has the session's display and can raise
 //!   the password window of `pkexec`. In the unit, `lumen-service computer-job <folder>` runs the
@@ -33,7 +34,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use lumen_computer_files as computer_files;
 use serde_json::{Value, json};
 
-use crate::seat;
+use crate::{model, seat};
 
 /// The most output bytes of one answer, and the longest wait for an end (the protocol's numbers,
 /// the same as on the Server's own computer).
@@ -50,7 +51,7 @@ const INVALID: &str = "Der Rechner versteht diese Anfrage nicht. Nichts wurde au
 const NOT_STARTED: &str = "Der Befehl ließ sich nicht starten. Nichts wurde ausgeführt.";
 const BEGUN: &str = "Dieser Aufruf wurde schon begonnen und sein Zustand ist unbekannt. Nichts wurde neu gestartet.";
 const NO_STATE: &str = "Der Rechner kann den Zustand seiner Befehle gerade nicht feststellen.";
-const UNSAVED: &str = "Die Einstellung konnte nicht gespeichert werden.";
+pub(crate) const UNSAVED: &str = "Die Einstellung konnte nicht gespeichert werden.";
 const MISSING: &str = "Das Ende ist unbekannt: Der Befehl hinterließ keinen Beleg (etwa nach Abmelden, Neustart oder Stromausfall). Nichts wird von selbst neu gestartet.";
 
 /// What an answer says about a command that did not end by itself, by who stopped it.
@@ -401,7 +402,8 @@ impl Computer {
                 json!({"id": job, "command": first(&self.folder(job), 2000), "started": created})
             })
             .collect();
-        Ok(json!({"enabled": self.enabled(link), "commands": commands}))
+        Ok(json!({"enabled": self.enabled(link), "commands": commands,
+            "model": model::view(&self.own, link)}))
     }
 }
 
@@ -543,7 +545,7 @@ fn fresh(folder: &Path) -> std::io::Result<()> {
 }
 
 /// Writes a private file whole.
-fn replace(path: &Path, raw: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, raw: &[u8]) -> std::io::Result<()> {
     let next = path.with_extension(format!("new{}", std::process::id()));
     let _ = std::fs::remove_file(&next);
     let written = OpenOptions::new()
@@ -734,10 +736,9 @@ struct Awake {
     open: bool,
 }
 
-fn stay_awake() -> Option<Awake> {
+fn stay_awake(why: &str) -> Option<Awake> {
     dbus::blocking::Connection::new_session()
         .and_then(|bus| {
-            let why = "Lumen führt einen Befehl aus";
             let (request,): (u32,) = bus.with_proxy(POWER, POWER_PATH, ANSWER).method_call(
                 POWER,
                 "Inhibit",
@@ -746,10 +747,19 @@ fn stay_awake() -> Option<Awake> {
             let open = locked(&bus) == Some(false);
             Ok(Awake { bus, request, open })
         })
-        .inspect_err(|error| {
-            eprintln!("lumen-service computer-job: this computer may go to sleep: {error}")
-        })
+        .inspect_err(|error| eprintln!("lumen-service: this computer may go to sleep: {error}"))
         .ok()
+}
+
+/// [`stay_awake`] for as long as what this returns lives, on a thread of its own: D-Bus answers when it answers,
+/// and the caller does not wait for it.
+pub fn awake_while(why: &'static str) -> std::sync::mpsc::Sender<()> {
+    let (hold, released) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _awake = stay_awake(why);
+        let _ = released.recv();
+    });
+    hold
 }
 
 /// Whether the screen is locked, if the session can say.
@@ -784,7 +794,7 @@ impl Drop for Awake {
 /// go to sleep by itself.
 pub fn job(folder: &Path) -> Result<(), String> {
     crate::sys::note_stop();
-    let _awake = stay_awake();
+    let _awake = stay_awake("Lumen führt einen Befehl aus");
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).map_err(crate::failed)?;
     let output = OpenOptions::new()
         .create(true)
@@ -849,7 +859,7 @@ pub fn job(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// `computer`: the person's window with the switch and what runs.
+/// `computer`: the person's window with the two switches and what runs.
 pub fn settings() -> Result<(), String> {
     let computer = Computer::process()?;
     let link = seat::link(&computer.own).ok_or(crate::programs::UNPAIRED)?;
@@ -859,26 +869,42 @@ pub fn settings() -> Result<(), String> {
         {
             return Err(crate::programs::UNPAIRED.into());
         }
-        match request["op"].as_str() {
-            Some("list") => {}
-            // The window stays and says why, as on a full disk.
-            Some("on") => {
-                if let Err(error) = computer.switch_on(&link) {
-                    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
-                    let full = matches!(error.kind(), StorageFull | QuotaExceeded);
-                    let mut view = computer.view(&link)?;
-                    view["problem"] = json!(if full { "full" } else { "unsaved" });
-                    return Ok(view);
-                }
+        let (_, address) = model::saved(&computer.own, &link);
+        let saved = match request["op"].as_str() {
+            Some("list") => Ok(()),
+            Some("on") => computer.switch_on(&link),
+            Some("off") => {
+                computer.switch_off()?;
+                Ok(())
             }
-            Some("off") => computer.switch_off()?,
+            Some(op @ ("model_on" | "model_off")) => {
+                model::save(&computer.own, &link, op == "model_on", &address)
+            }
+            Some("model_address") => {
+                let given = request["address"].as_str().ok_or(INVALID)?;
+                let Some(address) = model::normalize(given) else {
+                    let mut view = computer.view(&link)?;
+                    view["problem"] = json!("address");
+                    return Ok(view);
+                };
+                let enabled = model::on(&computer.own, &link).is_some();
+                model::save(&computer.own, &link, enabled, &address)
+            }
             Some("stop") => {
                 let job = request["id"].as_str().ok_or(INVALID)?;
                 computer.stop(&[job.to_owned()], "window");
+                Ok(())
             }
             _ => return Err(INVALID.into()),
+        };
+        let mut view = computer.view(&link)?;
+        // The window stays and says why, as on a full disk.
+        if let Err(error) = saved {
+            use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+            let full = matches!(error.kind(), StorageFull | QuotaExceeded);
+            view["problem"] = json!(if full { "full" } else { "unsaved" });
         }
-        computer.view(&link)
+        Ok(view)
     })
 }
 

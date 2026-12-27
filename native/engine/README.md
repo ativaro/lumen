@@ -55,7 +55,8 @@ side.
 - `python`: JSON text as Python's `json.dumps` writes it, for digests and stamps that must stay
   byte-identical with ones Python wrote.
 - `PLUGIN`: the plugin (`src/lumen-continuity.mjs`) both sides load into every engine, with the
-  engine's own hook and no patch to it: guidance for a compaction.
+  engine's own hook and no patch to it: guidance for a compaction. `PLUGIN_V2` also keeps what the person wrote
+  and no model had answered before a compaction, word for word, until the engine shortens again after an answer.
 
 ## Checks
 

@@ -195,7 +195,7 @@ class Controller(QObject):
         if getattr(self.window,'memory_only',False) and set(request)-{'path'}:
             raise ValueError(tr('Dateien und Notizen in der Server-App öffnen. Dieser Editor ist nur für Erinnerungen.'))
         if 'text' in request and getattr(self.window,'name','') != 'translate': raise ValueError(tr('Ungültige Übergabe.'))
-        if any(not isinstance(v,str) or len(v)>(12000 if k=='text' else 4096) for k,v in request.items()):raise ValueError(tr('Ungültige Übergabe.'))
+        if any(not isinstance(v,str) or k!='text' and len(v)>4096 for k,v in request.items()):raise ValueError(tr('Ungültige Übergabe.'))
         if len(self.queue)>=30:raise ValueError(tr('Zu viele wartende Übergaben.'))
         if request not in self.queue:self.queue.append(request)
         self.timer.start()

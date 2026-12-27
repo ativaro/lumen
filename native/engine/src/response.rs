@@ -301,7 +301,7 @@ fn provider_message(info: &Value) -> Value {
     let mut error = json!({"name":name,"data":data});
     // Only preserve the normalized categories produced by V2. Never copy an
     // upstream error object, its message, or an arbitrary category string.
-    if let Some(kind @ ("auth" | "quota" | "busy" | "model" | "failed" | "interrupted")) =
+    if let Some(kind @ ("auth" | "quota" | "busy" | "model" | "long" | "failed" | "interrupted")) =
         info["error"]["lumen_v2"].as_str()
     {
         error["lumen_v2"] = json!(kind);
@@ -541,6 +541,7 @@ mod tests {
             "quota",
             "busy",
             "model",
+            "long",
             "failed",
             "interrupted",
             "SECRET",

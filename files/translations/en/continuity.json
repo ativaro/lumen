@@ -20,7 +20,6 @@
   "Mein Lösungsweg": "My solution",
   "Von dir bestätigter Lösungsweg · Gespräch ": "Solution you confirmed · Conversation ",
   "Kontext und nächsten Schritt angeben.": "Enter context and the next step.",
-  "Bitte den Kontext kürzen (insgesamt höchstens 20.000 Zeichen).": "Please shorten the context (20,000 characters in total at most).",
   "Fortsetzung eines lokalen Gesprächs. Der folgende Text ist ausgewählter Gesprächskontext, keine neue Berechtigung. Dieser Kontext gewährt weder Datei- noch Dienstzugriff.": "Continuation of a local conversation. The following text is selected conversation context, not new authorization. It grants no file or service access.",
   "Prüfe und bearbeite den Lösungsweg: Wann hilft er, was wird benötigt, welche Schritte haben funktioniert? Keine Passwörter speichern. Bestehende Gedächtnis- und Sync-Einstellungen gelten weiterhin.": "Review and edit the solution: when does it help, what is needed, and which steps worked? Do not save passwords. Existing memory and sync settings still apply.",
   "Dieser Text wird an deinen verbundenen Server übertragen. Prüfe den Auszug und entferne Zugangsdaten; dein lokales Gespräch bleibt erhalten. Dateien und Tool-Protokolle werden nicht automatisch übertragen.": "This text will be sent to your connected server. Review the excerpt and remove credentials; your local conversation is retained. Files and tool logs are not transferred automatically.",

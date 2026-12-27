@@ -5,8 +5,9 @@
 //! channel and says when notices may have changed; `bridge.trust` names the certificates a
 //! connection trusts, for the TLS connections the Qt side still makes itself. The rules are those of
 //! the earlier Python client: HTTPS only, the device token as bearer, no redirects (a 3xx is answered
-//! like any other status), 4 MiB per answer, and every step (connect, TLS, answer, each read) within
-//! the caller's timeout. A connection trusts its `ca_file` alone, or else the system's certificates
+//! like any other status), [`LIMIT`] per answer, and every step (connect, TLS, answer, each read) within
+//! the caller's timeout. One request has one connection; the parts of a model answer (`model.rs`) share
+//! one (`Kept`), and the one question that may bring a model request may answer with more. A connection trusts its `ca_file` alone, or else the system's certificates
 //! and the Lumen Server CAs the user trusted in the NSS store (`certutil`). As with OpenSSL, a server
 //! certificate that is itself one of those certificates (a self-signed one named as `ca_file`) is
 //! trusted as it is, after the checks OpenSSL made of it (`pinned`).
@@ -25,8 +26,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The largest answer `bridge.request` reads, and the most of a refusal's body it keeps.
-const LIMIT: usize = 4 * 1024 * 1024;
+/// The largest answer `bridge.request` reads, and the most of a refusal's body it keeps. The answer to an order
+/// carries the whole order, and the Server takes one of 8 MB; in base64 this still fits what the window reads from
+/// the service (32 MiB).
+pub const LIMIT: usize = 23 * 1024 * 1024;
 const BASE64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 /// The server says something on its event channel every 15 s: after this long without, it is dead.
 const SILENCE: Duration = Duration::from_secs(45);
@@ -520,7 +523,7 @@ mod x509 {
 }
 
 /// Ends the connection task with the answer it served.
-struct Task(tokio::task::JoinHandle<()>);
+pub struct Task(pub tokio::task::JoinHandle<()>);
 
 impl Drop for Task {
     fn drop(&mut self) {
@@ -534,21 +537,34 @@ async fn within<T>(t: Duration, step: impl Future<Output = T>) -> Result<T, Fail
         .map_err(|_| Failure::Timeout)
 }
 
-/// Sends `body` (POST, JSON) or nothing (GET) to `server` + `path` and returns the answer's head
-/// with its body still to read.
-async fn open(
-    connection: &Connection,
-    path: &str,
-    body: Option<Vec<u8>>,
-    t: Duration,
-) -> Result<(hyper::Response<Incoming>, Task), Failure> {
+type Sender = hyper::client::conn::http1::SendRequest<Full<Bytes>>;
+
+fn invalid(address: &str) -> Failure {
+    Failure::Url(format!("invalid HTTPS address: {address}"))
+}
+
+/// `server` + `path` as a plain HTTPS address, user info not included.
+fn target(connection: &Connection, path: &str) -> Result<hyper::Uri, Failure> {
     let address = format!("{}{path}", connection.server);
-    let invalid = || Failure::Url(format!("invalid HTTPS address: {address}"));
-    let uri: hyper::Uri = address.parse().map_err(|_| invalid())?;
-    let authority = uri.authority().filter(|a| {
-        uri.scheme_str() == Some("https") && !a.as_str().contains('@') && !a.host().is_empty()
-    });
-    let authority = authority.ok_or_else(invalid)?.clone();
+    let uri: hyper::Uri = address.parse().map_err(|_| invalid(&address))?;
+    let fine = uri.scheme_str() == Some("https")
+        && uri
+            .authority()
+            .is_some_and(|a| !a.as_str().contains('@') && !a.host().is_empty());
+    if !fine {
+        return Err(invalid(&address));
+    }
+    Ok(uri)
+}
+
+/// A connection ready for requests to `uri`'s server: TCP, TLS and the HTTP handshake, each within `t`.
+async fn connect(
+    connection: &Connection,
+    uri: &hyper::Uri,
+    t: Duration,
+) -> Result<(Sender, Task), Failure> {
+    let invalid = || invalid(&uri.to_string());
+    let authority = uri.authority().ok_or_else(invalid)?;
     let host = authority
         .host()
         .trim_start_matches('[')
@@ -572,20 +588,32 @@ async fn open(
                 None => Failure::io(&e),
             },
         )?;
-    let (mut sender, conn) =
+    let (sender, conn) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
             .await
             .map_err(|_| Failure::Closed)?;
     let task = Task(tokio::spawn(async move {
         let _ = conn.await;
     }));
+    Ok((sender, task))
+}
+
+/// The request to `uri` with the connection's bearer and language; `close` ends the connection with its answer.
+fn compose(
+    connection: &Connection,
+    uri: &hyper::Uri,
+    body: Option<Vec<u8>>,
+    close: bool,
+) -> Result<hyper::Request<Full<Bytes>>, Failure> {
     let target = uri.path_and_query().map_or("/", |p| p.as_str());
     let mut request = hyper::Request::builder()
         .method(if body.is_some() { "POST" } else { "GET" })
         .uri(target)
-        .header("host", authority.as_str())
-        .header("user-agent", "Lumen-Desktop")
-        .header("connection", "close");
+        .header("host", uri.authority().map_or("", |a| a.as_str()))
+        .header("user-agent", "Lumen-Desktop");
+    if close {
+        request = request.header("connection", "close");
+    }
     if !connection.language.is_empty() {
         request = request.header("accept-language", connection.language.as_str());
     }
@@ -595,13 +623,66 @@ async fn open(
     if body.is_some() {
         request = request.header("content-type", "application/json");
     }
-    let request = request
+    request
         .body(Full::new(Bytes::from(body.unwrap_or_default())))
-        .map_err(|_| invalid())?;
+        .map_err(|_| invalid(&uri.to_string()))
+}
+
+/// Sends `body` (POST, JSON) or nothing (GET) to `server` + `path` and returns the answer's head
+/// with its body still to read.
+async fn open(
+    connection: &Connection,
+    path: &str,
+    body: Option<Vec<u8>>,
+    t: Duration,
+) -> Result<(hyper::Response<Incoming>, Task), Failure> {
+    let uri = target(connection, path)?;
+    let (mut sender, task) = connect(connection, &uri, t).await?;
+    let request = compose(connection, &uri, body, true)?;
     let response = within(t, sender.send_request(request))
         .await?
         .map_err(|_| Failure::Closed)?;
     Ok((response, task))
+}
+
+/// One connection for the many requests of one model answer, kept from one to the next.
+pub struct Kept {
+    connection: Connection,
+    open: Option<(Sender, Task)>,
+}
+
+impl Kept {
+    pub fn new(connection: Connection) -> Kept {
+        Kept {
+            connection,
+            open: None,
+        }
+    }
+
+    /// Posts `body` and answers with the status, all within `t`. Nothing is sent twice: a connection the server
+    /// has closed is replaced before the request, and a request that fails is not repeated.
+    pub async fn post(&mut self, path: &str, body: Vec<u8>, t: Duration) -> Result<u16, Failure> {
+        within(t, self.sent(path, body, t)).await?
+    }
+
+    async fn sent(&mut self, path: &str, body: Vec<u8>, t: Duration) -> Result<u16, Failure> {
+        let uri = target(&self.connection, path)?;
+        // Nothing has gone out yet, so a closed connection is simply replaced.
+        let closed = match &mut self.open {
+            Some((sender, _)) => sender.ready().await.is_err(),
+            None => true,
+        };
+        if closed {
+            self.open = Some(connect(&self.connection, &uri, t).await?);
+        }
+        let (sender, _) = self.open.as_mut().ok_or(Failure::Closed)?;
+        let request = compose(&self.connection, &uri, Some(body), false)?;
+        let response = sender
+            .send_request(request)
+            .await
+            .map_err(|_| Failure::Closed)?;
+        Ok(collect(response, LIMIT, true, t).await?.status)
+    }
 }
 
 /// The next part of a body, within the timeout; `None` at its end.
@@ -659,17 +740,28 @@ async fn collect(
     Ok(reply)
 }
 
-/// One request: its answer up to 4 MiB, every step within `t` and the whole within four times `t`.
+/// One request: its answer up to [`LIMIT`], every step within `t` and the whole within four times `t`.
 pub async fn request(
     connection: &Connection,
     path: &str,
     body: Option<Vec<u8>>,
     t: Duration,
 ) -> Result<Reply, Failure> {
+    request_up_to(connection, path, body, t, LIMIT).await
+}
+
+/// [`request`] for an answer of up to `limit` bytes: a model request of the Server carries images.
+pub async fn request_up_to(
+    connection: &Connection,
+    path: &str,
+    body: Option<Vec<u8>>,
+    t: Duration,
+    limit: usize,
+) -> Result<Reply, Failure> {
     within(t * 4, async {
         let (response, _task) = open(connection, path, body, t).await?;
         let success = response.status().is_success();
-        collect(response, LIMIT, !success, t).await
+        collect(response, limit, !success, t).await
     })
     .await?
 }
@@ -1355,7 +1447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_above_four_mib_and_a_silent_server_fail() {
+    async fn an_answer_above_the_limit_and_a_silent_server_fail() {
         let certificates = Certificates::new("limits");
         let large = vec![b' '; LIMIT + 1];
         let script = Script {
@@ -1369,7 +1461,20 @@ mod tests {
             request(&c, "/x", None, T).await.err(),
             Some(Failure::TooLarge)
         );
-        // Exactly 4 MiB pass.
+        // The answer to an order carries it whole: one of the 8 MB the Server takes passes.
+        let order = vec![b' '; 8 * 1024 * 1024 + 4096];
+        let script = Script {
+            answer: reply("200 OK", "", &order),
+            hold: false,
+            to_key: None,
+        };
+        let (server, _heads) = fake(&certificates, script).await;
+        let c = connection(&server, certificates.path("ca.pem"));
+        assert_eq!(
+            request(&c, "/x", None, T).await.unwrap().body.len(),
+            order.len()
+        );
+        // Exactly the limit passes.
         let script = Script {
             answer: reply("200 OK", "", &large[1..]),
             hold: false,

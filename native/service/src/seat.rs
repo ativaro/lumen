@@ -7,7 +7,8 @@
 //! key lives in `seat.json` beside the pairing and never in `connection.json`, from which the engine's
 //! configuration and the connector's `mcp-config` are made.
 //!
-//! Only this service reads it, and it lends it to nobody who asks for something else than the three requests:
+//! Only this service reads it. It sends it itself where it offers and answers this computer's AI model
+//! (`model.rs`, `programs.rs`), and lends it to nobody who asks for something else than the three requests:
 //!
 //! * A request cannot choose where the key goes. The service takes the paired server, the device and the token
 //!   from its own configuration folder (`connection.json`), reads the key from `seat.json` beside it, and sends

@@ -1,5 +1,7 @@
 """A paired desktop runs its conversations through the Lumen Server; this device answers only when the server is out of reach."""
 import http.client
+import io
+import json
 import os
 import tempfile
 import threading
@@ -24,6 +26,12 @@ def fails_at_the_first_question(error):
         if path == '/bridge/me':
             raise error
     return route
+
+
+def refused(status, detail=None):
+    """The task route judged the request itself. The Server says why (`detail`); a proxy in front of it sends a page."""
+    body = json.dumps(dict(detail=detail)).encode() if detail else b'<html>Payload Too Large</html>'
+    return HTTPError(SERVER + '/bridge/tasks', status, 'Refused', {}, io.BytesIO(body))
 
 
 class Pairing:
@@ -157,6 +165,32 @@ class ServerFirstTest(Pairing, unittest.TestCase):
         backend.new_conversation()
         self.assertEqual(backend.notice(), '')
 
+    def test_an_answer_too_large_for_this_device_is_not_read_as_out_of_reach(self):
+        from desktop_backend import _workers
+        from lumen_connect import TooLarge
+
+        def route(path, body):
+            if path == '/bridge/tasks':
+                raise TooLarge('Serverantwort ist zu groß.')
+        backend = self.desk(route=route)
+        self.assertTrue(backend.send('Ein sehr langer Auftrag'))
+        self.wait(lambda: self.failures and not _workers)
+        self.assertEqual(self.failures, [tr('Der Lumen Server hat geantwortet, aber die Antwort ist für dieses Gerät zu groß. '
+                                            'Das Gespräch steht im Browser.')])
+        self.assertEqual(backend.execution, 'server')
+
+    def test_an_order_too_large_to_be_handed_over_is_not_read_as_out_of_reach(self):
+        from desktop_backend import _workers
+
+        def route(path, body):
+            if path == '/bridge/tasks':
+                raise OverflowError('Lumen service request too large')
+        backend = self.desk(route=route)
+        self.assertTrue(backend.send('Ein sehr langer Auftrag'))
+        self.wait(lambda: self.failures and not _workers)
+        self.assertEqual(self.failures, [tr('Der Auftrag überschreitet das Serverlimit. Bitte den Text kürzen oder weniger Quellen auswählen.')])
+        self.assertFalse(backend.remote_active)
+
     def test_a_refusal_by_the_server_is_not_out_of_reach(self):
         from desktop_backend import _workers
         for status in (401, 403, 404):
@@ -225,7 +259,7 @@ class ServerFirstTest(Pairing, unittest.TestCase):
                 self.assertEqual(len(self.failures), 1)
                 self.assertIn('„Ausführung“ „Dieses Gerät“', self.failures[0])
         del self.failures[:]
-        self.assertFalse(backend.send('x' * 20001))
+        self.assertFalse(backend.send('Hallo', project_task='x'))
         self.assertIn('„Ausführung“ „Dieses Gerät“', self.failures[0])
         self.assertFalse(backend.send('Hallo', screen_image=b'png'))
         self.assertIn('„Ausführung“ „Dieses Gerät“', self.failures[1])
@@ -235,6 +269,58 @@ class ServerFirstTest(Pairing, unittest.TestCase):
         self.assertFalse(backend.send('Zusammenfassen', context_data=dict(note_reference=dict(id='x'))))
         self.assertIn('„Ausführung“ „Lumen Server · Textgespräch“', self.failures[0])
         self.local.assert_not_called()
+
+    def test_a_long_text_goes_to_the_server_as_it_is(self):
+        # How much a question may hold is the chosen model's, and the server says so.
+        posted = []
+        backend = self.desk(route=lambda path, body: posted.append(body) if path == '/bridge/tasks' else None)
+        self.assertTrue(backend.send('x' * 300_000))
+        self.wait(lambda: posted)
+        self.assertEqual(posted[0]['prompt'], 'x' * 300_000)
+        self.assertFalse(self.failures)
+
+    def test_a_refused_task_gives_back_the_words_and_says_why(self):
+        from desktop_backend import _workers
+        from search_controller import SearchController
+        from studio_chat import StudioChat
+        words = ('Ein langer Text. ' * 20_000).strip()  # far beyond what any field or the desktop cut before
+        page = tr('Der Auftrag überschreitet das Serverlimit. Bitte den Text kürzen oder weniger Quellen auswählen.')
+        for status, detail in ((422, 'Bitte prüfe deine Eingaben.'), (400, 'Die Datei ist nicht lesbar.'), (413, None)):
+            for surface in ('studio', 'search'):
+                with self.subTest(status=status, surface=surface):
+                    pending, posted = [refused(status, detail)], []
+
+                    def route(path, body):
+                        if path == '/bridge/tasks':
+                            posted.append(body['prompt'])
+                            if pending:
+                                raise pending.pop()
+                    folder = self.pairing(route=route)
+                    if surface == 'studio':
+                        view = StudioChat(folder.as_posix())
+                        send = lambda text: (view.composer.setPlainText(text), view.send())
+                        field, said = view.composer.toPlainText, view.error.text
+                        self.addCleanup(view.backend.shutdown)
+                    else:
+                        view = SearchController(folder.as_posix(), applications=[])
+                        view.show_conversation()
+                        send = lambda text: (view.set_query(text), view.submit(True))
+                        field, said = lambda: view.query, lambda: view.error
+                        self.addCleanup(view.shutdown)
+                    backend = view.backend
+                    self.wait(lambda: not _workers)
+                    send(words)
+                    self.wait(lambda: posted and not backend.busy and not _workers)
+                    self.assertEqual(posted, [words])
+                    self.assertEqual(field(), words)
+                    self.assertEqual(said(), detail or page)
+                    # Surely not taken: nothing is left to check, and a shorter text goes out at once.
+                    self.assertEqual((backend.remote_key, backend.remote_active, backend.pending()), ('', False, []))
+                    send('Kürzer')
+                    self.wait(lambda: len(posted) == 2 and not _workers)
+                    self.assertEqual(posted[1], 'Kürzer')
+                    backend.set_busy(False)
+                    self.wait(lambda: not _workers)
 
     def test_the_models_of_the_server_arrive_although_a_new_conversation_began_meanwhile(self):
         from desktop_backend import DesktopBackend, _workers

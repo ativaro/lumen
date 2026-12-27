@@ -236,7 +236,7 @@ class ArtifactCancellationTest(unittest.TestCase):
                 fixture.languages.append((self.path.split('/')[2],self.headers.get('Accept-Language')))
                 if self.path in ('/bridge/refused','/bridge/moved','/bridge/large'):
                     fixture.requests.append(self.path)
-                    body = (b' '*(4*1024*1024+1) if self.path == '/bridge/large' else b'{"detail":"nein"}')
+                    body = (b' '*(23*1024*1024+1) if self.path == '/bridge/large' else b'{"detail":"nein"}')
                     self.send_response({'/bridge/refused':403,'/bridge/moved':302}.get(self.path,200))
                     self.send_header('Content-Length',str(len(body)))
                     self.send_header('X-Detail','refused')

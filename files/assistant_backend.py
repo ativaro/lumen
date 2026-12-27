@@ -113,6 +113,7 @@ class OpenCodeBackend(QObject):
         self.busy = self.polling = self.proposal = self.auto_approve = self.stopping = False
         self.background = False  # something of the conversation still runs, although nothing answers
         self.left = set()  # conversations this view left while something of them still ran
+        self.before = set()  # sessions this conversation ran in until it went on in a new one
         self.permissions, self.questions, self.permission_replies = [], [], set()
         self.messages = []
         self.channels, self.turn, self.used, self.reachable = set(), None, False, False
@@ -234,6 +235,7 @@ class OpenCodeBackend(QObject):
         self.polling = False
         if self.background and self.session: self.left.add(self.session)
         else: self.left.discard(self.session)
+        self.left |= self.before; self.before.clear()
         self.session = self.message_id = self.told_error = ''
         if self.background: self.set_busy(False)
         self.memory_context = dict(version=1, message_id='', session_id='', phase='idle', server_stamp='',
@@ -360,6 +362,7 @@ class OpenCodeBackend(QObject):
                 self.model_setup_required = False
             # A conversation held with another persona or memory continues in a new session (the service decides).
             if event.get('created') and self.session:
+                self.before.add(self.session)  # what still runs there stays this conversation's
                 self.messages = []
                 self.messagesChanged.emit([])
             self.session = event['id']
@@ -458,6 +461,9 @@ class OpenCodeBackend(QObject):
         else:
             # No turn of this view: the service ends what the conversation still does.
             self.stopped(self.session)
+            # Also in the sessions it went on from, unless another view's turn runs there: that one
+            # is not hers to stop.
+            for session in self.before: self.release(session, closing=True, left=True, wait=False)
 
     def stopped(self, session='', background=False):
         # What ran before goes on: the view keeps looking and can stop it, so its engine stays.
@@ -472,10 +478,11 @@ class OpenCodeBackend(QObject):
     def fail(self, message, reset_conversation=False, background=False):
         self.timer.stop()
         self.polling = False
-        # The engine of a failed turn is not used again (the service keeps it for other turns in it),
-        # unless what ran before goes on in it.
         self.detach()
-        if not background: self.release()
+        # The view looks no more, so what its conversation still does ends, as when the view closes
+        # (not where another view waits in it). The engine is not used again, unless something else
+        # still runs in it (the service sees to that).
+        if not background: self.release(self.session, closing=True)
         self.set_busy(False, background)
         if background: self.timer.start(3000)
         self.permissions, self.questions = [], []
@@ -487,14 +494,18 @@ class OpenCodeBackend(QObject):
         self.statusChanged.emit(tr('Anfrage fehlgeschlagen'))
         self.completed.emit(False, message)
 
-    def release(self, session='', closing=False, left=False):
-        """Ends this view's engine in the service; a turn of another view keeps it until it ends. What the
-        named conversation still does ends with it, in whichever engine. `closing`: the view goes and
-        nobody said stop; where another view's turn runs, all goes on. `left`: a conversation the view already
-        left; its own engine stays."""
+    def release(self, session='', closing=False, left=False, wait=True):
+        """This view is done with its engine in the service. What the named conversation still does ends,
+        in whichever engine, and nothing else does: an engine that another turn holds or that still runs
+        something goes on. `closing`: nobody said stop (the view goes, or a failure ended it); where
+        another view's turn runs in the conversation, all goes on. `left`: a conversation the view already
+        left, or one this conversation went on from. Without `wait` the window does not stand for the answer."""
         if (self.used or left) and not self.server_url:
             self.used = False
-            try: lumen_service.ask(dict(self.payload('engine.stop', session=session, closing=closing, left=left)), timeout=2)
+            try:
+                request = self.payload('engine.stop', session=session, closing=closing, left=left)
+                if wait: lumen_service.ask(request, timeout=2)
+                else: Channel(self, request, lambda _: None, lambda: None)
             except (OSError, ValueError): pass
             self.used = False
 
@@ -502,8 +513,8 @@ class OpenCodeBackend(QObject):
         """The view closes: what its conversations still do in the background ends with it."""
         self.detach()
         self.release(self.session, closing=True)
-        for session in self.left - {self.session}: self.release(session, closing=True, left=True)
-        self.left.clear()
+        for session in (self.left | self.before) - {self.session}: self.release(session, closing=True, left=True)
+        self.left.clear(); self.before.clear()
 
     def detach(self):
         """Closes this view's connections and timer. Its engine, and what runs in it, stay."""

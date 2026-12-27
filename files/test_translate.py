@@ -31,11 +31,11 @@ class FakeBackend(QObject):
 
 class TextTest(unittest.TestCase):
     def test_paragraphs_whitespace_and_long_chunks_roundtrip(self):
-        for text in ('  Helo!\n\n\n  Next line.\n', 'a '*5800, '\n\nHelo\n\n'):
+        for text in ('  Helo!\n\n\n  Next line.\n', 'a '*5800, '\n\nHelo\n\n', 'a '*40000, 'x'*16000):
             segments=data.text_segments(text)
             self.assertEqual(data.joined(segments,{s['id']:s['parts'] for s in segments}),text)
             self.assertTrue(all(sum(len(p) for s in batch for p in s['parts'])<=6000 for batch in data.batches(segments)))
-        for text in ('','  ','a'*12001,'bad\0data'):
+        for text in ('','  ','bad\0data'):
             with self.assertRaises(ValueError):data.text_segments(text)
 
     def test_modes_and_strict_complete_response(self):
@@ -152,7 +152,8 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(result['text'],'Hello')
         self.assertTrue(DEFINITIONS['lumen_translate_text']['annotations']['openWorldHint'])
         self.assertTrue(DEFINITIONS['lumen_translate_pdf']['action'])
-        self.assertEqual(invoke('lumen_translate_options',{})['max_text'],12000)
+        self.assertNotIn('max_text',invoke('lumen_translate_options',{}))
+        self.assertNotIn('maxLength',DEFINITIONS['lumen_translate_text']['schema']['properties']['text'])
     def test_text_handoff_prepares_draft_without_model_call(self):
         from interop_targets import apply,available
         from tools_ui import Job

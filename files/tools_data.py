@@ -216,14 +216,6 @@ def fetch_article(address, job):
         return dict(title=urlsplit(address).hostname, url=response.geturl(), text=text.strip(), selected=True)
 
 
-def selected_sources(sources):
-    chosen = [s for s in sources if s.get('selected', True)]
-    if not chosen: raise ValueError(tr('Bitte mindestens eine Quelle auswählen.'))
-    if sum(len(s['text']) for s in chosen) > 70000:
-        raise ValueError(tr('Die gewählten Quellen enthalten mehr als 70.000 Zeichen. Bitte weniger Quellen wählen oder kürzen.'))
-    return chosen
-
-
 def parse_answer(answer):
     value = answer.strip()
     if value.startswith('```'):

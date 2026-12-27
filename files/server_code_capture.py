@@ -14,8 +14,7 @@ def capture(window, identity):
     if identity not in (str(parsed),parsed.hex):raise ValueError(tr('Ungültiger Auftrag.'))
     task=Store().task(identity)
     prompt=task['prompt'];title=task['title']
-    if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>20000:
-        raise ValueError(tr('Dieser Auftrag benötigt einen Text mit höchstens 20.000 Zeichen.'))
+    if not isinstance(prompt,str) or not prompt.strip():raise ValueError(tr('Ungültiger Auftrag.'))
     session=window.session;generation=window._generation
     def current():
         if (window._disposed or window._closing or window.session is not session
@@ -39,7 +38,7 @@ def capture(window, identity):
     def save(job):
         job.check();current()
         saved=session.request('/api/code-library',dict(kind='tool',title=chosen,
-            description=tr('Aus einem Lumen-Gespräch übernommen')+' · '+identity,definition=dict(prompt=prompt)),max_bytes=256*1024)
+            description=tr('Aus einem Lumen-Gespräch übernommen')+' · '+identity,definition=dict(prompt=prompt)),max_bytes=9*1024**2)
         job.check();current()
         key=saved.get('id');UUID(key)
         return dict(version=2,app='code',id=key,title=saved['title'],

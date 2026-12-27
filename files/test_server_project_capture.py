@@ -1,10 +1,12 @@
 """Reviewed native project capture: source, exact account and explicit retry."""
 from copy import deepcopy
+import io
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from uuid import uuid4
 from interop_data import Registry
 from server_app_session import AppSession,Binding
@@ -68,6 +70,15 @@ class CaptureTest(unittest.TestCase):
     def test_sources_are_loaded_from_current_server_not_local_project_library(self):
         with patch('tools_data.Library',side_effect=AssertionError('old project read')):
             self.assertEqual(capture.projects(self.session,self.revision,self.job),[dict(id=self.project['id'],title=self.project['title'])])
+
+    def test_a_long_question_is_the_servers_to_refuse_and_its_reason_is_said(self):
+        self.payload=dict(self.payload,text='Frage '*5000)
+        self.token=self.registry.enqueue('workbench','workbench.question',self.payload);self.choice=dict(self.choice,token=self.token)
+        def refuse():
+            raise HTTPError('https://fixture.invalid',422,'Refused',{},io.BytesIO(b'{"detail":"Bitte pruefe deine Eingaben."}'))
+        self.after_post=refuse
+        with self.assertRaisesRegex(ValueError,'Bitte pruefe deine Eingaben'):self.apply()
+        self.assertIn(self.payload['text'],self.posts[0][1]['question'])
 
     def test_selected_question_uses_project_chat_with_no_other_app_sources(self):
         self.token=self.registry.enqueue('workbench','workbench.question',self.payload);self.choice=dict(self.choice,token=self.token)

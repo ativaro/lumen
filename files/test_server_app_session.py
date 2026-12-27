@@ -1,5 +1,6 @@
 import io
 import json
+import ssl
 import unittest
 from datetime import datetime, timedelta, timezone
 from email.message import Message
@@ -220,7 +221,7 @@ class SessionTest(unittest.TestCase):
         for path in ('https://other.invalid/api/documents','//other.invalid/api/documents','/bridge/me',
                      '/api/documents#fragment','/api/documents\n','/api/../bridge/me','/api/%2e%2e/bridge/me'):
             with self.subTest(path=path),self.assertRaises(host.SessionError):session.request(path)
-        for maximum in (0,-1,1024**2+1,True,'100'):
+        for maximum in (0,-1,16*1024**2+1,True,'100'):
             with self.subTest(maximum=maximum),self.assertRaises(host.SessionError):session.request('/api/documents',max_bytes=maximum)
         self.assertEqual(len(self.web_calls),before)
 
@@ -448,6 +449,22 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(host.meeting_services({b'Content-Security-Policy': [b"connect-src 'self'"]}), set())
         for address in ('https://meet.test/rtc', 'ws://meet.test', 'wss://meet.test:99999', 'wss:///rtc'):
             self.assertIsNone(host.meeting_service(address), address)
+
+    def test_a_connect_without_an_answer_is_a_lost_connection_not_a_refusal(self):
+        gateway=lambda code:host.urllib.error.HTTPError(ORIGIN,code,'fixture',Message(),None)
+        unreachable=host.urllib.error.URLError(ConnectionRefusedError())
+        certificate=host.urllib.error.URLError(ssl.SSLCertVerificationError(1,'unknown issuer'))
+        for failure,state in ((ConnectionRefusedError(),'offline'),(unreachable,'offline'),(TimeoutError(),'offline'),
+                              (gateway(502),'offline'),(gateway(503),'offline'),(gateway(500),'unavailable'),
+                              (gateway(403),'unavailable'),(certificate,'unavailable'),
+                              (FileNotFoundError(2,'the CA file'),'unavailable'),
+                              # A proxy that takes the connection and closes it says nothing, whatever TLS calls that.
+                              (host.urllib.error.URLError(ssl.SSLEOFError(8,'eof')),'offline'),
+                              (ssl.SSLEOFError(8,'eof'),'offline')):
+            with self.subTest(failure=repr(failure)),patch.object(host.lumen_connect,'request',side_effect=failure):
+                session=self.session()
+                with self.assertRaises(host.SessionError) as caught:session.connect()
+                self.assertEqual((session.state,caught.exception.kind),(state,state))
 
     def test_a_device_the_server_no_longer_knows_is_revoked_not_unavailable(self):
         session=self.session()

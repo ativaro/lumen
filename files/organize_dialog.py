@@ -79,7 +79,7 @@ class OrganizeDialog(QDialog):
         layout.addWidget(self.location)
         request_row = QHBoxLayout()
         self.instruction = QLineEdit()
-        self.instruction.setMaxLength(1500)
+        self.instruction.setMaxLength(2**31-1)  # Qt's own default cuts at 32767
         self.instruction.setPlaceholderText(tr('Optional: z. B. Datum und Thema im Namen') if mode == 'rename'
                                             else tr('Optional: z. B. nach Jahr und Dokumenttyp sortieren'))
         self.instruction.setAccessibleName(tr('Vorgabe für die Dateivorschläge'))
