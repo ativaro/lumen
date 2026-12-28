@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -143,6 +144,16 @@ class UpdaterTest(unittest.TestCase):
 
     def clone_status(self):
         return updater.run(['git','status','--porcelain'],cwd=updater.source_root())
+
+    def test_whats_new_is_the_release_text_in_the_persons_language_and_not_commit_titles(self):
+        (self.repo/'packaging').mkdir()
+        (self.repo/'packaging/desktop-release.json').write_text(json.dumps(
+            dict(version='1.2.0-999', changes=['Neu eins', 'New one', 'Neu zwei', 'New two'])))
+        self.git('add','.');self.git('commit','-m','Internal commit title')
+        for language, text in (('de','Neu eins\n\nNeu zwei'), ('en','New one\n\nNew two')):
+            with patch.object(updater,'language',return_value=language,create=True):
+                plan=updater.check()
+            self.assertEqual((plan['version'],plan['notes']),('1.2.0-999',text))
 
     def test_untracked_leftovers_in_the_clone_never_block_check_and_apply(self):
         updater.check();source=updater.source_root()
@@ -362,7 +373,12 @@ class UpdaterTest(unittest.TestCase):
             found={row[0] for row in DISCOVER() if row[3]}
             self.assertTrue({'image-search','voice-multilingual'}<=found)
             self.assertFalse({'vault','native-vault'}&{row[0] for row in DISCOVER()})
-            self.assertNotIn('voice',found);self.assertNotIn('inbox',found)
+            self.assertNotIn('voice',found)
+
+    def test_setup_knows_every_component_the_updater_offers(self):
+        setup=(Path(updater.__file__).parent/'lumen_setup.py').read_text()
+        actions=re.search(r"add_argument\('action', choices=\((.*?)\)\)",setup).group(1)
+        self.assertEqual([row[0] for row in DISCOVER() if row[0]!='qt' and f"'{row[0]}'" not in actions],[])
 
     def test_bundle_cannot_replace_a_native_topbar_with_an_older_helper(self):
         (self.install/'files/topbar_data.py').touch()
@@ -465,6 +481,19 @@ class UpdaterUiTest(unittest.TestCase):
         finally:
             page.close()
             page.deleteLater()
+
+    def test_the_window_names_the_installed_version_and_the_offered_one(self):
+        from updater_app import UpdaterPage
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'install.json').write_text(json.dumps(dict(version='1.2.0-278')))
+            with patch.object(updater,'installations',return_value=[root]):
+                page=UpdaterPage()
+                try:
+                    self.assertIn('1.2.0-278',page.version.text())
+                    page.set_plan(dict(revision='a'*40,version='1.2.0-279',notes='',rows=[]))
+                    self.assertIn('1.2.0-278',page.version.text());self.assertIn('1.2.0-279',page.version.text())
+                finally:
+                    page.close();page.deleteLater()
 
     def test_selection_apply_and_close_guard(self):
         from updater_app import UpdaterWindow

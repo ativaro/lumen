@@ -1,9 +1,11 @@
 """Local OCR and private image-description cache, shared with document tools."""
-from lumen_i18n import tr
+from lumen_i18n import person_language, system_locale, tr
+from functools import lru_cache
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from lumen_store import state_path
@@ -35,12 +37,65 @@ def save_cache(path, signature, **values):
         finally: temp.unlink(missing_ok=True)
 
 
-def languages():
+def tesseract_code():
+    """Tesseract's name for the person's language: ISO 639-2/T, apart from the few it spells its own way."""
+    from lumen_qt import QLocale
+    language = person_language()
+    if language == 'zh':
+        return 'chi_tra' if system_locale().split('_')[-1] in ('TW', 'HK', 'MO') else 'chi_sim'
+    code = QLocale.languageToCode(QLocale(language).language(), QLocale.LanguageCodeType.ISO639Part2T)
+    return {'nob': 'nor', 'nno': 'nor', 'kur': 'kmr'}.get(code, code) or 'eng'
+
+
+def _installed():
     result = subprocess.run(['tesseract', '--list-langs'], capture_output=True, text=True, timeout=10, check=True)
-    available = (result.stdout + result.stderr).splitlines()
-    selected = [name for name in ('deu', 'eng') if name in available]
-    if not selected: raise ValueError(tr('OCR-Sprachdaten fehlen. In der Einrichtung Deutsch/Englisch installieren.'))
+    return (result.stdout + result.stderr).splitlines()
+
+
+@lru_cache(maxsize=None)
+def pack_exists(code):
+    """False only when pacman knows Tesseract's data and has none for this code."""
+    try:
+        names = subprocess.run(['pacman', '-Ssq', f'^tesseract-data-({code}|eng)$'],
+                               capture_output=True, text=True, timeout=30).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return 'tesseract-data-' + code in names or 'tesseract-data-eng' not in names
+
+
+def _pack_note(code):
+    if not pack_exists(code): return tr('Für deine Sprache gibt es keine Texterkennung.')
+    return tr('Für deine Sprache fehlt die Texterkennung. Installiere dafür das Paket {0}.', 'tesseract-data-' + code)
+
+
+def missing_language():
+    """Says so when the person's language cannot be read; '' otherwise, and without Tesseract at all."""
+    try:
+        available = _installed()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    code = tesseract_code()
+    return '' if code in available else _pack_note(code)
+
+
+def languages():
+    """Her language, what else is installed and English last. Tesseract prefers the first: with English ahead of
+    German, German scans lose their umlauts."""
+    available = _installed()
+    code = tesseract_code()
+    own = [code] if code != 'eng' and code in available else []
+    more = sorted(name for name in set(available) - {code, 'eng', 'osd', 'equ'} if re.fullmatch(r'\w+', name))
+    # every further language slows reading and a whole collection (the package group) would not finish
+    # in time; beyond four more it is not her choice of languages. Raise the number if someone reads more.
+    selected = own + (more if len(more) <= 4 else []) + (['eng'] if 'eng' in available else [])
+    if not selected: raise ValueError(_pack_note(code if pack_exists(code) else 'eng'))
     return '+'.join(selected)
+
+
+def reading_languages():
+    """What would read now; '' when nothing can, so that what was read before stays."""
+    try: return languages()
+    except (OSError, ValueError, subprocess.SubprocessError): return ''
 
 
 def image_text(path, language=None):
@@ -59,7 +114,11 @@ def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=No
         if not stat.S_ISREG(info.st_mode) or info.st_size > 128 * 1024 * 1024:
             return text, True, None
         signature = stamp(info); cache = cached(path, signature); partial = False; thumbnail = None
-        if ocr and 'ocr' not in cache:
+        used = reading_languages() if ocr else ''
+        # Read again only when a language has joined: fewer or reordered ones must not replace a fuller reading.
+        # An entry without the field is from 278, which read German and English. The document core does the same.
+        joined = used and not set(used.split('+')) <= set(cache.get('languages', 'deu+eng').split('+'))
+        if ocr and ('ocr' not in cache or joined):
             with tempfile.TemporaryDirectory(prefix='lumen-ocr-') as tmp:
                 if path.suffix.lower() == '.pdf':
                     import json, subprocess
@@ -76,13 +135,13 @@ def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=No
                     for index in range(min(len(pages),80)):
                         if len(pages[index].strip())>=20:continue
                         target=Path(tmp)/'page.png';tool('render',pinned,'--page',str(index),'--scale-to','2200','--output',str(target))
-                        pages[index]=image_text(target)
+                        pages[index]=image_text(target, used)
                     cache['ocr'] = '\f'.join(pages)
                 else:
                     image = ImageOps.exif_transpose(Image.open(source)); image.thumbnail((3000, 3000))
                     image.convert('RGB').save(Path(tmp) / 'image.png')
-                    cache['ocr'] = image_text(Path(tmp) / 'image.png')
-                cache['partial'] = partial
+                    cache['ocr'] = image_text(Path(tmp) / 'image.png', used)
+                cache['partial'] = partial; cache['languages'] = used
         if thumbnail_dir and 'caption' not in cache and path.suffix.lower() != '.pdf':
             source.seek(0)
             image = ImageOps.exif_transpose(Image.open(source)); image.thumbnail((1400, 1400))

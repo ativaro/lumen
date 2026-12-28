@@ -175,7 +175,7 @@ class ChatReplyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Never beside a desktop: only in a throwaway profile on a private bus, with programs built for the tests.
-        if not os.environ.get('LUMEN_BIN_DIR') or os.environ.get('XDG_RUNTIME_DIR', '/run/user/').startswith('/run/user/'):
+        if not os.environ.get('LUMEN_BIN_DIR') or '/run/user/' in os.environ.get('DBUS_SESSION_BUS_ADDRESS', '/run/user/'):
             raise unittest.SkipTest('Needs the throwaway profile of scripts/test-desktop.sh')
         owned = bus().call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner',
                                 GLib.Variant('(s)', (NAME,)), None, 0, 5000, None).unpack()[0]

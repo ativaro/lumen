@@ -237,9 +237,9 @@ def meeting_result(answer, count):
 
 
 def synthesize(text, library, job):
-    from lumen_tts import available, command, prepare_text
+    from lumen_tts import available, command, prepare_text, voice_note
     import wave
-    if not available(): raise ValueError(tr('Die lokale Stimme fehlt. Über Einrichtung den Sprachdialog installieren.'))
+    if not available(): raise ValueError(voice_note() or tr('Die lokale Stimme fehlt. Über Einrichtung den Sprachdialog installieren.'))
     if not text.strip() or len(text) > 24000: raise ValueError(tr('Das Hörskript muss 1 bis 24.000 Zeichen enthalten.'))
     name = uuid.uuid4().hex + '.wav'; path = library.asset(name)
     try:

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout,
 from lumen_i18n import tr, worker_process
 from settings_navigation import Details
 from desktop_design import AppHeader, PAGE_MARGIN, PAGE_SPACING
+from updater_data import installed_version
 
 
 def label(text, style=''):
@@ -30,7 +31,7 @@ class UpdaterPage(QWidget):
         self.status=label(tr('Ein Ort für Lumen, deine Apps und ihre Erweiterungen.'))
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
         layout.addWidget(self.status)
-        self.version=label(tr('Noch nicht geprüft.'),'muted'); layout.addWidget(self.version)
+        self.latest=tr('Noch nicht geprüft.'); self.version=label('','muted'); self.show_versions(); layout.addWidget(self.version)
         self.scroll=QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
         content=QWidget(); self.list=QVBoxLayout(content); self.list.setContentsMargins(0,0,8,0); self.list.setSpacing(8)
         self.scroll.setWidget(content); layout.addWidget(self.scroll,1)
@@ -51,6 +52,10 @@ class UpdaterPage(QWidget):
         self.proc.finished.connect(self.finished)
         self.proc.errorOccurred.connect(self.process_error)
 
+    def show_versions(self):
+        installed=installed_version()
+        self.version.setText(' · '.join(filter(None,(installed and tr('Installiert: Lumen Desktop {0}',installed),self.latest))))
+
     def set_plan(self,plan):
         self.plan=plan; self.rows={}
         while self.list.count():
@@ -67,7 +72,7 @@ class UpdaterPage(QWidget):
             status=label(tr('Optional') if row['optional'] else tr('Prüfen & aktualisieren') if row['pending'] else tr('Aktuell'),'muted')
             box.addWidget(status); self.list.addWidget(card)
             self.rows[row['id']]=(choose,status); choose.toggled.connect(self.update_selection)
-        self.list.addStretch(); self.version.setText(tr('Geprüfte Lumen-Version: {0}',plan['revision'][:8]))
+        self.list.addStretch(); self.latest=tr('Neueste Fassung: {0}',plan.get('version') or plan['revision'][:8]); self.show_versions()
         self.notes.setPlainText(plan.get('notes',''));self.details.show()
         self.status.setText(tr('Wähle, was aktualisiert werden soll. Große Modelle werden nur bei Bedarf geladen.'))
         if not any(row['pending'] and not row['optional'] for row in plan['rows']):
@@ -120,7 +125,7 @@ class UpdaterPage(QWidget):
 
     def finished(self,code,exit_status=QProcess.NormalExit):
         self.receive();self.running=False;self.check_button.setEnabled(True);self.scroll.setEnabled(True)
-        self.progress.hide();self.update_selection()
+        self.progress.hide();self.update_selection();self.show_versions()
         if not self.received_result:
             self.plan=None;self.install_button.setEnabled(False)
             if exit_status == QProcess.CrashExit:

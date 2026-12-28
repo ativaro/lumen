@@ -2,7 +2,9 @@
 
 ## Before you begin
 
-Use **Arch Linux or CachyOS, KDE Plasma 6 and a regular user account**. Sign in to a graphical Plasma session. You need internet access for the initial download and any missing packages. Lumen uses your existing desktop session and display manager. Lumen Desktop uses GPL-3.0-only. Both installers include the license, an index and the collected third-party notices. A user installation places them in the installation prefix (normally `~/.local/share/lumen/`), and the Arch package uses `/usr/share/licenses/lumen/`. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+Use **Arch Linux or CachyOS, KDE Plasma 6 and a regular user account**. Sign in to a graphical Plasma session. You need internet access for the initial download and any missing packages. Lumen uses your existing desktop session and display manager. On any other system (another Linux distribution or desktop, Windows, macOS), use Lumen in a web browser instead: a [Lumen Server](https://github.com/ativaro/lumen-server) serves its apps there, and Lumen Desktop is not needed.
+
+Lumen Desktop uses GPL-3.0-only. Both installers include the license, an index and the collected third-party notices. A user installation places them in the installation prefix (normally `~/.local/share/lumen/`), and the Arch package uses `/usr/share/licenses/lumen/`. [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 Install Git if your terminal does not recognize the `git` command:
 
@@ -53,7 +55,7 @@ For browser sign-in, open **Connect a provider…** in Lumen Setup or right-clic
 
 The wizard detects the compatible OpenCode engine and offers available models. Connect an API-key provider in setup, or use the provider's supported OpenCode sign-in flow. Choose a model belonging to an account or local endpoint you can actually use. Seeing a model in the list only confirms that it is listed. Send a short question to test the connection. Provider quotas and charges depend on your account.
 
-Local microphone recognition uses whisper.cpp. Spoken replies and Reader use an installed Piper voice. Transcribed conversation prompts still go to your chosen model. You can install or revisit speech components later in Setup. Files can also enable optional image search, OCR and the document workshop. [Files guide](files/README.md)
+Local microphone recognition uses whisper.cpp. Spoken replies and Reader use a voice installed on your computer. The lightweight Piper voice speaks German only; the multilingual voice speaks ten languages, including English. Transcribed conversation prompts still go to your chosen model. You can install or revisit speech components later in Setup. Files can also enable optional image search, OCR and the document workshop. [Files guide](files/README.md)
 
 ## Native updates
 

@@ -30,7 +30,7 @@ bootstrap() {
         return 1
     fi
     if ! command -v pacman >/dev/null; then
-        message 'Der Einzeiler unterstützt derzeit Arch/CachyOS. Andere Systeme: INSTALL.md im Lumen-Repository.' 'This installer currently supports Arch/CachyOS. For other systems, see INSTALL.md in the Lumen repository.' >&2
+        message 'Lumen Desktop läuft nur auf Arch/CachyOS mit KDE Plasma 6. Auf anderen Systemen benutzt du Lumen im Browser; dafür braucht es einen Lumen Server.' 'Lumen Desktop runs on Arch/CachyOS with KDE Plasma 6 only. On other systems, use Lumen in your browser; this needs a Lumen Server.' >&2
         return 1
     fi
     case ":${XDG_CURRENT_DESKTOP:-}:" in

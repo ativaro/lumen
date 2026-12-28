@@ -22,14 +22,26 @@ def saved_language():
     return QSettings('Lumen', 'Assistant').value('uiLanguage', 'system')
 
 
-def system_language():
+def system_locale():
+    """The system's language and territory, such as 'fr_CA'; 'en' when none is set."""
     try:
         from lumen_qt import QLocale
+        name = QLocale.system().name()
     except ImportError:
-        locale = next((os.environ[key] for key in ('LC_ALL', 'LC_MESSAGES', 'LANG')
-                       if os.environ.get(key)), '')
-        return 'de' if locale.lower().split('_')[0].split('.')[0] == 'de' else 'en'
-    return 'de' if QLocale.system().language() == QLocale.German else 'en'
+        name = next((os.environ[key] for key in ('LC_ALL', 'LC_MESSAGES', 'LANG')
+                     if os.environ.get(key)), '').split('.')[0]
+    return name if name.lower() not in ('', 'c', 'posix') else 'en'
+
+
+def person_language():
+    """What the person speaks and reads ('de', 'fr', ...): Lumen's language setting, else the system's.
+    Speech and text recognition know more languages than the interface."""
+    selected = saved_language()
+    return selected if selected in ('de', 'en') else system_locale().split('_')[0].lower()
+
+
+def system_language():
+    return 'de' if system_locale().split('_')[0].lower() == 'de' else 'en'
 
 
 @lru_cache(maxsize=1)

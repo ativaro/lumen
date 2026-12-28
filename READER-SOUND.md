@@ -6,7 +6,7 @@ Open **Lumen Reader** or right-click a document in Files and choose **Open with 
 
 - **Read and navigate.** Open a PDF, EPUB, text, Markdown, HTML or supported Office document. Use the outline, search, zoom or page-width controls. Reading mode hides the sidebars. A PDF keeps its page layout. An imported web article is saved as readable text.
 - **Mark a passage.** Select text on a page or in text view and choose Highlight. Add a margin note or bookmark the current page. Export notes as Markdown when you want a copy outside the library.
-- **Listen.** Select a passage or open a page and choose Read aloud. Set up a local Piper voice first. Pause or stop playback from Reader.
+- **Listen.** Select a passage or open a page and choose Read aloud. Set up a local voice first: the lightweight Piper voice speaks German only, the multilingual voice speaks ten languages, including English. Pause or stop playback from Reader.
 - **Read a scan.** Image-only pages can display, but highlighting, text search and speech require readable text. Create a searchable copy in the [Files document workshop](files/README.md#work-with-pdfs).
 
 Reader's library lives under `$XDG_DATA_HOME/lumen-tools/reader`, usually `~/.local/share/lumen-tools/reader`. A password entered for a PDF stays in memory for the open session. The imported copy keeps its encryption. Notes you write about it can contain readable excerpts. Archiving an item keeps it in the library.

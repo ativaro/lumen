@@ -81,6 +81,7 @@ class DocumentWorkshop(QDialog):
         self.pages.currentItemChanged.connect(self.preview)
         row = QHBoxLayout(); layout.addLayout(row)
         self.ocr = QCheckBox(tr('Scans durchsuchbar machen · lokal')); row.addWidget(self.ocr)
+        self.ocr.toggled.connect(self.say_missing_language)
         self.dpi = QComboBox(); self.dpi.addItems(['150 dpi','200 dpi','300 dpi']); self.dpi.setCurrentIndex(1); self.dpi.setAccessibleName(tr('Qualität für Schwärzungen und Texterkennung')); row.addWidget(self.dpi)
         for title, callback in [(tr('Auswahl als PDF …'), lambda: self.save(True)), (tr('Alles als PDF …'), lambda: self.save(False))]:
             button = QPushButton(title); button.clicked.connect(callback); row.addWidget(button); self.controls.append(button)
@@ -158,6 +159,11 @@ class DocumentWorkshop(QDialog):
         if not path: return
         if not path.lower().endswith('.pdf'): path += '.pdf'
         self.run(dict(action='export',pages=pages,target=path,ocr=self.ocr.isChecked(),dpi=int(self.dpi.currentText().split()[0])), lambda target: self.status.setText(tr('Gespeichert und geprüft: ') + target))
+
+    def say_missing_language(self, on):
+        from lumen_ocr import missing_language
+        note = missing_language() if on else ''
+        if note: self.status.setText(note)
 
     def cancel_process(self):
         if self.proc:

@@ -83,6 +83,22 @@ class VoiceTest(unittest.TestCase):
             finally:
                 context.close(); panel.backend.shutdown(); panel.close(); widget.close(); self.app.processEvents()
 
+    def test_dictation_follows_the_persons_language_until_she_chooses_one(self):
+        from PySide6.QtCore import QLocale, QSettings
+        from lumen_speech import transcription_arguments
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = QSettings(tmp+'/settings.ini', QSettings.IniFormat)
+            def recognised():
+                args = transcription_arguments(settings, 'audio', 'output')
+                return args[args.index('-l')+1]
+            for system, expected in (('en_US', 'en'), ('fr_FR', 'fr'), ('de_CH', 'de'), ('pt_BR', 'auto')):
+                with self.subTest(system=system), patch('lumen_qt.QLocale.system', return_value=QLocale(system)):
+                    self.assertEqual(recognised(), expected)
+            with patch('lumen_qt.QLocale.system', return_value=QLocale('de_DE')), \
+                    patch('lumen_i18n.saved_language', return_value='en'):
+                self.assertEqual(recognised(), 'en')  # Lumen's language setting counts before the system's
+                settings.setValue('speechLanguage', 'it'); self.assertEqual(recognised(), 'it')
+
     def test_capture_worker_reports_levels_without_changing_recorded_audio(self):
         import subprocess, sys
         with tempfile.TemporaryDirectory() as tmp:

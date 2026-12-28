@@ -404,6 +404,24 @@ class NativeTest(unittest.TestCase):
                 window.deleteLater()
                 QTest.qWait(100)
 
+    def test_every_drive_below_mnt_is_listed_in_the_sidebar(self):
+        from unittest.mock import MagicMock, patch
+        from app import Window
+        from PySide6.QtCore import QSettings, Qt
+        disks = []
+        for path in ('/mnt/backup', '/mnt/data'):
+            disk = MagicMock(); disk.rootPath.return_value = path
+            disk.fileSystemType.return_value = b'ext4'; disk.isReady.return_value = True
+            disks.append(disk)
+        with tempfile.TemporaryDirectory() as tmp, patch('app.QStorageInfo.mountedVolumes', return_value=disks):
+            window = Window(tmp, QSettings(str(Path(tmp) / 'settings.ini'), QSettings.IniFormat))
+            try:
+                listed = [window.places.item(i).data(Qt.UserRole) for i in range(window.places.count())]
+                self.assertIn('/mnt/backup', listed)
+                self.assertIn('/mnt/data', listed)
+            finally:
+                window.close()
+
     def test_navigation_search_previews_and_file_actions(self):
         import os
         import subprocess
@@ -441,7 +459,6 @@ class NativeTest(unittest.TestCase):
             window.show()
             self.wait_until(lambda: window.proxy.rowCount(window.view.rootIndex()) >= 10)
             self.assertLess(window.tabs.mapTo(window, QPoint()).y(), window.search.mapTo(window, QPoint()).y())
-            self.assertNotIn('/mnt/data', [window.places.item(i).data(Qt.UserRole) for i in range(window.places.count())])
             from unittest.mock import patch
             with patch('app.Gallery') as gallery:
                 gallery.return_value.path = str(root / 'vector.svg')

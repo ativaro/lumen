@@ -102,7 +102,8 @@ def core_request(root, groups, hidden, max_hits, max_entries, ocr, thumbnail_dir
              for prefix, kind in groups_of if mime.startswith(prefix)}
     messages = ['Eintragslimit', 'Trefferlimit', 'Office-Datei zu groß.', 'Office-Datei nicht lesbar.',
                 'PDF nicht lesbar.', 'Datei während der Suche verändert.']
-    return dict(root=str(root), groups=groups, hidden=bool(hidden), max_hits=max_hits, max_entries=max_entries,
+    from lumen_ocr import reading_languages
+    return dict(languages=reading_languages() if ocr else '', root=str(root), groups=groups, hidden=bool(hidden), max_hits=max_hits, max_entries=max_entries,
                 visual=True, ocr=bool(ocr), thumbnails=bool(thumbnail_dir), kinds=kinds, texts=sorted(TEXT_EXTENSIONS),
                 encodings=list(mimetypes.encodings_map), aliases=dict(mimetypes.suffix_map),
                 cache=str(state_path() / 'content-cache'), messages={text: tr(text) for text in messages})

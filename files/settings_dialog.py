@@ -533,7 +533,7 @@ class SettingsDialog(QDialog):
         page.addWidget(button(tr('Gerätefreigaben auf dem Server öffnen'),self.open_server_permissions))
 
     def build_speech_settings(self):
-        from lumen_speech import VOCABULARY, add_recognition_fields
+        from lumen_speech import VOCABULARY, add_recognition_fields, default_language
         from lumen_tts import add_voice_fields, engine, speaker
         from settings_navigation import Details
         from PySide6.QtWidgets import QDoubleSpinBox
@@ -552,7 +552,7 @@ class SettingsDialog(QDialog):
         calibration.addRow(tr('Sprechpause vor dem Senden (Sekunden)'), silence)
         saved = tr('Spracheingabe gespeichert. Gilt ab der nächsten Aufnahme.')
         language_choice, words, gpu = (self.recognition_form.itemAt(row, QFormLayout.FieldRole).widget() for row in range(3))
-        self.field(self.assistant, 'speechLanguage', 'de'); self.field(self.assistant, 'speechVocabulary', VOCABULARY)
+        self.field(self.assistant, 'speechLanguage', default_language()); self.field(self.assistant, 'speechVocabulary', VOCABULARY)
         self.field(self.assistant, 'speechUseGPU', True, bool)
         self.field(self.assistant, 'voiceThreshold', 450, int); self.field(self.assistant, 'voiceSilence', .9, float)
         self.instant(language_choice, self.assistant, 'speechLanguage', saved)
@@ -589,10 +589,10 @@ class SettingsDialog(QDialog):
         if self.model.findData(selected) < 0: self.model.addItem(selected, selected)
         self.model.setCurrentIndex(max(0, self.model.findData(selected)))
         self.original[(self.assistant.fileName(), 'model')] = selected
-        from lumen_speech import VOCABULARY
+        from lumen_speech import VOCABULARY, default_language
         from lumen_tts import engine, speaker
         language_choice = self.recognition_form.itemAt(0, QFormLayout.FieldRole).widget()
-        language_choice.setCurrentIndex(max(0, language_choice.findData(self.field(self.assistant, 'speechLanguage', 'de'))))
+        language_choice.setCurrentIndex(max(0, language_choice.findData(self.field(self.assistant, 'speechLanguage', default_language()))))
         self.recognition_form.itemAt(1, QFormLayout.FieldRole).widget().setText(str(self.field(self.assistant, 'speechVocabulary', VOCABULARY)))
         self.recognition_form.itemAt(2, QFormLayout.FieldRole).widget().setChecked(self.field(self.assistant, 'speechUseGPU', True, bool))
         voice_choice = self.voice_form.itemAt(0, QFormLayout.FieldRole).widget()

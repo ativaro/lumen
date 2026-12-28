@@ -97,6 +97,17 @@ elif name=='qdbus6': sys.exit(1 if os.environ.get('TEST_FAIL')=='desktop' else 0
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
+    def test_another_system_is_told_that_lumen_works_in_the_browser(self):
+        script = (REPO/'bootstrap.sh').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp)/'id').write_text('#!/bin/sh\necho 1000\n'); (Path(tmp)/'id').chmod(0o755)
+            for language, word in (('de', 'im Browser'), ('en', 'in your browser')):
+                # As streamed: bash under its own name, with nothing but `id` on the path (no pacman).
+                result = subprocess.run(['bash'], executable='/usr/bin/bash', cwd=tmp, input=script, text=True,
+                                        capture_output=True, timeout=10, env=dict(PATH=tmp, HOME=tmp, LUMEN_LANGUAGE=language))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(word, result.stderr)
+
     def test_fresh_user_wizard_resolves_sibling_apps_without_shell_path_setup(self):
         with tempfile.TemporaryDirectory(prefix='lumen fresh ') as tmp:
             root = Path(tmp); binaries = root/'bin'; binaries.mkdir()

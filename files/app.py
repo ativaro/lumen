@@ -838,8 +838,6 @@ class Window(QMainWindow):
         seen = {path for _, path, _ in places} | self.devices.paths()
         for storage in QStorageInfo.mountedVolumes():
             path = storage.rootPath()
-            if path == '/mnt/data':
-                continue
             remote = bytes(storage.fileSystemType()) in {b'cifs', b'nfs', b'nfs4', b'fuse.sshfs', b'fuse.davfs'}
             if storage.isReady() and path not in seen and (remote or path.startswith(('/run/media/', '/media/', '/mnt/'))):
                 places.append((Path(path).name, path, 'network-server' if remote else 'drive-removable-media'))

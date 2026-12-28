@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-from lumen_i18n import tr
+from lumen_i18n import person_language, tr
 import lumen_setup as setup
 
 SPEAKERS = ('Ryan', 'Aiden', 'Serena', 'Vivian', 'Uncle_Fu', 'Dylan', 'Eric', 'Ono_Anna', 'Sohee')
@@ -16,8 +16,36 @@ def preferences(settings=None):
     return settings
 
 
+def _installed(voice):
+    root = setup.speech_root()
+    if voice == 'qwen':
+        return (root/'qwen-env/bin/python').is_file() and (root/'qwen-0.6b/.ready').is_file()
+    return (root/'de_DE-thorsten-medium.onnx').is_file() and bool(setup.executable('piper-tts'))
+
+
 def engine(settings=None):
-    return 'qwen' if preferences(settings).value('speechEngine', 'piper') == 'qwen' else 'piper'
+    chosen = preferences(settings).value('speechEngine', '')
+    if not chosen:
+        # No choice yet: the installed voice speaks. With both or none, the one for her language: the small
+        # voice (Piper, Thorsten) speaks German only.
+        small = _installed('piper')
+        if small == _installed('qwen'): small = person_language() == 'de'
+        chosen = 'piper' if small else 'qwen'
+    return 'qwen' if chosen == 'qwen' else 'piper'
+
+
+def multilingual_note():
+    """The languages of the model in speech_model.py, as its model card lists them; said before the download."""
+    return tr('Die mehrsprachige Stimme spricht Deutsch, Englisch, Französisch, Italienisch, Spanisch, Portugiesisch, '
+              'Russisch, Chinesisch, Japanisch und Koreanisch.')
+
+
+def voice_note():
+    """What to say while a person the small voice does not serve has no other one; '' otherwise."""
+    if person_language() == 'de' or _installed('qwen'):
+        return ''
+    return ' '.join((tr('Die sparsame Stimme spricht nur Deutsch.'), multilingual_note(),
+                     tr('Richte sie in der Einrichtung unter „Stimme und Erkennung anpassen“ ein (Modell ca. 2,5 GB, dazu mehrere GB Laufzeit).')))
 
 
 def speaker(settings=None):
@@ -26,10 +54,7 @@ def speaker(settings=None):
 
 
 def available(settings=None):
-    root = setup.speech_root()
-    if engine(settings) == 'qwen':
-        return (root/'qwen-env/bin/python').is_file() and (root/'qwen-0.6b/.ready').is_file()
-    return bool(setup.executable('piper-tts') and (root/'de_DE-thorsten-medium.onnx').is_file())
+    return _installed(engine(settings))
 
 
 def command(output, directory=False, settings=None):
@@ -42,7 +67,7 @@ def command(output, directory=False, settings=None):
 
 def prepare_text(text):
     # Only spoken text changes; preserve line boundaries used by Radio's timeline.
-    text = re.sub(r'(?<![\w~])~(?=/)', 'Benutzerordner', text)
+    text = re.sub(r'(?<![\w~])~(?=/)', tr('Benutzerordner'), text)
     return re.sub(r'(?<![\w~])~(?![\w~])', 'Tilde', text)
 
 
@@ -50,7 +75,7 @@ def add_voice_fields(form, settings):
     from PySide6.QtWidgets import QComboBox
     voices = QComboBox(); voices.setAccessibleName(tr('Sprachausgabe'))
     voices.addItem(tr('Deutsch · Thorsten · sparsam'), 'piper')
-    voices.addItem(tr('Mehrsprachig · Deutsch und Englisch gemischt'), 'qwen')
+    voices.addItem(tr('Mehrsprachig · auch gemischte Sätze'), 'qwen')
     voices.setCurrentIndex(max(0, voices.findData(engine(settings))))
     voices.setToolTip(tr('Die mehrsprachige Stimme verarbeitet auch neue englische Wörter im Satz. '
         'Benötigt die zusätzliche Einrichtung und mehr Rechenleistung; die Stimme klingt anders.'))

@@ -12,7 +12,9 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
+from lumen_ocr import pack_exists, tesseract_code
 
+OCR_CODES = tuple(dict.fromkeys((tesseract_code(), 'eng')))  # the person's language, and English
 FEATURES = {
     'translate_pdf': (tr('Compose: PDF-Layoutübersetzung'), (), ()),
     'sound': (tr('Sound: Lautstärke und App-Ausgänge'), ('pactl',), ('libpulse',)),
@@ -24,7 +26,8 @@ FEATURES = {
     'google_drive': (tr('Online-Konten: Cloud-Dateien'), ('rclone', 'fusermount3'), ('rclone', 'fuse3')),
     'network': (tr('NAS und Netzwerkordner'), ('kio-fuse', 'kioclient', 'kio-smb'), ('kio-fuse', 'kio-extras', 'kde-cli-tools')),
     'workshop': (tr('PDF-Dokumentenwerkstatt'), (), ()),
-    'ocr': (tr('Texterkennung in Bildern und Scans'), ('tesseract', 'tessdata-deu', 'tessdata-eng'), ('tesseract', 'tesseract-data-deu', 'tesseract-data-eng')),
+    'ocr': (tr('Texterkennung in Bildern und Scans'), ('tesseract', *('tessdata-' + code for code in OCR_CODES)),
+            ('tesseract', *('tesseract-data-' + code for code in OCR_CODES))),
     'capture': (tr('Bildschirmaufnahme'), (), ()),
 }
 QUALIFIED_ENGINE_SHA256 = {
@@ -48,8 +51,10 @@ def speech_root():
 
 def executable(name):
     if name.startswith('tessdata-'):
-        path = Path('/usr/share/tessdata') / (name.removeprefix('tessdata-') + '.traineddata')
-        return str(path) if path.is_file() else ''
+        code = name.removeprefix('tessdata-')
+        path = Path('/usr/share/tessdata') / (code + '.traineddata')
+        # A language nobody packages lacks nothing that could be installed.
+        return str(path) if path.is_file() or not pack_exists(code) else ''
     if name == 'kio-smb':
         path = Path('/usr/lib/qt6/plugins/kf6/kio/smb.so')
         return str(path) if path.is_file() else ''
@@ -75,7 +80,8 @@ def missing_packages(groups):
     for group in groups:
         _title, commands, names = FEATURES[group]
         if not all(executable(command) for command in commands): packages.update(names)
-    return sorted(packages)
+    return sorted(name for name in packages if not name.startswith('tesseract-data-')
+                  or pack_exists(name.removeprefix('tesseract-data-')))
 
 
 def report(message, percent=-1, cancellable=True, **extra):
@@ -295,7 +301,7 @@ def install_multilingual_voice():
     report(tr('Mehrsprachige Stimme lokal prüfen …'))
     run([str(environment/'bin/python'), str(Path(__file__).with_name('speech_worker.py')), '--check'], timeout=600)
     (model/'.ready').write_text(MODEL_REVISION+'\n')
-    report(tr('Mehrsprachige Sprachausgabe ist bereit. Deutsch und Englisch werden gemeinsam verarbeitet.'), 100)
+    report(tr('Mehrsprachige Sprachausgabe ist bereit.'), 100)
 
 
 def main():

@@ -69,6 +69,10 @@ class ContentSearchDialog(QDialog):
         self.ocr = QCheckBox(tr('Text in Bildern und Scans erkennen · lokal')); self.ocr.setChecked(True); row.addWidget(self.ocr)
         row.addStretch(); setup = QPushButton(tr('Texterkennung einrichten …')); row.addWidget(setup)
         setup.clicked.connect(self.setup_ocr)
+        from lumen_ocr import missing_language
+        note = missing_language()
+        if note:
+            hint = label(note, 'muted'); hint.setWordWrap(True); layout.addWidget(hint)
         self.vision = QCheckBox(tr('Bildinhalte mit Lumen erkennen'))
         self.vision.setToolTip(tr('Benötigt ein Modell mit Bildverständnis. Verkleinerte Bilder werden an den konfigurierten Anbieter gesendet; Beschreibungen bleiben lokal gespeichert.'))
         layout.addWidget(self.vision)

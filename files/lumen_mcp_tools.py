@@ -325,12 +325,13 @@ def invoke(name, args):
     if name == 'lumen_settings_get':
         from PySide6.QtCore import QSettings
         from lumen_memory import options
+        from lumen_speech import default_language
         from appearance import DESIGNS
         result = dict(preferences=preferences(), memory=options(store), designs=DESIGNS,
                       inbox_mcp=False,
                       actions_enabled=os.environ.get('LUMEN_MCP_ACTIONS','0')=='1',
                       speech=dict(configured=bool(QSettings('Lumen','Assistant').value('speechModel','')),
-                                  language=QSettings('Lumen','Assistant').value('speechLanguage','de')))
+                                  language=QSettings('Lumen','Assistant').value('speechLanguage',default_language())))
         if args.get('desktop'):
             from desktop_settings import snapshot
             result['desktop'] = snapshot({})

@@ -85,6 +85,28 @@ class PackagingTest(unittest.TestCase):
             self.assertRegex(required, r"(^|[\s'])ttf-liberation([\s']|$)", name)
             self.assertNotIn('ttf-liberation:', recipe, name + ' lists it as optional')
 
+    def test_the_engine_of_the_server_apps_is_installed_with_lumen(self):
+        """Notes, Inbox, Code and the other server apps are pages: without Qt WebEngine their windows stay empty."""
+        shared = 'packaging/arch/native-build-deps.sh'  # where one list serves both user installers
+        installers = (shared,) if (REPO/shared).exists() else ('install.sh', 'bootstrap.sh')
+        for name in ('packaging/arch/PKGBUILD', *installers):
+            recipe = (REPO/name).read_text()
+            required = re.search(r'^\s*(?:local )?(?:depends|native_packages|packages)=\((.*?)\)$', recipe, re.M | re.S)[1]
+            self.assertRegex(required, r"(^|[\s'])qt6-webengine([\s']|$)", name)
+            self.assertNotIn('qt6-webengine:', recipe, name + ' lists it as optional')
+
+    def test_the_documented_package_command_installs_what_the_package_needs(self):
+        """build-package.sh stops at the first missing dependency; the command before it has to bring them all."""
+        recipe = (REPO/'packaging/arch/PKGBUILD').read_text()
+        def array(name):
+            return {entry.split('>=')[0] for entry in re.findall(r"'([^']+)'", re.search(rf'^{name}=\((.*?)\)$', recipe, re.M)[1])}
+        guide = (REPO/'INSTALL.md').read_text().split('## Install the package', 1)[-1]
+        command = re.search(r'sudo pacman -S --needed((?:.*\\\n)*.*)', guide)[1]
+        named = {word.strip("'").split('>=')[0] for word in command.split() if word != '\\'}
+        if 'pyside6' not in named: return  # the public guide leaves the dependencies to build-package.sh
+        # bash comes with every system, python3 is the package python.
+        self.assertEqual(sorted((array('depends') | array('makedepends')) - named - {'bash', 'python3'}), [])
+
     def test_every_vendored_file_is_committed(self):
         """A clean checkout builds offline: cargo checks every file a vendored crate's checksum lists."""
         tracked = set(subprocess.check_output(['git', '-C', str(REPO), 'ls-files', 'native'], text=True).splitlines())

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
-from lumen_i18n import tr, worker_environment
+from lumen_i18n import language, tr, worker_environment
 
 REMOTE = 'https://github.com/ativaro/lumen.git'
 SYSTEM_ROOT = Path('/usr/share/lumen')
@@ -116,6 +116,12 @@ def run(args, *, cwd=None, timeout=None, env=None, step=None):
             hint = failure_hint(errors) or failure_hint(output)
             raise RuntimeError(' '.join(filter(None, (message, hint))))
         output.seek(0); return output.read(262144).decode(errors='replace').strip()
+
+
+def installed_version():
+    """The package version of what is installed here, from the record the installers write; '' for a bare checkout."""
+    versions = (read_json(root/'install.json').get('version') for root in installations())
+    return ', '.join(dict.fromkeys(v for v in versions if isinstance(v, str)))
 
 
 def installations():
@@ -226,7 +232,6 @@ def component_definitions():
         ('voice', tr('Sprachausgabe'), tr('Lokale Piper-Stimme'), (speech/'piper-env/bin/python').is_file(), ['files/lumen_setup.py']),
         ('voice-multilingual', tr('Mehrsprachige Stimme'), tr('Lokale Qwen-Laufzeit und Modell'), (speech/'qwen-env/bin/python').is_file(), ['files/lumen_setup.py','files/speech_model.py']),
         ('image-search', tr('Bildsuche'), tr('Lokale Motivsuche und Modelle'), (root/'vision/env-v1/bin/python').is_file(), ['files/lumen_setup.py','files/photo_tools.py']),
-        ('inbox', tr('Kalenderanbindung'), tr('Inbox und CalDAV'), (root/'inbox-env-v1/bin/python').is_file(), ['files/lumen_setup.py']),
     ]
 
 
@@ -263,8 +268,10 @@ def check():
         rows.append(dict(id='system', title=tr('Linux-System'), detail=tr('Alle Systempakete über die Paketverwaltung'), pending=True, optional=True))
     if shutil.which('flatpak'):
         rows.append(dict(id='flatpak', title=tr('Flatpak-Apps'), detail=tr('Installierte Apps und Laufzeiten'), pending=True, optional=True))
-    notes = run(['git','log','-6','--format=%s',revision], cwd=source)
-    plan = dict(revision=revision, source_url=source_url(), rows=rows, notes=notes)
+    release = read_json(source/'packaging/desktop-release.json')  # of the checked revision, as checked out
+    # The release text comes as pairs: German, then English.
+    notes = '\n\n'.join((release.get('changes') or [])[1 if language() == 'en' else 0::2])
+    plan = dict(revision=revision, source_url=source_url(), rows=rows, notes=notes, version=release.get('version'))
     save_json(state_root()/'plan.json', plan); report(plan=plan)
     return plan
 

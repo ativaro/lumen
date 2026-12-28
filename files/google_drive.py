@@ -111,7 +111,7 @@ class DriveDialog(QDialog):
         self.app_client = None
         try: self.app_client = oauth_client(APP_CLIENT_FILE)
         except FileNotFoundError:
-            app_status = tr('Die Google-Anmeldung ist in dieser Lumen-Ausgabe noch nicht eingerichtet.')
+            app_status = tr('Diese Lumen-Ausgabe bringt keine Google-App mit. Für Google Drive brauchst du eine eigene.')
         except (OSError, ValueError):
             app_status = tr('Die Google-Anmeldung dieser Lumen-Ausgabe ist fehlerhaft eingerichtet. Bitte Lumen aktualisieren.')
         else:
@@ -175,7 +175,7 @@ class DriveDialog(QDialog):
         elif self.app_client:
             identity, secret = self.app_client
         else:
-            self.status.setText(tr('Die Google-Anmeldung ist in dieser Lumen-Ausgabe noch nicht eingerichtet.')); return
+            self.status.setText(tr('Diese Lumen-Ausgabe bringt keine Google-App mit. Für Google Drive brauchst du eine eigene.')); return
         if not re.fullmatch(r'[\w.-]+\.apps\.googleusercontent\.com', identity) or not secret or any(ord(c)<32 for c in secret):
             self.status.setText(tr('Bitte gültige Client-ID und Client-Secret eingeben oder importieren.')); return
         # Never overwrite a connection made concurrently by another Lumen window.

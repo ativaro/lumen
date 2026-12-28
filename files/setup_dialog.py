@@ -187,9 +187,10 @@ class SetupDialog(QDialog):
         self.setup_speech = button(tr('Diktieren einrichten · 190 MB Modell'), lambda: self.start_job('dictation'))
         page.addWidget(self.setup_speech)
         self.speech_test = DictationTest(self.settings, self); page.addWidget(self.speech_test)
+        self.voice_hint = text(''); page.addWidget(self.voice_hint)
         details = Details(tr('Stimme und Erkennung anpassen')); self.speech_details = details
         page.addWidget(details); page.addStretch(); page = details.content
-        page.addWidget(text(tr('Mehrsprachiges Whisper Small, platzsparend gespeichert. Unterstützt Deutsch. '
+        page.addWidget(text(tr('Mehrsprachiges Whisper Small, platzsparend gespeichert. Versteht viele Sprachen. '
             'Die Erkennung läuft auf CPU oder verfügbarer GPU. Falls nötig werden Build-Werkzeuge über die Paketverwaltung ergänzt; '
             'das Vorbereiten kann einige Minuten dauern.')))
         page.addWidget(button(tr('Genauere Erkennung einrichten · 874 MB Modell'), lambda: self.start_job('dictation-quality')))
@@ -199,7 +200,8 @@ class SetupDialog(QDialog):
         page.addWidget(button(tr('Sprachgespräch einrichten · zusätzlich ca. 65 MB Stimme und Laufzeit'), lambda: self.start_job('voice')))
         page.addWidget(text(tr('Deutsche Piper-Stimme Thorsten (CC0), lokal. Nur erkannter Text geht an deinen Lumen-Modellanbieter.')))
         page.addWidget(button(tr('Mehrsprachige Stimme einrichten · ca. 2,5 GB Modell'), lambda: self.start_job('voice-multilingual')))
-        page.addWidget(text(tr('Deutsch und englische Begriffe in derselben Stimme, vollständig lokal. '
+        from lumen_tts import multilingual_note
+        page.addWidget(text(multilingual_note() + ' ' + tr('Fremde Begriffe in derselben Stimme, vollständig lokal. '
             'Zusätzliche Laufzeit benötigt mehrere GB. Eine NVIDIA-GPU beschleunigt die Ausgabe; auf CPU dauert sie länger.')))
         from lumen_speech import add_recognition_fields
         form = QFormLayout(); page.addLayout(form)
@@ -258,6 +260,8 @@ class SetupDialog(QDialog):
             if ready: self.features[key].setChecked(True)
         self.update_install()
         self.settings.sync()
+        from lumen_tts import voice_note
+        note = voice_note(); self.voice_hint.setText(note); self.voice_hint.setVisible(bool(note))
         model = self.settings.value('speechModel', '')
         ready = bool(executable('whisper-cli') and executable('pw-record') and Path(model).is_file())
         self.speech_status.setText(tr('Diktieren verfügbar · ') + Path(model).name if ready else tr('Diktieren ist noch nicht vollständig eingerichtet.'))
@@ -295,9 +299,13 @@ class SetupDialog(QDialog):
                     self.last_message = tr('Installiert, aber die Modellwahl konnte nicht gespeichert werden.')
             if code == 0 and action == 'desktop':
                 self.desktop_status.setText(tr('Lumen-Desktop aktiviert · ') + self.desktop_theme.currentText())
-            if code == 0 and action == 'voice-multilingual':
-                self.settings.setValue('speechEngine', 'qwen'); self.settings.sync()
-                self.voice_choice.setCurrentIndex(self.voice_choice.findData('qwen'))
+            if code == 0 and action in ('voice', 'voice-multilingual'):  # saving the form must not undo what speaks now
+                from lumen_tts import available, engine
+                # A saved choice that was never installed gives way to the small voice just set up.
+                if action == 'voice-multilingual' or not available(self.settings):
+                    self.settings.setValue('speechEngine', 'qwen' if action == 'voice-multilingual' else 'piper')
+                    self.settings.sync()
+                self.voice_choice.setCurrentIndex(self.voice_choice.findData(engine(self.settings)))
             advance = self.advance_after_job and code == 0
             self.advance_after_job = False
             self.set_busy(False); self.refresh()

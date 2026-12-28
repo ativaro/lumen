@@ -1,17 +1,17 @@
 {
-  "version": "1.2.0-278",
+  "version": "1.2.0-279",
   "changes": [
-    "Lumen kann das KI-Modell dieses Rechners benutzen, wenn du es erlaubst: Öffne Einstellungen → „Verbindungen und Geräte“ → „Serververbindung“ → „Befehle auf diesem Rechner“, setz den Haken „Lumen darf das KI-Modell dieses Rechners benutzen“ und wähle den Rechner in Lumen unter „KI und Modelle“ → „Lokales Modell“. Dein Server braucht die neue Version.",
-    "Lumen can use the AI model of this computer if you allow it: open Settings → “Connections and devices” → “Server connection” → “Commands on this computer”, tick “Lumen may use this computer’s AI model” and choose the computer in Lumen under “AI and models” → “Local model”. This needs the new version of your Lumen Server.",
-    "Dein KI-Programm muss auf dem Rechner laufen und darf keinen Schlüssel verlangen. Ist der Rechner aus, nimmt Lumen dein Ersatzmodell, falls du eines gewählt hast; dein Text geht dann an dessen Anbieter. Sonst wartet der Auftrag.",
-    "Your AI program has to run on that computer and must not ask for a key. If the computer is off, Lumen uses your replacement model if you have chosen one; your text then goes to its provider. Otherwise the task waits.",
-    "Ist Chat & Meet offen und der Server kurz weg, bleibt das Fenster stehen, außer in einer Besprechung. Was du darin abschickst, geht hinaus, sobald die Verbindung wieder da ist; lass das Fenster dafür offen.",
-    "If Chat & Meet is open and the server is briefly gone, the window stays on screen, except during a meeting. What you send there goes out once the connection is back; keep the window open for that.",
-    "Aufträge und Fragen haben keine eigene Längengrenze mehr; passt ein neu geschickter Text nicht in das Modell, sagt Lumen das. Für lange Texte auf dem Server braucht dein Lumen Server die neue Version.",
-    "Tasks and questions no longer have a length limit of their own; when a newly sent text does not fit into the model, Lumen says so. Long texts on the server need the new version of your Lumen Server.",
-    "Stoppst oder schließt du ein Gespräch, läuft die Arbeit deiner anderen Gespräche weiter. Wird ein Befehl im Hintergrund unterbrochen, sagt Lumen das beim Öffnen des Gesprächs, aber nicht in jedem Fall.",
-    "Stopping or closing a conversation no longer ends the work of your other conversations. When a command in the background is interrupted, Lumen says so when you open the conversation, though not in every case.",
-    "Bricht eine Antwort mittendrin ab, bleiben die schon ausgeführten Schritte im Gespräch. Wartet ein Auftrag auf das Modell, zeigt das Fenster das an, mit der neuen Serverversion auch den Grund.",
-    "When an answer breaks off midway, the steps already carried out stay in the conversation. When a task waits for the model, the window shows it, and with the new server version also why."
+    "Diktat, Vorlesestimme und Texterkennung richten sich nach deiner Sprache: nach der in Lumen gewählten, sonst nach der des Systems. Die Texterkennung liest weiter auch Englisch. Andere installierte Sprachen liest sie mit, wenn es höchstens vier sind. Nichts lädt von selbst.",
+    "Dictation, the reading voice and text recognition follow your language: the one you chose in Lumen, otherwise the system’s. Text recognition still reads English too. It also reads your other installed languages if there are no more than four of them. Nothing is downloaded on its own.",
+    "Bisher war das Diktat auf Deutsch voreingestellt. Diktierst du Deutsch, benutzt Lumen aber nicht auf Deutsch, dann wähle in den Einstellungen unter „Spracheingabe“ bei „Erkennungssprache“ einmal „Deutsch“. Die sparsame Stimme spricht nur Deutsch; eine schon eingerichtete Stimme bleibt.",
+    "Dictation used to be set to German. If you dictate in German but do not use Lumen in German, choose “German” once in Settings under “Speech input”, at “Recognition language”. The lightweight voice speaks German only; a voice you have already set up stays.",
+    "Qt WebEngine gehört jetzt fest zu Lumen, damit sich Lumen Notes, Lumen Inbox und die anderen Server-Apps öffnen. Meldet der Updater, dass es fehlt, führe den angezeigten Befehl einmal aus und aktualisiere erneut.",
+    "Qt WebEngine is now a required part of Lumen, so that Lumen Notes, Lumen Inbox and the other server apps open. If the updater says it is missing, run the command it shows once and update again.",
+    "Der Updater nennt deine installierte Fassung und zeigt unter „Was ist neu?“ diesen Text statt technischer Überschriften.",
+    "The updater names your installed version and shows this text under “What’s new?” instead of technical titles.",
+    "Lumen Files zeigt in der Seitenleiste jedes Laufwerk unter /mnt; eines wurde bisher ausgeblendet.",
+    "Lumen Files lists every drive below /mnt in the sidebar; one of them used to be hidden.",
+    "Für Google Drive brauchst du eine eigene Google-App; Lumen sagt das jetzt so im Anmeldefenster.",
+    "Google Drive needs a Google app of your own; the sign-in window now says so."
   ]
 }

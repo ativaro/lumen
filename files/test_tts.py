@@ -1,3 +1,4 @@
+import os
 import tempfile
 import sys
 import time
@@ -87,6 +88,123 @@ class SpeechOutputTest(unittest.TestCase):
         with patch('lumen_setup.executable', return_value='/piper'), patch('lumen_setup.speech_root', return_value=self.root):
             args = command(self.root/'result.wav', settings=self.settings)
         self.assertEqual(args[0], '/piper'); self.assertIn('-f', args)
+
+    def test_the_german_voice_is_the_default_only_for_a_person_who_speaks_german(self):
+        from PySide6.QtCore import QLocale
+        for system, expected in (('de_DE', 'piper'), ('en_US', 'qwen'), ('fr_FR', 'qwen')):
+            with self.subTest(system=system), patch('lumen_qt.QLocale.system', return_value=QLocale(system)):
+                self.assertEqual(engine(self.settings), expected)
+        with patch('lumen_qt.QLocale.system', return_value=QLocale('en_US')):
+            self.settings.setValue('speechEngine', 'piper')  # her own choice stays
+            self.assertEqual(engine(self.settings), 'piper')
+
+    def test_setup_says_that_the_small_voice_speaks_german_only(self):
+        from PySide6.QtCore import QLocale
+        from PySide6.QtWidgets import QLabel
+        from setup_dialog import SetupDialog
+        def told(system):
+            with patch('lumen_qt.QLocale.system', return_value=QLocale(system)):
+                dialog = SetupDialog(settings=self.settings, page=2)
+                try:
+                    return ' '.join(label.text() for label in dialog.findChildren(QLabel))
+                finally:
+                    dialog.reject(); dialog.deleteLater()
+        self.assertIn('spricht nur Deutsch', told('en_US'))
+        self.assertNotIn('spricht nur Deutsch', told('de_DE'))
+
+    def installed(self, *voices):
+        """A speech folder that holds these voices; patches the data folder for the test."""
+        data = Path(tempfile.mkdtemp(dir=self.root)); speech = data/'lumen/speech'
+        def put(name, mode=0o600):
+            (speech/name).parent.mkdir(parents=True, exist_ok=True); (speech/name).write_text(''); (speech/name).chmod(mode)
+        if 'piper' in voices: put('piper-env/bin/piper', 0o700); put('de_DE-thorsten-medium.onnx')
+        if 'qwen' in voices: put('qwen-env/bin/python', 0o700); put('qwen-0.6b/.ready')
+        return patch.dict(os.environ, {'XDG_DATA_HOME': str(data)})
+
+    def test_without_a_choice_the_installed_voice_speaks(self):
+        from PySide6.QtCore import QLocale
+        from lumen_tts import available
+        for system, voices, expected in (('en_US', ('piper',), 'piper'), ('de_DE', ('qwen',), 'qwen'),
+                                         ('en_US', ('piper', 'qwen'), 'qwen'), ('de_DE', ('piper', 'qwen'), 'piper')):
+            with self.subTest(system=system, voices=voices), self.installed(*voices), \
+                    patch('lumen_qt.QLocale.system', return_value=QLocale(system)):
+                self.assertEqual(engine(self.settings), expected)
+                self.assertTrue(available(self.settings))
+        self.assertFalse(self.settings.contains('speechEngine'))
+
+    def test_setting_up_the_voice_conversation_keeps_her_chosen_voice(self):
+        from PySide6.QtCore import QLocale, QProcess
+        from PySide6.QtTest import QTest
+        from setup_dialog import SetupDialog
+        class Worker(QProcess):
+            def start(self, program, arguments):
+                super().start(sys.executable, ['-c', 'pass'])
+        from lumen_tts import available
+        for chosen, after, stored, shown in (('qwen', ('piper', 'qwen'), 'qwen', 'qwen'),
+                                             ('qwen', ('piper',), 'piper', 'piper'),  # saved with the form, never installed
+                                             (None, ('piper',), None, 'piper')):
+            self.settings.remove('speechEngine')
+            if chosen: self.settings.setValue('speechEngine', chosen)
+            with self.subTest(chosen=chosen, after=after), self.installed(), \
+                    patch('lumen_qt.QLocale.system', return_value=QLocale('en_US')):
+                dialog = SetupDialog(settings=self.settings, page=2)
+                try:
+                    with patch('setup_dialog.worker_process', side_effect=lambda parent: Worker(parent)), \
+                            self.installed(*after):  # what the job leaves behind
+                        dialog.start_job('voice')
+                        until = time.monotonic()+5
+                        while dialog.job and time.monotonic() < until: QTest.qWait(10)
+                        self.assertIsNone(dialog.job)
+                        self.assertEqual(self.settings.value('speechEngine'), stored)
+                        self.assertEqual(dialog.voice_choice.currentData(), shown)
+                        self.assertTrue(available(self.settings))
+                finally:
+                    dialog.reject(); dialog.deleteLater()
+
+    # The model card of the model in speech_model.py.
+    SPOKEN = ('Chinesisch', 'Englisch', 'Japanisch', 'Koreanisch', 'Deutsch', 'Französisch', 'Russisch',
+              'Portugiesisch', 'Spanisch', 'Italienisch')
+
+    def test_everyone_sees_the_spoken_languages_before_the_download(self):
+        from PySide6.QtCore import QLocale
+        from PySide6.QtWidgets import QLabel, QPushButton
+        from setup_dialog import SetupDialog
+        for system in ('de_DE', 'nl_NL'):
+            with self.subTest(system=system), patch('lumen_qt.QLocale.system', return_value=QLocale(system)), self.installed():
+                dialog = SetupDialog(settings=self.settings, page=2)
+                try:
+                    button = next(b for b in dialog.findChildren(QPushButton) if '2,5 GB' in b.text())
+                    page = button.parentWidget().layout()
+                    below = page.itemAt(page.indexOf(button) + 1).widget()
+                    self.assertIsInstance(below, QLabel)
+                    for language in self.SPOKEN: self.assertIn(language, below.text())
+                finally:
+                    dialog.reject(); dialog.deleteLater()
+
+    def test_the_multilingual_hint_goes_once_that_voice_is_there(self):
+        from PySide6.QtCore import QLocale
+        from PySide6.QtWidgets import QLabel
+        from setup_dialog import SetupDialog
+        def hints(dialog):
+            return [label.text() for label in dialog.findChildren(QLabel)
+                    if 'spricht nur Deutsch' in label.text() and not label.isHidden()]
+        with patch('lumen_qt.QLocale.system', return_value=QLocale('en_US')), self.installed():
+            dialog = SetupDialog(settings=self.settings, page=2)
+            try:
+                self.assertEqual(len(hints(dialog)), 1)
+                for language in self.SPOKEN: self.assertIn(language, hints(dialog)[0])
+                with self.installed('qwen'):
+                    dialog.refresh()
+                    self.assertEqual(hints(dialog), [])
+            finally:
+                dialog.reject(); dialog.deleteLater()
+
+    def test_reading_aloud_without_a_voice_names_the_way_for_her_language(self):
+        from PySide6.QtCore import QLocale
+        from tools_data import synthesize
+        with patch('lumen_qt.QLocale.system', return_value=QLocale('en_US')), patch('lumen_tts.available', return_value=False), \
+                self.assertRaisesRegex(ValueError, 'mehrsprachige Stimme'):
+            synthesize('Hello', None, None)
 
     def test_multilingual_voice_receives_arbitrary_words_without_dictionary(self):
         self.settings.setValue('speechEngine', 'qwen')
