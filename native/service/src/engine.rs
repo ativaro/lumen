@@ -984,13 +984,44 @@ pub fn plugin(folder: &Path) -> Result<String, String> {
         ),
         (current.join("index.mjs"), lumen_engine::PLUGIN_V2.into()),
     ] {
-        let partial = path.with_extension("mjs.partial");
-        std::fs::write(&partial, contents).map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
+        write_private(&path, contents.as_bytes()).map_err(|e| e.to_string())?;
     }
     Ok(format!("file://{}/", folder.display()))
+}
+
+/// What the managed engine gets as `NODE_EXTRA_CA_CERTS` for a connection with a certificate of its own, `ca`: that
+/// file. Where the session names a readable one already (a company proxy), the engine needs both: one file in the
+/// service's private `folder`, named by its content, the connection's certificate first. Where that file cannot be
+/// put together, the session's variable stays as it is.
+fn engine_certificates(env: &Env, directory: &str, ca: &str, folder: &Path) -> String {
+    let both = || {
+        let named = env
+            .get("NODE_EXTRA_CA_CERTS")
+            .filter(|named| !named.is_empty())?;
+        // As the engine reads it: a relative name from its own folder.
+        let own = Path::new(directory).join(named);
+        if own == Path::new(ca) {
+            return None;
+        }
+        let theirs = std::fs::read(own).ok()?;
+        let joined = std::fs::read(ca).ok().and_then(|mut pem| {
+            pem.push(b'\n');
+            pem.extend(theirs);
+            let path = folder.join(format!("ca-{}.pem", &hex(&Sha256::digest(&pem))[..16]));
+            write_private(&path, &pem).ok()?;
+            path.to_str().map(str::to_owned)
+        });
+        Some(joined.unwrap_or_else(|| named.clone()))
+    };
+    both().unwrap_or_else(|| ca.to_owned())
+}
+
+/// `contents` as the file `path`: the user's own, and there only whole.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, contents)?;
+    std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&partial, path)
 }
 
 impl Engines {
@@ -1118,6 +1149,19 @@ impl Engines {
         let binding_env = env.clone();
         for key in ["OPENCODE", "OPENCODE_PID"] {
             env.remove(key);
+        }
+        // The engine speaks to the paired server itself (`/mcp/`, `/api/skills/`): where the connection has a
+        // certificate of its own, it counts there too, besides the engine's built-in ones and the session's.
+        if let Some(ca) = pairing(&env)
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(|p| p.get("ca_file")?.as_str())
+            .filter(|ca| !ca.is_empty())
+        {
+            let folder = Path::new(self.plugin.strip_prefix("file://").unwrap_or_default());
+            let named = engine_certificates(&env, directory, ca, folder);
+            env.insert("NODE_EXTRA_CA_CERTS".into(), named);
         }
         // As the earlier view chose them: from its own environment, not a learning profile's.
         let configured = view.get("OPENCODE_DB").cloned().unwrap_or_default();
@@ -1455,6 +1499,41 @@ mod tests {
         ] {
             assert!(!server_address(bad), "{bad}");
         }
+    }
+
+    /// A company proxy's certificate stays beside the connection's own.
+    #[test]
+    fn a_certificate_the_session_names_stays_beside_the_connections_own() {
+        let root = folder("certificates");
+        let ca = root.join("ca.pem");
+        std::fs::write(&ca, "PAIRING").unwrap();
+        std::fs::write(root.join("proxy.pem"), "PROXY\n").unwrap();
+        let ca = ca.to_str().unwrap();
+        let named = |value: &str| {
+            let env = Env::from([("NODE_EXTRA_CA_CERTS".to_owned(), value.to_owned())]);
+            engine_certificates(&env, root.to_str().unwrap(), ca, &root)
+        };
+        let both = named(root.join("proxy.pem").to_str().unwrap());
+        assert_eq!(std::fs::read_to_string(&both).unwrap(), "PAIRING\nPROXY\n");
+        assert_eq!(Path::new(&both).parent(), Some(root.as_path()));
+        let mode = std::fs::metadata(&both).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // A relative name is read from the engine's folder, as the engine would read it.
+        assert_eq!(named("proxy.pem"), both);
+        // Nothing named, nothing readable or the same file: the connection's own alone.
+        for alone in ["", "missing.pem", ca] {
+            assert_eq!(named(alone), ca, "{alone}");
+        }
+        // No joint file can be written, or the connection's own is gone: the session's variable stays.
+        let env = Env::from([("NODE_EXTRA_CA_CERTS".to_owned(), "proxy.pem".to_owned())]);
+        let stays = |folder: &Path| engine_certificates(&env, root.to_str().unwrap(), ca, folder);
+        assert_eq!(
+            stays(&root.join("gone")),
+            "proxy.pem",
+            "nothing to write into"
+        );
+        std::fs::remove_file(ca).unwrap();
+        assert_eq!(stays(&root), "proxy.pem", "no file of the connection");
     }
 
     #[test]

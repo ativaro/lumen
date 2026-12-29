@@ -189,6 +189,36 @@ class NotificationTest(unittest.TestCase):
             synchronize(config,profile,request,path);self.assertEqual(popup.call_count,2)
             change(identity,"reopen",path);synchronize(config,profile,request,path);self.assertFalse(row['resolved'])
 
+    def test_a_server_that_cannot_complete_is_named_in_the_persons_language(self):
+        from datetime import datetime, timezone
+        from urllib.error import HTTPError
+        from notification_sync import synchronize
+
+        config = {"server": "https://server.test", "device_id": "device"}
+        profile = {"notification_protocol": 1, "user_id": "00000000-0000-0000-0000-000000000001",
+                   "capabilities": ["notifications"]}
+        now = datetime.now(timezone.utc).isoformat()
+        row = dict(id=1, title="Result", body="", kind="result", resolved=False, task_id=None, created=now,
+                   updated=now, read=False, archived=False, snoozed_until=None, state_revision=1)
+
+        def request(config, url, body=None):
+            if body and "resolved" in body:
+                raise HTTPError(url, 422, "", None, None)
+            return dict(row) if body else {"items": [dict(row)], "next": None}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch("lumen_connect.read_config", return_value=config),
+              patch("notification_sync.toast"),
+              patch("lumen_i18n.language", return_value="en")):
+            path = Path(directory) / "notifications.sqlite3"
+            synchronize(config, profile, nothing_there, path)
+            synchronize(config, profile, request, path)
+            change(snapshot(path, wake=False)["items"][0]["id"], "resolve", path)
+            synchronize(config, profile, request, path)
+            said = {(item["title"], item["body"]) for item in snapshot(path, wake=False)["items"]}
+        self.assertIn(("The server does not support marking as complete yet",
+                       "Please update Lumen Server. The notification stays open."), said)
+
     def test_a_held_change_of_lumen_keeps_the_servers_words_and_leads_to_its_review(self):
         """"Änderung von Lumen" waits for her yes. The notice shows what the Server says (a general title, no name of a tool),
         asks for a review, and the review is the Server's own page: this desktop holds no right to decide it."""

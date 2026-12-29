@@ -42,6 +42,16 @@ CONFIG = ROOT / "connection.json"
 DEFAULT_CONFIG = CONFIG
 
 
+def t(de, en):
+    """The sentence in the person's language. The Server ships this module to Desktops of other versions, so both
+    sentences travel with it; loaded without a Desktop, as by the Server's own tests, the German one stands."""
+    try:
+        from lumen_i18n import language
+    except ImportError:
+        return de
+    return de if language() == "de" else en
+
+
 def seat_path():
     """The person's own key of the desktop conversation: a file of its own beside the pairing, never part of
     `connection.json`, from which the engine's configuration and `mcp-config` are made. Only the service reads
@@ -90,7 +100,8 @@ def forget_kept():
     except (OSError, ValueError):
         pass
     # The pairing has ended all the same.
-    print("Gespeicherte Chat-Entwürfe ließen sich nicht entfernen.", file=sys.stderr)
+    print(t("Gespeicherte Chat-Entwürfe ließen sich nicht entfernen.", "Saved chat drafts could not be removed."),
+          file=sys.stderr)
 
 
 def has_seat(config):
@@ -117,7 +128,8 @@ def read_config(path=None):
     path = CONFIG if path is None else path
     answer = lumen_service.ask(dict(op="pairing.read", path=str(path.absolute())))
     if "failed" in answer:
-        raise ValueError("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.")
+        raise ValueError(t("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.",
+                           "The server connection cannot be read. Please connect again."))
     if answer["pairing"] is None:
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
     return json.loads(answer["pairing"])
@@ -129,7 +141,8 @@ def stop_computer():
     try:
         subprocess.run([lumen_service.program(), "computer", "off"], check=True, capture_output=True, timeout=30)
     except (OSError, ValueError, subprocess.SubprocessError):
-        print("„Befehle auf diesem Rechner“ ließ sich nicht ausschalten.", file=sys.stderr)
+        print(t("„Befehle auf diesem Rechner“ ließ sich nicht ausschalten.",
+                "“Commands on this computer” could not be turned off."), file=sys.stderr)
 
 
 def save_disconnected(config):
@@ -144,19 +157,26 @@ def save_disconnected(config):
     save_private(archive, json.dumps(config))
 
 
-def disconnect(config):
-    """Keep the old backup coordinates; detach locally only after the server confirms."""
+def disconnect(config, local=False):
+    """Keep the old backup coordinates; detach locally only after the server confirms. `local`: the person's own
+    choice in the window where it cannot confirm (silent, installed anew, another certificate authority); the
+    same here, without its answer."""
     with (ROOT / "pairing.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if CONFIG.exists() and read_config() != config:
-            raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
-        result = request(config, "/bridge/disconnect", {})
-        if result.get("ok") is not True or result.get("device_id") != config["device_id"]:
-            raise ValueError("Der Server hat die Trennung nicht bestätigt.")
+            raise ValueError(t("Die Serververbindung wurde geändert. Bitte erneut öffnen.",
+                               "The server connection changed. Please open again."))
+        result = None
+        if not local:
+            result = request(config, "/bridge/disconnect", {})
+            if result.get("ok") is not True or result.get("device_id") != config["device_id"]:
+                raise ValueError(t("Der Server hat die Trennung nicht bestätigt.",
+                                   "The server did not confirm the disconnection."))
         save_disconnected(config)
         if CONFIG.exists():
             if read_config() != config:
-                raise ValueError("Die Serververbindung wurde geändert. Bitte erneut öffnen.")
+                raise ValueError(t("Die Serververbindung wurde geändert. Bitte erneut öffnen.",
+                                   "The server connection changed. Please open again."))
             if CONFIG == DEFAULT_CONFIG:
                 stop_computer()
             CONFIG.unlink()
@@ -262,7 +282,7 @@ def _ask(config, path, body, timeout, seat=False):
         if answer.get("seat") == "stale":
             answer = send(False)
     if answer.get("failure") == "too_large":
-        raise TooLarge("Serverantwort ist zu groß.")
+        raise TooLarge(t("Serverantwort ist zu groß.", "The server’s answer is too large."))
     if not 200 <= answer.get("status", 0) < 300:
         raise _failure(answer, config["server"] + path)
     return answer
@@ -315,15 +335,21 @@ def _receive(config, path, file, limit, check, timeout=20):
             if "received" in answer:
                 continue
             if answer.get("failure") == "too_large":
-                raise ValueError("Die Datei wurde verändert.")
+                raise ValueError(t("Die Datei wurde verändert.", "The file was changed."))
             if not 200 <= answer.get("status", 0) < 300:
                 raise _failure(answer, config["server"] + path)
             return answer
 
 
+class Unverified(ValueError):
+    """The Server's certificate cannot be verified, neither as the system does it nor with the one a link brings."""
+
+
 def parse_pairing_uri(uri):
-    if len(uri) > 2048:
-        raise ValueError("Ungültige Verbindungsanfrage.")
+    """The server's address and the request's ID and key. `ca`, where the Server issued its certificate itself: the
+    public root of that authority (Base64 DER), returned as `certificate` (PEM) beside the address."""
+    if len(uri) > 8192:  # A certificate travels in the link; a larger one than Lumen's own authority too.
+        raise ValueError(t("Ungültige Verbindungsanfrage.", "Invalid connection request."))
     link = urlsplit(uri)
     params = parse_qs(link.query, strict_parsing=True)
     if (
@@ -331,10 +357,10 @@ def parse_pairing_uri(uri):
         or link.netloc != "pair"
         or link.path
         or link.fragment
-        or set(params) != {"server", "id", "code"}
+        or set(params) - {"ca"} != {"server", "id", "code"}
         or any(len(v) != 1 for v in params.values())
     ):
-        raise ValueError("Ungültige Verbindungsanfrage.")
+        raise ValueError(t("Ungültige Verbindungsanfrage.", "Invalid connection request."))
     server = params["server"][0]
     origin = urlsplit(server)
     if (
@@ -347,40 +373,73 @@ def parse_pairing_uri(uri):
         or origin.fragment
         or any(c.isspace() for c in server)
     ):
-        raise ValueError("Die Serveradresse muss eine reine HTTPS-Adresse sein.")
+        raise ValueError(t("Die Serveradresse muss eine reine HTTPS-Adresse sein.",
+                           "The server address must be a plain HTTPS address."))
     origin.port  # Validate the port before opening any network connection.
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", params["code"][0]):
-        raise ValueError("Ungültiger Anfrageschlüssel.")
-    return {"server": server}, {"id": str(UUID(params["id"][0])), "code": params["code"][0]}
+        raise ValueError(t("Ungültiger Anfrageschlüssel.", "Invalid request key."))
+    config = {"server": server}
+    if "ca" in params:
+        config["certificate"] = ssl.DER_cert_to_PEM_cert(base64.b64decode(params["ca"][0], validate=True))
+    return config, {"id": str(UUID(params["id"][0])), "code": params["code"][0]}
 
 
 def pairing_request(uri, action, capabilities=None):
     if action not in ("preview", "approve", "decline"):
-        raise ValueError("Ungültige Aktion.")
+        raise ValueError(t("Ungültige Aktion.", "Invalid action."))
     config, body = parse_pairing_uri(uri)
+    certificate = config.pop("certificate", None)
     if action == "approve" and capabilities is not None:
         body["capabilities"] = capabilities
     if action == "approve":
         # The person's own key of the conversation here; an older server ignores the request and issues none.
         body["seat"] = True
-    result = request(config, "/bridge/pairings/" + action, body)
+    path = "/bridge/pairings/" + action
+
+    def send():
+        try:
+            return request(config, path, body)
+        except urllib.error.URLError as error:
+            if not isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise
+            raise Unverified(t("Das Zertifikat des Servers kann nicht geprüft werden.",
+                               "The server’s certificate cannot be verified.")) from None
+
+    try:
+        # First as always, with the certificates the system trusts. Only where those cannot verify the Server, the
+        # link's counts, for this connection alone. A handshake that fails sends nothing: the key has not left.
+        result = send()
+    except Unverified:
+        if not certificate:
+            raise
+        # Beside the pairing, named by its content. Only `ca_file` in `connection.json` makes it trusted.
+        kept = CONFIG.parent.absolute() / ("ca-" + hashlib.sha256(certificate.encode()).hexdigest()[:16] + ".pem")
+        save_private(kept, certificate)
+        config["ca_file"] = str(kept)
+        result = send()
     if not isinstance(result, dict):
-        raise ValueError("Ungültige Serverantwort.")
+        raise ValueError(t("Ungültige Serverantwort.", "Invalid server answer."))
+    # Which certificate a connection trusts is this desktop's decision, never the answer's.
+    result.pop("ca_file", None)
+    if "ca_file" in config:
+        result["ca_file"] = config["ca_file"]
     if action != "decline":
         if result.get("protocol", 1) != 1:
-            raise ValueError("Diese Serverversion benötigt ein neueres Lumen Desktop.")
+            raise ValueError(t("Diese Serverversion benötigt ein neueres Lumen Desktop.",
+                               "This server version needs a newer Lumen Desktop."))
         if result.get("server") != config["server"]:
-            raise ValueError("Die Serveradresse der Antwort stimmt nicht mit der Anfrage überein.")
+            raise ValueError(t("Die Serveradresse der Antwort stimmt nicht mit der Anfrage überein.",
+                               "The server address in the answer does not match the request."))
         fields = ("account", "email", "name") + (
             ("device_id", "token", "backup_token") if action == "approve" else ()
         )
         if not all(isinstance(result.get(k), str) and 0 < len(result[k]) <= 1000 for k in fields):
-            raise ValueError("Unvollständige Serverantwort.")
+            raise ValueError(t("Unvollständige Serverantwort.", "Incomplete server answer."))
         key = result.get("seat_token")
         if action == "approve" and key is not None and not (
             isinstance(key, str) and 32 <= len(key) <= 200 and all(33 <= ord(c) <= 126 for c in key)
         ):
-            raise ValueError("Unvollständige Serverantwort.")
+            raise ValueError(t("Unvollständige Serverantwort.", "Incomplete server answer."))
     return result
 
 
@@ -430,7 +489,7 @@ def initialize_system_access(config):
         fcntl.flock(lock, fcntl.LOCK_EX)
         local = read_config()
         if not all(local.get(key) == config.get(key) for key in ("server", "device_id", "token")):
-            raise ValueError("Die Serververbindung wurde geändert.")
+            raise ValueError(t("Die Serververbindung wurde geändert.", "The server connection has changed."))
         if "system_access" in local:
             return
         # In 1.3, disabling a granted pairing removed this marker. Preserve that choice.
@@ -492,13 +551,14 @@ def system_snapshot():
 
 def snapshot_request(config, identity):
     if not system_access_allowed(config):
-        raise ValueError("Systemabfragen sind in der Serververbindung deaktiviert.")
+        raise ValueError(t("Systemabfragen sind in der Serververbindung deaktiviert.",
+                           "System queries are turned off for the server connection."))
     me = request(config, "/bridge/me")
     if not {"desktop", "system_read"} <= set(me.get("capabilities", [])):
-        raise ValueError("Systemabfragen sind nicht freigegeben.")
+        raise ValueError(t("Systemabfragen sind nicht freigegeben.", "System queries are not allowed."))
     action = request(config, "/bridge/actions/" + identity)
     if action.get("app") != "system_snapshot" or action.get("state") != "pending":
-        raise ValueError("Ungültige Systemabfrage.")
+        raise ValueError(t("Ungültige Systemabfrage.", "Invalid system query."))
     claimed = request(
         config, "/bridge/actions/" + identity, dict(state="claimed", revision=action["revision"])
     )
@@ -507,10 +567,10 @@ def snapshot_request(config, identity):
     result = system_snapshot()
     # Recheck both local and remote consent immediately before disclosure.
     if not system_access_allowed(config):
-        raise ValueError("Systemfreigabe wurde widerrufen.")
+        raise ValueError(t("Systemfreigabe wurde widerrufen.", "System access was withdrawn."))
     me = request(config, "/bridge/me")
     if not {"desktop", "system_read"} <= set(me.get("capabilities", [])):
-        raise ValueError("Systemfreigabe wurde widerrufen.")
+        raise ValueError(t("Systemfreigabe wurde widerrufen.", "System access was withdrawn."))
     request(
         config,
         "/bridge/actions/" + identity,
@@ -530,7 +590,7 @@ def report_inventory(config):
 def connection_scope(config):
     """Bind private mirrors to credentials as well as origin; never persist the token."""
     if not isinstance(config.get("token"), str) or not config["token"]:
-        raise ValueError("Geräteschlüssel fehlt.")
+        raise ValueError(t("Geräteschlüssel fehlt.", "The device key is missing."))
     return hashlib.sha256(json.dumps(
         [config["server"], config.get("device_id", ""), config["token"]]
     ).encode()).hexdigest()
@@ -539,7 +599,7 @@ def connection_scope(config):
 def synchronize(config):
     scope = connection_scope(config)
     if connection_scope(read_config()) != scope:
-        raise ValueError("Die Serververbindung wurde geändert.")
+        raise ValueError(t("Die Serververbindung wurde geändert.", "The server connection has changed."))
     try:
         data = request(config, "/bridge/sync")
         cursor = data.get("memory_cursor")
@@ -550,7 +610,7 @@ def synchronize(config):
                 params["memory_version"] = version
             page = request(config, "/bridge/sync?" + urlencode(params))
             if page.get("memory_version") != version:
-                raise ValueError("Gedächtnis während des Abgleichs geändert.")
+                raise ValueError(t("Gedächtnis während des Abgleichs geändert.", "Memory changed during synchronization."))
             data["memories"].extend(page["memories"])
             cursor = page.get("memory_cursor")
     except urllib.error.HTTPError as error:
@@ -585,7 +645,8 @@ def synchronize(config):
     with closing(sqlite3.connect(ROOT / "memory.sqlite3")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if connection_scope(read_config()) != scope:
-            raise ValueError("Die Serververbindung wurde während des Abgleichs geändert.")
+            raise ValueError(t("Die Serververbindung wurde während des Abgleichs geändert.",
+                               "The server connection changed during synchronization."))
         db.execute("CREATE TABLE IF NOT EXISTS memory_owner(scope TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS sync_state(source TEXT PRIMARY KEY,version TEXT)")
         previous_owner = db.execute("SELECT scope FROM memory_owner").fetchone()
@@ -599,12 +660,12 @@ def synchronize(config):
         if version:
             incoming = tuple(int(x) for x in version.split(":"))
             if len(incoming) != 2:
-                raise ValueError("Ungültige Abgleich-Version.")
+                raise ValueError(t("Ungültige Abgleich-Version.", "Invalid synchronization version."))
             previous = db.execute(
                 "SELECT version FROM sync_state WHERE source=?", (scope,)
             ).fetchone()
             if previous and any(a < b for a, b in zip(incoming, map(int, previous[0].split(":")))):
-                raise ValueError("Veralteter Abgleich wurde verworfen.")
+                raise ValueError(t("Veralteter Abgleich wurde verworfen.", "An outdated synchronization was discarded."))
             db.execute("INSERT OR REPLACE INTO sync_state VALUES (?,?)", (scope, version))
         db.execute(
             "CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY,title TEXT,body TEXT,revision INT,source TEXT)"
@@ -627,7 +688,7 @@ def synchronize(config):
         # The inbox is committed before the best-effort OS notification and server acknowledgement.
         try:
             subprocess.run(
-                ["notify-send", "Lumen Server", "Ein neuer Bericht ist bereit."],
+                ["notify-send", "Lumen Server", t("Ein neuer Bericht ist bereit.", "A new report is ready.")],
                 check=False,
                 timeout=3,
                 stdout=subprocess.DEVNULL,
@@ -661,7 +722,7 @@ def receive_artifact(config, action, *, job=None):
         "image/gif": ".gif",
     }
     if action.get("mime") not in extensions or not 0 <= action.get("size", -1) <= 64 * 1024**2:
-        raise ValueError("Dateityp oder Größe ist nicht freigegeben.")
+        raise ValueError(t("Dateityp oder Größe ist nicht freigegeben.", "This file type or size is not allowed."))
     identity = str(UUID(action["id"]))
     file_id = str(UUID(action["file_id"]))
     action_revision = action["revision"]
@@ -676,11 +737,12 @@ def receive_artifact(config, action, *, job=None):
         if not replayed:
             revision = claimed["revision"]
             if type(revision) is not int or type(action_revision) is not int or revision != action_revision + 1:
-                raise ValueError("Die Übernahme wurde nicht bestätigt.")
+                raise ValueError(t("Die Übernahme wurde nicht bestätigt.", "Claiming the request was not confirmed."))
             fresh_claim = True
         check()
         if replayed:
-            raise ValueError("Diese Anfrage wurde bereits übernommen. Bitte neu senden.")
+            raise ValueError(t("Diese Anfrage wurde bereits übernommen. Bitte neu senden.",
+                               "This request was already claimed. Please send it again."))
         folder = ROOT / "received"
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / (file_id + extensions[action["mime"]])
@@ -690,7 +752,7 @@ def receive_artifact(config, action, *, job=None):
         received = _receive(config, "/bridge/artifacts/" + file_id, temporary, action["size"], check)
         check()
         if received["size"] != action["size"] or received["sha256"] != action["sha256"]:
-            raise ValueError("Die Datei wurde verändert.")
+            raise ValueError(t("Die Datei wurde verändert.", "The file was changed."))
         check()
         latest = request(config, "/bridge/actions/" + identity)
         check()
@@ -923,7 +985,7 @@ def management_access(config, action):
         and system_access_allowed(config)
         and action.get("management", {}).get("operation") in ("services", "update-check")
     ):
-        raise ValueError("Verwaltungsaktion nicht freigegeben.")
+        raise ValueError(t("Verwaltungsaktion nicht freigegeben.", "This management action is not allowed."))
 
 
 def management_request(config, identity):
@@ -1028,12 +1090,14 @@ def desktop_requests(config, tasks=(), *, wait=False):
             else:
                 wake_request(config, identity)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            print("Systemanfrage nicht abgeschlossen; Freigabe und Verbindung prüfen. Kein ungeprüfter Wiederholungsversuch.", file=sys.stderr)
+            print(t("Systemanfrage nicht abgeschlossen; Freigabe und Verbindung prüfen. Kein ungeprüfter Wiederholungsversuch.",
+                    "System request not completed; check the permission and the connection. It is not retried unchecked."),
+                  file=sys.stderr)
 
 
 def restic(config, args):
     if not shutil.which("restic"):
-        raise RuntimeError("Bitte restic installieren, um Sicherungen zu nutzen.")
+        raise RuntimeError(t("Bitte restic installieren, um Sicherungen zu nutzen.", "Please install restic to use backups."))
     env = os.environ.copy()
     env.update(
         RESTIC_REPOSITORY="rest:" + config["server"] + "/backup/" + config["device_id"] + "/",
@@ -1175,7 +1239,7 @@ def main():
     p.add_argument("--config-dir", type=Path)
     sub = p.add_subparsers(dest="command", required=True)
     pair = sub.add_parser("pair")
-    pair.add_argument("--file", type=Path, help="Exportierter Verbindungsschlüssel (JSON)")
+    pair.add_argument("--file", type=Path, help=t("Exportierter Verbindungsschlüssel (JSON)", "Exported connection key (JSON)"))
     pair.add_argument("--ca-file", type=Path)
     sub.add_parser("sync")
     sub.add_parser("watch")
@@ -1205,12 +1269,12 @@ def main():
         raw = (
             args.file.read_text()
             if args.file
-            else getpass.getpass("Verbindungsschlüssel (JSON, Eingabe verborgen): ")
+            else getpass.getpass(t("Verbindungsschlüssel (JSON, Eingabe verborgen): ", "Connection key (JSON, input hidden): "))
         )
         cfg = json.loads(raw)
         for key in ("server", "device_id", "token", "backup_token"):
             if not isinstance(cfg.get(key), str):
-                raise ValueError("Unvollständiger Verbindungsschlüssel.")
+                raise ValueError(t("Unvollständiger Verbindungsschlüssel.", "Incomplete connection key."))
         if args.ca_file:
             cfg["ca_file"] = str(args.ca_file.resolve())
         # Validate before touching an existing connection.
@@ -1224,11 +1288,12 @@ def main():
             or url.query
             or url.fragment
         ):
-            raise ValueError("Eine HTTPS-Adresse ist erforderlich.")
+            raise ValueError(t("Eine HTTPS-Adresse ist erforderlich.", "An HTTPS address is required."))
         if request(cfg, "/bridge/me")["device_id"] != cfg["device_id"]:
-            raise ValueError("Gerätekennung stimmt nicht.")
+            raise ValueError(t("Gerätekennung stimmt nicht.", "The device ID does not match."))
         if CONFIG.exists():
-            raise ValueError("Bereits verbunden. Für ein weiteres Profil --config-dir verwenden.")
+            raise ValueError(t("Bereits verbunden. Für ein weiteres Profil --config-dir verwenden.",
+                               "Already connected. Use --config-dir for another profile."))
         cfg["system_access"] = dict(
             server=cfg["server"],
             device_id=cfg["device_id"],
@@ -1238,7 +1303,7 @@ def main():
         save_private(CONFIG, json.dumps(cfg))
         # An exported key has no conversation key of its own; one of an earlier pairing must not outlive it.
         forget_seat()
-        print("Verbunden.")
+        print(t("Verbunden.", "Connected."))
         return
     cfg = read_config()
     if args.command == "manage-action":
@@ -1265,12 +1330,15 @@ def main():
                 if error.code in (401, 403):
                     if CONFIG == DEFAULT_CONFIG:
                         stop_computer()
-                    print("Serverzugriff beendet. Erneutes Verbinden ist im Server möglich.", file=sys.stderr)
+                    print(t("Serverzugriff beendet. Erneutes Verbinden ist im Server möglich.",
+                            "Server access ended. You can connect again on the server."), file=sys.stderr)
                     return
-                print("Server nicht erreichbar; neuer Versuch in 30 Sekunden.", file=sys.stderr)
+                print(t("Server nicht erreichbar; neuer Versuch in 30 Sekunden.",
+                        "Server unreachable; trying again in 30 seconds."), file=sys.stderr)
             # sqlite3.Error: a full disk must not end the connection, and with it the commands' answers.
             except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
-                print("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.", file=sys.stderr)
+                print(t("Verbindung unterbrochen; neuer Versuch in 30 Sekunden.",
+                        "Connection interrupted; trying again in 30 seconds."), file=sys.stderr)
             # Keep the ordinary action queue responsive between full synchronizations.
             next_sync = time.monotonic() + 30
             while time.monotonic() < next_sync:
@@ -1315,22 +1383,23 @@ def main():
                 indent=2,
             ),
         )
-        print("MCP-Konfiguration gespeichert: " + str(path))
+        print(t("MCP-Konfiguration gespeichert: ", "MCP configuration saved: ") + str(path))
     elif args.command == "backup-init":
         key = ROOT / "backup.key"
         if not key.exists():
             save_private(key, secrets.token_urlsafe(48))
         restic(cfg, ["init"])
-        print("Wiederherstellungsschlüssel separat sicher verwahren: " + str(key))
+        print(t("Wiederherstellungsschlüssel separat sicher verwahren: ", "Keep the recovery key safe, in a separate place: ")
+              + str(key))
     elif args.command == "backup":
         paths = [str(path.resolve(strict=True)) for path in args.paths]
         restic(cfg, ["backup", "--"] + paths)
         request(cfg, "/bridge/backup-complete", {})
-        print("Sicherung abgeschlossen.")
+        print(t("Sicherung abgeschlossen.", "Backup completed."))
     elif args.command == "restore":
         target = args.target.resolve()
         if target.exists() and any(target.iterdir()):
-            raise ValueError("Wiederherstellungsziel muss leer sein.")
+            raise ValueError(t("Wiederherstellungsziel muss leer sein.", "The restore target must be empty."))
         restic(cfg, ["restore", args.snapshot, "--target", str(target)])
     elif args.command == "snapshots":
         restic(cfg, ["snapshots"])
@@ -1343,8 +1412,9 @@ if __name__ == "__main__":
         main()
     except (ValueError, RuntimeError, OSError, urllib.error.URLError, subprocess.CalledProcessError) as e:
         print(
-            "Lumen-Verbindung: "
-            + (str(e) if not isinstance(e, urllib.error.HTTPError) else f"Server meldet HTTP {e.code}."),
+            t("Lumen-Verbindung: ", "Lumen connection: ")
+            + (str(e) if not isinstance(e, urllib.error.HTTPError)
+               else t(f"Server meldet HTTP {e.code}.", f"The server answered HTTP {e.code}.")),
             file=sys.stderr,
         )
         sys.exit(1)

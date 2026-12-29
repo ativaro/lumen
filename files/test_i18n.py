@@ -113,6 +113,24 @@ print(tr('Bilder'))
         with patch.object(i18n, 'language', return_value='de'):
             self.assertEqual(i18n.tr('Öffne {0}', 'Datei'), 'Öffne Datei')
 
+    def test_connector_says_every_sentence_in_the_persons_language(self):
+        import lumen_connect
+        with patch.object(i18n, 'language', return_value='en'):
+            with self.assertRaisesRegex(ValueError, '^Invalid connection request[.]$'):
+                lumen_connect.parse_pairing_uri('https://example.invalid')
+        with patch.object(i18n, 'language', return_value='de'):
+            with self.assertRaisesRegex(ValueError, '^Ungültige Verbindungsanfrage[.]$'):
+                lumen_connect.parse_pairing_uri('https://example.invalid')
+        # No German sentence stands outside `t(de, en)` or `tr(…)`.
+        tree = ast.parse((ROOT / 'files/lumen_connect.py').read_text())
+        spoken = {id(part) for node in ast.walk(tree)
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ('t', 'tr') and node.args
+                  for part in ast.walk(node.args[0])}
+        german = re.compile(r'[äöüÄÖÜß„]|\b(nicht|wurde|ist|Bitte|Verbunden|Sicherung|Server meldet|Lumen-Verbindung|gespeichert)\b')
+        self.assertEqual([f'{node.lineno}: {node.value}' for node in ast.walk(tree)
+                          if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                          and id(node) not in spoken and german.search(node.value)], [])
+
     def test_single_actions_use_erlauben_and_allow(self):
         # Keep actual yes/no answers and lasting grants (folders, devices, sharing).
         old = {

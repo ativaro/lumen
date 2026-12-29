@@ -195,7 +195,9 @@ async fn main() {
         op.as_str(),
         "--gtk-list" | "--gtk-preview" | "--gtk-apply" | "--gtk-install" | "--gtk-remove"
     ) {
-        let reply = gtk::handle(&op).await.unwrap_or_else(|error|json!({"error":error}));
+        let reply = gtk::handle(&op)
+            .await
+            .unwrap_or_else(|error| json!({"error":error}));
         println!("{reply}");
         return;
     }
@@ -209,7 +211,10 @@ async fn main() {
         println!("{reply}");
         return;
     }
-    if matches!(op.as_str(), "--window-placements" | "--set-window-placement") {
+    if matches!(
+        op.as_str(),
+        "--window-placements" | "--set-window-placement"
+    ) {
         let result = placements::handle(&op)
             .await
             .unwrap_or_else(|error| json!({"error":error}));

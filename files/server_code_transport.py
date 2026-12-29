@@ -19,6 +19,7 @@ import threading
 from urllib.parse import urlsplit, parse_qsl
 import urllib.request
 import lumen_connect
+from lumen_i18n import tr
 
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
        'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length'}
@@ -266,7 +267,7 @@ class Preview:
                 except Exception:
                     self.close_connection = True
                     if not getattr(self, 'response_started', False):
-                        self.send_error(502, 'Die App-Vorschau ist noch nicht erreichbar.')
+                        self.send_error(502, tr('Die App-Vorschau ist noch nicht erreichbar.'))
             do_GET = do_HEAD = do_OPTIONS = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
         self.server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
         self.server.daemon_threads = True

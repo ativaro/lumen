@@ -333,6 +333,17 @@ alternative host names the common name, never for an address); and, where the ce
 them, key usage (digital signature, key encipherment or key agreement) and extended key usage (TLS
 server). Other certificates need a chain to a trusted one, as webpki checks it.
 
+A pairing link may bring the public root of the Server's own certificate authority (`ca`, Base64 DER).
+`files/lumen_connect.py`'s `pairing_request` uses it only where the system's certificates cannot verify the
+Server: it keeps it as `ca-<hash>.pem` (0600) beside `connection.json` and names it as the connection's
+`ca_file`; the request key leaves only after a handshake that passed. A `ca_file` in a Server's answer is
+dropped. A kept file that no `connection.json` names counts for nothing. The managed engine speaks to the
+paired server itself (`/mcp/`, `/api/skills/`) and gets the `ca_file` as `NODE_EXTRA_CA_CERTS`, besides its
+built-in certificates (`src/engine.rs`). Where the session sets that variable to a readable file already (a
+company proxy), the engine gets both in one file of the service's folder (`ca-<hash>.pem`, 0600), the
+connection's certificate first; where that file cannot be put together (the connection's one is missing or
+unreadable, or nothing can be written), the variable stays as the session set it.
+
 Unlike the earlier urllib client, the bridge ignores the proxy variables (`https_proxy`, `all_proxy`
 and the like) and always connects directly to the user's server, a deliberate choice.
 

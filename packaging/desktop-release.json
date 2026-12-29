@@ -1,17 +1,13 @@
 {
-  "version": "1.2.0-279",
+  "version": "1.2.0-280",
   "changes": [
-    "Diktat, Vorlesestimme und Texterkennung richten sich nach deiner Sprache: nach der in Lumen gewählten, sonst nach der des Systems. Die Texterkennung liest weiter auch Englisch. Andere installierte Sprachen liest sie mit, wenn es höchstens vier sind. Nichts lädt von selbst.",
-    "Dictation, the reading voice and text recognition follow your language: the one you chose in Lumen, otherwise the system’s. Text recognition still reads English too. It also reads your other installed languages if there are no more than four of them. Nothing is downloaded on its own.",
-    "Bisher war das Diktat auf Deutsch voreingestellt. Diktierst du Deutsch, benutzt Lumen aber nicht auf Deutsch, dann wähle in den Einstellungen unter „Spracheingabe“ bei „Erkennungssprache“ einmal „Deutsch“. Die sparsame Stimme spricht nur Deutsch; eine schon eingerichtete Stimme bleibt.",
-    "Dictation used to be set to German. If you dictate in German but do not use Lumen in German, choose “German” once in Settings under “Speech input”, at “Recognition language”. The lightweight voice speaks German only; a voice you have already set up stays.",
-    "Qt WebEngine gehört jetzt fest zu Lumen, damit sich Lumen Notes, Lumen Inbox und die anderen Server-Apps öffnen. Meldet der Updater, dass es fehlt, führe den angezeigten Befehl einmal aus und aktualisiere erneut.",
-    "Qt WebEngine is now a required part of Lumen, so that Lumen Notes, Lumen Inbox and the other server apps open. If the updater says it is missing, run the command it shows once and update again.",
-    "Der Updater nennt deine installierte Fassung und zeigt unter „Was ist neu?“ diesen Text statt technischer Überschriften.",
-    "The updater names your installed version and shows this text under “What’s new?” instead of technical titles.",
-    "Lumen Files zeigt in der Seitenleiste jedes Laufwerk unter /mnt; eines wurde bisher ausgeblendet.",
-    "Lumen Files lists every drive below /mnt in the sidebar; one of them used to be hidden.",
-    "Für Google Drive brauchst du eine eigene Google-App; Lumen sagt das jetzt so im Anmeldefenster.",
-    "Google Drive needs a Google app of your own; the sign-in window now says so."
+    "Lumen Desktop verbindet sich mit einem Server ohne eigene Domain jetzt allein über den Verbindungslink, ohne Terminalbefehl. Dafür muss auch dein Lumen Server aktuell sein. Erlaube die Verbindung nur, wenn du den Link gerade selbst erstellt hast.",
+    "Lumen Desktop now connects to a server without its own domain with just the connection link, without a terminal command. Your Lumen Server has to be up to date for this. Allow the connection only if you have just created the link yourself.",
+    "Bestätigt der Server das Trennen nicht, etwa weil er weg oder neu installiert ist, kannst du „Nur auf diesem Desktop trennen“ wählen. Beide Trennen-Fenster sagen jetzt, dass nicht gesendete Nachrichten und Entwürfe aus Chat & Meet auf diesem Desktop gelöscht werden.",
+    "If the server does not confirm a disconnection, for example because it is gone or was installed anew, you can choose “Disconnect on this desktop only”. Both disconnect dialogs now say that unsent messages and drafts from Chat & Meet on this desktop are deleted.",
+    "Fehler der Serververbindung, die bisher nur auf Deutsch kamen, erscheinen jetzt auf Englisch, wenn Lumen auf Englisch läuft.",
+    "Server connection errors used to be in German only; when Lumen runs in English, they are now in English.",
+    "Wartet ein Auftrag auf deinem Server auf eine Arbeit, etwa eine Abschrift oder einen Teilauftrag, sagt das Fenster „Wartet, bis die Arbeit fertig ist“.",
+    "When a task on your server waits for work, such as a transcription or a subtask, the window says “Waiting for the work to finish”."
   ]
 }

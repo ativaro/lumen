@@ -303,8 +303,6 @@
   "Lokale Bildsuche vorbereiten · CPU-Laufzeit und mehrsprachige CLIP-Modelle, ca. 2 GB Download": "Preparing local image search · CPU runtime and multilingual CLIP models, approx. 2 GB download",
   "Bildmodelle herunterladen und mit lokaler Inferenz prüfen …": "Downloading image models and checking local inference …",
   "Lokale Bildsuche ist bereit. In Files über „Bilder nach Motiv suchen“.": "Local image search is ready. In Files, use “Search images by subject”.",
-  "Kalenderanbindung für Inbox vorbereiten": "Preparing calendar connectivity for Inbox",
-  "IMAP/SMTP und Kalenderanbindung bereit. Proton Mail benötigt zusätzlich die angemeldete Proton Mail Bridge.": "IMAP/SMTP and calendar connectivity are ready. Proton Mail also requires a signed-in Proton Mail Bridge.",
   "Unbekannte Paketauswahl.": "Unknown package selection.",
   "Das gewählte Sprachmodell ist nicht mehr erreichbar.": "The selected speech model is no longer accessible.",
   "Spracherkennung bereit · dein vorhandenes Modell bleibt ausgewählt.": "Speech recognition ready · your existing model remains selected.",

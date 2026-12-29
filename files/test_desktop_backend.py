@@ -30,7 +30,7 @@ class ServerConversationTest(unittest.TestCase):
 
     def test_wait_for_parts_replaces_a_stale_request_but_not_a_real_one(self):
         from test_request_cards import computer
-        for lang, expected in [('de', 'Wartet auf Teilaufträge'), ('en', 'Waiting for subtasks')]:
+        for lang, expected in [('de', 'Wartet, bis die Arbeit fertig ist'), ('en', 'Waiting for the work to finish')]:
             with self.subTest(lang=lang), tempfile.TemporaryDirectory() as tmp, \
                     patch('lumen_i18n.language', return_value=lang):
                 backend = DesktopBackend(tmp)

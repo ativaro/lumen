@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
-from server_code_transport import folder_archive, clone_git
+from server_code_transport import Preview, folder_archive, clone_git
 
 
 class FolderStreamTest(unittest.TestCase):
@@ -34,6 +34,20 @@ class FolderStreamTest(unittest.TestCase):
             def cancelled(): raise InterruptedError('cancelled')
             with self.assertRaises(InterruptedError):
                 b''.join(folder_archive(root, cancelled))
+
+
+class PreviewTest(unittest.TestCase):
+    def test_an_unreachable_app_is_named_in_the_persons_language(self):
+        import http.client
+        def revoked(): raise PermissionError('Synthetic context revoked')
+        with patch('lumen_i18n.language', return_value='en'):
+            preview = Preview({'server': 'https://server.invalid'}, 'identity', revoked)
+            self.addCleanup(preview.close)
+            connection = http.client.HTTPConnection('127.0.0.1', preview.server.server_port, timeout=10)
+            self.addCleanup(connection.close)
+            connection.request('GET', '/')
+            answer = connection.getresponse()
+        self.assertEqual((answer.status, answer.reason), (502, 'The app preview is not available yet.'))
 
 
 class GitCloneTest(unittest.TestCase):

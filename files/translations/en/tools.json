@@ -373,7 +373,6 @@
   "Kalender-Abonnement zu groß.": "Calendar subscription is too large.",
   "Kalender-Abonnements sind nur lesbar.": "Calendar subscriptions are read-only.",
   "Kalenderadresse (HTTPS)": "Calendar address (HTTPS)",
-  "Kalenderanbindung fehlt. In der Einrichtung Inbox vorbereiten.": "Calendar support is missing. Prepare Inbox in Setup.",
   "Kalenderantwort zu groß.": "Calendar response is too large.",
   "Kauf / Beginn": "Purchase / start",
   "Kein geeigneter Artikeltext. Bitte einen Auszug einfügen.": "No suitable article text. Paste an excerpt instead.",
@@ -852,5 +851,7 @@
   "Dein Server nimmt @Lumen aus einer Mitteilung noch nicht an. Aktualisiere den Lumen Server oder frage im Chat.": "Your server does not accept @Lumen from a notification yet. Update the Lumen Server or ask in the chat.",
   "Diesen Chat gibt es für dich nicht mehr.": "This chat no longer exists for you.",
   "Die Antwort ist zu lang (höchstens 8000 Zeichen).": "The reply is too long (8000 characters at most).",
-  "Der Server hat die Antwort nicht angenommen.": "The server did not accept the reply."
+  "Der Server hat die Antwort nicht angenommen.": "The server did not accept the reply.",
+  "Server unterstützt Erledigen noch nicht": "The server does not support marking as complete yet",
+  "Bitte den Lumen Server aktualisieren. Die Meldung bleibt offen.": "Please update Lumen Server. The notification stays open."
 }

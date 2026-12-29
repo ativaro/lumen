@@ -1114,6 +1114,97 @@ mod tests {
     use std::process::Command;
     use tokio::io::AsyncBufReadExt;
 
+    /// The pinned engine speaks to the paired server itself (`/mcp/`, `/api/skills/`). With a certificate
+    /// authority of the server's own it must reach both, and still a host whose certificate the session names
+    /// (`NODE_EXTRA_CA_CERTS`, a company proxy). Without external network access:
+    /// `LUMEN_PROBE_ENGINE=<copy of the pinned executable> cargo test -- --ignored a_real_engine`
+    #[test]
+    #[ignore = "needs LUMEN_PROBE_ENGINE, a copy of the pinned engine"]
+    fn a_real_engine_reaches_the_server_with_the_connections_certificate() {
+        use std::os::unix::fs::PermissionsExt;
+        let program = std::env::var("LUMEN_PROBE_ENGINE").expect("LUMEN_PROBE_ENGINE");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let certificates = Certificates::new("engine");
+            let script = Script {
+                answer: reply("404 Not Found", "connection: close\r\n", b""),
+                hold: false,
+                to_key: None,
+            };
+            let (server, mut seen) = fake(&certificates, script.clone()).await;
+            let (proxy, mut through) = presenting(&certificates, "self", script).await;
+            let home = certificates.folder.join("home");
+            let pairing = home.join("config/lumen-server/connection.json");
+            let work = home.join("work");
+            std::fs::create_dir_all(pairing.parent().unwrap()).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            let written = json!({"server": server, "token": "fixture-token",
+                "device_id": "a5c704e4-c826-479b-bcde-41b2c8dc8efb",
+                "ca_file": certificates.path("ca.pem")});
+            std::fs::write(&pairing, written.to_string()).unwrap();
+            std::fs::set_permissions(&pairing, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let env = json!({"HOME": home, "XDG_CONFIG_HOME": home.join("config"),
+                "XDG_DATA_HOME": home.join("data"), "XDG_CACHE_HOME": home.join("cache"),
+                "XDG_STATE_HOME": home.join("state"), "XDG_RUNTIME_DIR": home.join("run"),
+                "PATH": "/usr/bin:/bin",
+                "NODE_EXTRA_CA_CERTS": certificates.path("self.pem"),
+                "OPENCODE_CONFIG_CONTENT": json!({"skills": {"urls": [format!("{proxy}/own/")]}}).to_string(),
+                "OPENCODE_DISABLE_MODELS_FETCH": "true", "OPENCODE_DISABLE_AUTOUPDATE": "true"});
+            let managed = crate::engine::managed_v2(&crate::engine::strings(&env).unwrap());
+            std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+            std::fs::copy(program, &managed).unwrap();
+            let t = crate::texts::Texts::default();
+            let profile =
+                json!({"engine": {"directory": work, "env": env, "project_config": false}});
+            let Ok(spec) = crate::engine::Spec::of(&profile, &t) else {
+                panic!("no usable profile");
+            };
+            let engines =
+                crate::engine::Engines::new(crate::engine::plugin(&certificates.folder).unwrap());
+            let Ok(engine) = engines.get(&spec, &t).await else {
+                panic!("no engine");
+            };
+            // What the settings and the start of a conversation ask the engine for.
+            for path in ["/mcp", "/skill"] {
+                let answer = engine
+                    .client
+                    .setup_call(hyper::Method::GET, path, None)
+                    .await
+                    .and_then(|answer| answer.json());
+                println!(
+                    "{path}: {}",
+                    answer.map_or("failed".into(), |a| a.to_string())
+                );
+            }
+            let mut lines = Vec::new();
+            while let Ok(Some(head)) =
+                tokio::time::timeout(Duration::from_secs(5), seen.recv()).await
+            {
+                lines.push(head.lines().next().unwrap_or_default().to_owned());
+                if lines.len() > 20 {
+                    break;
+                }
+            }
+            println!("the server saw: {lines:#?}");
+            let mut other = Vec::new();
+            while let Ok(head) = through.try_recv() {
+                other.push(head.lines().next().unwrap_or_default().to_owned());
+            }
+            println!("the host of the session's certificate saw: {other:#?}");
+            engines.shutdown().await;
+            assert!(other.iter().any(|l| l.contains(" /own/")), "the session's certificate is gone");
+            for path in [" /mcp/", " /api/skills/"] {
+                assert!(
+                    lines.iter().any(|l| l.contains(path)),
+                    "no request for{path}"
+                );
+            }
+        });
+    }
+
     #[test]
     fn only_trusted_lumen_cas_are_named() {
         let list = "\nCertificate Nickname                                         Trust Attributes\n\

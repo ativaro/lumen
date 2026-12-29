@@ -524,7 +524,7 @@ class DesktopBackend(OpenCodeBackend):
             if (state == 'queued' or still_waits(row)) and provider_note(row):
                 status = 'Server · ' + provider_note(row)
             if state == 'waiting_approval':
-                status = (tr('Server · Wartet auf Teilaufträge') if self.waits_for_part
+                status = (tr('Server · Wartet, bis die Arbeit fertig ist') if self.waits_for_part
                           # A connected service asks her to fill something in; no card of that comes here.
                           else tr('Server · Ein verbundener Dienst fragt nach. Antworte im Browser.')
                           if row.get('waits_for_service') is True and not self.permissions

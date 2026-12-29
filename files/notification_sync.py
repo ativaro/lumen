@@ -9,6 +9,7 @@ from datetime import datetime
 from urllib.error import HTTPError
 from uuid import UUID
 
+from lumen_i18n import tr
 from lumen_notifications import database, publish, snapshot, toast
 
 
@@ -120,7 +121,7 @@ def _synchronize(config, profile, request, path=None):
                 with database(path) as db:
                     removed=db.execute('DELETE FROM outbox WHERE id=? AND version=?',(op['id'],op['version'])).rowcount
                     if removed:db.execute('UPDATE notifications SET resolved=0,completion_supported=0 WHERE id=?',(op['id'],))
-                publish('Lumen Notification','completion-protocol:'+scope,'Server unterstützt Erledigen noch nicht','Bitte den Lumen Server aktualisieren. Die Meldung bleibt offen.',kind='problem',popup=False,path=path)
+                publish('Lumen Notification','completion-protocol:'+scope,tr('Server unterstützt Erledigen noch nicht'),tr('Bitte den Lumen Server aktualisieren. Die Meldung bleibt offen.'),kind='problem',popup=False,path=path)
                 continue
             if error.code in (401, 403):
                 raise
@@ -134,8 +135,6 @@ def _synchronize(config, profile, request, path=None):
                 ).rowcount
             # Gone already: `push` got this answer through while we asked, which is no other device's change.
             if error.code == 409 and removed:
-                from lumen_i18n import tr
-
                 publish(
                     "Lumen Notification",
                     "conflict:" + op["id"],

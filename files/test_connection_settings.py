@@ -145,7 +145,7 @@ class ConnectionPaths(SettingsFixture):
         self.assertIn('Demo', view.status.text())
         self.assertIn('Private example', view.sections['tasks'].text())
         # An older server says only the state, which also stands for a wait for subtasks.
-        for line in ('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', 'Parts example\nWartet auf Teilaufträge · Server',
+        for line in ('Held example\nWartet auf Erlaubnis oder Teilaufträge · Server', 'Parts example\nWartet, bis die Arbeit fertig ist · Server',
                      'Asking example\nWartet auf Erlaubnis · Server', 'Provider example\nWartet auf das Modell · Server'):
             self.assertIn(line, view.sections['tasks'].text())
         d.nav_search.setText('Private example')

@@ -2176,7 +2176,10 @@ mod tests {
         // Nor is a text that is too long for the chosen model: she can act on that.
         let info = json!({"error": {"name": "ProviderError", "lumen_v2": "long"}});
         let said = reply_error(&Texts::default(), &info).unwrap();
-        assert!(said.starts_with("Das passt nicht in das gewählte Modell."), "{said}");
+        assert!(
+            said.starts_with("Das passt nicht in das gewählte Modell."),
+            "{said}"
+        );
     }
 
     #[test]

@@ -33,10 +33,7 @@ if Path(__file__).with_name("appearance.py").is_file():
 sys.path.insert(0, str(desktop_files))
 
 
-def t(de, en):
-    from lumen_i18n import language
-
-    return de if language() == "de" else en
+t = client.t
 
 
 def label(text, size=None):
@@ -61,6 +58,11 @@ class Worker(QThread):
     def run(self):
         try:
             self.result = self.operation()
+        except client.Unverified:
+            self.error = t(
+                "Lumen Desktop kann das Zertifikat deines Servers nicht prüfen. Lade die Seite deines Servers neu und erstelle einen neuen Link. Hilft das nicht, aktualisiere Lumen Server. Prüfe auch Datum und Uhrzeit dieses Rechners.",
+                "Lumen Desktop cannot verify your server’s certificate. Reload your server’s page and create a new link. If that does not help, update Lumen Server. Also check this computer’s date and time.",
+            )
         except urllib.error.HTTPError as error:
             self.error = (
                 t(
@@ -68,6 +70,9 @@ class Worker(QThread):
                     "This request expired. Please start again on the server.",
                 )
                 if error.code == 410
+                else t("Der Server ist gerade nicht bereit. Versuche es gleich noch einmal.",
+                       "The server is not ready right now. Try again in a moment.")
+                if error.code >= 500
                 else t("Der Server hat die Anfrage abgelehnt.", "The server rejected this request.")
             )
         except client.TooLarge:
@@ -138,9 +143,21 @@ class PairingDialog(QDialog):
         self.setWindowIcon(QIcon.fromTheme("lumen"))
         self.setMinimumSize(560, 550)
         self.resize(580, 550)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(32, 28, 32, 28)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(32, 28, 32, 28)
+        outer.setSpacing(18)
+        # What is to be read before allowing scrolls on a low screen; nothing is cut off and the buttons stay.
+        self.body = QScrollArea()
+        self.body.setWidgetResizable(True)
+        self.body.setFrameShape(QFrame.NoFrame)
+        self.body.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(18)
+        self.body.setWidget(content)
+        content.setAutoFillBackground(False)  # `setWidget` turns it on.
+        outer.addWidget(self.body, 1)
         header = QHBoxLayout()
         icon = QLabel()
         fallback = (
@@ -169,9 +186,17 @@ class PairingDialog(QDialog):
         fields.setContentsMargins(18, 16, 18, 16)
         fields.setSpacing(8)
         self.server = label("", 11)
+        self.trust = label("")  # What counts before allowing, under the address.
+        self.own_certificate = label(t(
+            "Dein Server hat sein Zertifikat selbst ausgestellt. Lumen Desktop vertraut ihm für diese Verbindung. Die KI-Engine auf diesem Rechner vertraut ihm, solange die Verbindung besteht, auch bei anderen Adressen.",
+            "Your server issued its certificate itself. Lumen Desktop trusts it for this connection. The AI engine on this computer trusts it for other addresses too, for as long as the connection exists.",
+        ))
+        self.own_certificate.hide()
         self.account = label(t("Anfrage wird geprüft …", "Checking request …"), 10)
         self.account.setMinimumHeight(self.account.fontMetrics().lineSpacing() * 3 + 8)
         fields.addWidget(self.server)
+        fields.addWidget(self.trust)
+        fields.addWidget(self.own_certificate)
         fields.addWidget(self.account)
         root.addWidget(card)
         self.permissions = label(
@@ -193,7 +218,6 @@ class PairingDialog(QDialog):
         self.rights_checks = {}
         self.status = label("")
         self.status.setAccessibleName(t("Verbindungsstatus", "Connection status"))
-        root.addWidget(self.status)
         root.addStretch()
         row = QHBoxLayout()
         self.decline = QPushButton(t("Ablehnen", "Decline"))
@@ -208,7 +232,8 @@ class PairingDialog(QDialog):
         row.addWidget(self.decline)
         row.addStretch()
         row.addWidget(self.approve)
-        root.addLayout(row)
+        outer.addWidget(self.status)
+        outer.addLayout(row)
         self.decline.clicked.connect(self.reject_request)
         self.approve.clicked.connect(self.confirm)
         try:
@@ -217,12 +242,16 @@ class PairingDialog(QDialog):
             if client.CONFIG.exists():
                 self.status.setText(
                     t(
-                        "Dieser Desktop ist bereits verbunden. Die vorhandene Verbindung bleibt erhalten.",
-                        "This desktop is already paired. Its existing connection will be preserved.",
+                        "Dieser Desktop ist bereits verbunden. Die vorhandene Verbindung bleibt erhalten. Zum neu Verbinden zuerst in Lumen Desktop die Verbindung trennen und dann einen neuen Link erstellen.",
+                        "This desktop is already paired. Its existing connection will be preserved. To connect again, first disconnect in Lumen Desktop, then create a new link.",
                     )
                 )
                 self.account.setText("")
             else:
+                self.trust.setText(t(
+                    "Erlaube die Verbindung nur, wenn du den Link gerade selbst auf deinem Server erstellt hast.",
+                    "Only allow this connection if you have just created the link yourself on your server.",
+                ))
                 QTimer.singleShot(
                     0, lambda: self.run_job(lambda: client.pairing_request(uri, "preview"), self.preview)
                 )
@@ -247,12 +276,22 @@ class PairingDialog(QDialog):
         self.decline.setEnabled(True)
         if self.worker.error:
             self.status.setText(self.worker.error)
+            if not self.rights_checks:  # Nothing was checked, and nothing is being checked any more.
+                self.account.setText("")
+                self.grow()
         else:
             self.callback(self.worker.result)
+
+    def grow(self):
+        """To what the window shows, as far as the screen allows."""
+        self.layout().activate()  # A status just set takes its height from the view first.
+        missing = self.body.widget().layout().totalHeightForWidth(self.body.viewport().width()) - self.body.viewport().height()
+        self.resize(self.width(), min(self.height() + max(0, missing), self.screen().availableGeometry().height() - 40))
 
     def preview(self, data):
         self.can_choose_rights = "capabilities_v1" in data.get("pairing_features", [])
         self.account.setText(data["account"] + "\n" + data["email"] + "\n" + data["name"])
+        self.own_certificate.setVisible(bool(data.get("ca_file")))
         rights = {
             "backup": t("Verschlüsselte Sicherungen", "Encrypted backups"),
             "tasks": t("Serveraufträge", "Server tasks"),
@@ -319,9 +358,7 @@ class PairingDialog(QDialog):
             self.status.setText(t("Dieser Server unterstützt die Auswahl nur im Browser. Zum Abwählen dort eine neue Anfrage erstellen.", "This server supports selection only in the browser. Create a new request there to deselect features."))
         self.approve.setEnabled(data.get("protocol", 1) == 1)
         self.decline.setFocus()
-        # The choices are taller than the first view: grow to them, as far as the screen allows, or texts are cut off.
-        self.resize(self.width(), min(max(self.height(), self.layout().totalHeightForWidth(self.width())),
-                                      self.screen().availableGeometry().height() - 40))
+        self.grow()  # The choices are taller than the first view.
 
     def confirm(self):
         self.status.setText(t("Verbindung wird eingerichtet …", "Setting up the connection …"))
@@ -368,6 +405,11 @@ class PairingDialog(QDialog):
             event.ignore()
         else:
             super().closeEvent(event)
+
+
+def drafts_go():
+    return t("Nicht gesendete Nachrichten und Entwürfe aus Chat & Meet auf diesem Desktop werden dabei gelöscht.",
+             "Unsent messages and drafts from Chat & Meet on this desktop are deleted.")
 
 
 class ArtifactDialog(QDialog):
@@ -1257,9 +1299,7 @@ class ConnectionPanel(ConnectionIdentity):
         self.system_access_button.setEnabled(False)
         pending = getattr(self, "disconnect_pending", None)
         if pending:
-            self.worker = Worker(lambda: client.disconnect(pending), self)
-            self.worker.finished.connect(self.disconnected)
-            self.worker.start()
+            self.start_disconnect(pending)
             return
         self.worker = Worker(lambda: client.request(self.config, "/bridge/disconnect"), self)
         self.worker.finished.connect(self.confirm_disconnect)
@@ -1273,6 +1313,7 @@ class ConnectionPanel(ConnectionIdentity):
             self.status.setText(t(
                 "Trennung nicht bestätigt. Verbindung und Daten bleiben erhalten. Prüfe den Server und versuche es erneut.",
                 "Disconnection not confirmed. The connection and data are preserved. Check the server and retry."))
+            self.offer_local_disconnect()
             return
         capabilities = set(self.worker.result.get("capabilities", []))
         groups = [
@@ -1288,7 +1329,7 @@ class ConnectionPanel(ConnectionIdentity):
         dialog.setWindowTitle(t("Lumen · Verbindung trennen", "Lumen · Disconnect"))
         dialog.setTextFormat(Qt.PlainText)
         dialog.setText(self.config["server"] + "\n\n" + t("Das fällt für diesen Desktop weg:", "This desktop loses:") + "\n" + lost)
-        dialog.setInformativeText(t(
+        dialog.setInformativeText(drafts_go() + "\n\n" + t(
             "„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Auch das KI-Modell dieses Rechners benutzt Lumen dann nicht mehr; soll Lumen es wieder benutzen, setz den Haken nach dem Wiederherstellen neu. Lokale Originale bleiben erhalten. Kontodaten und Sicherungen bleiben auf dem Server; das Gerät wird dort als getrennt / verwaist angezeigt. Über die Sicherungen entscheidest du anschließend im Server. Bereits gestartete Serveraufträge und Automationen laufen weiter. Ein neuer Server erhält keine automatische vollständige Datenübernahme.",
             "“Commands on this computer” is turned off and running commands end. Lumen also stops using this computer’s AI model; to use it again, tick its box again after restoring the connection. Local originals are preserved. Account data and backups stay on the server; the device remains visible as disconnected / orphaned. Decide what to do with backups on the server afterwards. Existing server jobs and automations continue. Connecting another server does not migrate all your data."))
         cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
@@ -1297,14 +1338,35 @@ class ConnectionPanel(ConnectionIdentity):
         dialog.exec()
         if dialog.clickedButton() != proceed:
             return
-        self.system_access_button.setEnabled(False)
         self.disconnect_pending = dict(self.config)
+        self.start_disconnect(self.disconnect_pending)
+
+    def start_disconnect(self, config, local=False):
+        self.local_only = local
+        self.system_access_button.setEnabled(False)
         self.refresh_button.setEnabled(False)
         self.disconnect_button.setEnabled(False)
-        pending = self.disconnect_pending
-        self.worker = Worker(lambda: client.disconnect(pending), self)
+        self.worker = Worker(lambda: client.disconnect(config, local), self)
         self.worker.finished.connect(self.disconnected)
         self.worker.start()
+
+    def offer_local_disconnect(self):
+        """The server cannot confirm: this desktop can still let go, by the person's own choice."""
+        config = dict(self.config)
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle(t("Lumen · Verbindung trennen", "Lumen · Disconnect"))
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText(config["server"])
+        dialog.setInformativeText(t(
+            "Der Server hat die Trennung nicht bestätigt. Kennt er dieses Gerät noch, behält es dort seinen Zugang, bis du es unter Geräte entfernst.\n\n„Befehle auf diesem Rechner“ wird ausgeschaltet und laufende Befehle enden. Auch das KI-Modell dieses Rechners benutzt Lumen dann nicht mehr.",
+            "The server did not confirm the disconnection. If it still knows this device, the device keeps its access there until you remove it under Devices.\n\n“Commands on this computer” is turned off and running commands end. Lumen also stops using this computer’s AI model.")
+            + " " + drafts_go())
+        cancel = dialog.addButton(t("Abbrechen", "Cancel"), QMessageBox.RejectRole)
+        proceed = dialog.addButton(t("Nur auf diesem Desktop trennen", "Disconnect on this desktop only"), QMessageBox.AcceptRole)
+        dialog.setDefaultButton(cancel)
+        dialog.exec()
+        if dialog.clickedButton() == proceed:
+            self.start_disconnect(config, local=True)
 
     def disconnected(self):
         self.refresh_button.setEnabled(True)
@@ -1314,10 +1376,16 @@ class ConnectionPanel(ConnectionIdentity):
             self.status.setText(t(
                 "Keine sichere Bestätigung. Prüfe den Gerätestatus im Server; erneut trennen ist sicher. Lokale Daten wurden nicht gelöscht.",
                 "No reliable confirmation. Check the device on the server; retrying disconnect is safe. No local data was deleted."))
+            if not self.local_only:
+                self.offer_local_disconnect()
             return
         self.identity.setText(t("Verbindung getrennt", "Disconnected"))
         self.disconnect_pending = None
-        self.status.setText(t("Daten behalten. Im Server unter Einstellungen → Verbindungen und Geräte → Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Settings → Connections and devices → Devices on the server."))
+        # Without the server's answer it still counts this desktop as connected: nothing to decide about backups yet.
+        self.status.setText(
+            t("Auf diesem Desktop getrennt. Kennt der Server dieses Gerät noch, entferne es dort unter Einstellungen → Verbindungen und Geräte → Geräte.", "Disconnected on this desktop. If the server still knows this device, remove it there under Settings → Connections and devices → Devices.")
+            if self.local_only else
+            t("Daten behalten. Im Server unter Einstellungen → Verbindungen und Geräte → Geräte über die Sicherungen entscheiden.", "Data preserved. Decide what to do with backups under Settings → Connections and devices → Devices on the server."))
         self.set_connected(False)
 
     def change_system_access(self):
@@ -1412,7 +1480,7 @@ class ConnectionPanel(ConnectionIdentity):
 
         def state(row):
             if row["state"] == "waiting_approval" and "waits_for_part" in row:  # an older server says only the state
-                return t("Wartet auf Teilaufträge", "Waiting for subtasks") if row["waits_for_part"] else t("Wartet auf Erlaubnis", "Waiting for permission")
+                return t("Wartet, bis die Arbeit fertig ist", "Waiting for the work to finish") if row["waits_for_part"] else t("Wartet auf Erlaubnis", "Waiting for permission")
             if row["state"] == "queued" and row.get("engine_trace"):
                 return t("Wartet auf das Modell", "Waiting for the model")
             return states.get(row["state"], row["state"])

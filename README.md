@@ -20,6 +20,18 @@ The installer builds the native components and opens a welcome screen. Choose **
 
 **Updating to OpenCode 2.6.7 on Linux x86_64?** Install Lumen and the AI engine in Lumen Updater. Check again after updating if the engine was not listed. Conversations held with OpenCode 2.4.6 continue. Chats from before OpenCode 2 remain readable; start a new conversation to continue. [Update and sign-in instructions](INSTALL.md#ai-engine-and-personal-settings)
 
+## Connect to a Lumen Server
+
+Lumen Desktop works on its own. With a [Lumen Server](https://github.com/ativaro/lumen-server) it can also open the server’s apps and hold conversations there.
+
+1. On your server, open **Settings → Connections and devices → Devices → Add device** and create a connection request.
+2. Choose **Open in Lumen Desktop**. For another computer, copy the connection link and open it in a browser there.
+3. In the Lumen Desktop window, check the server address, account and permissions, and choose **Allow connection**.
+
+A link alone shares none of your local files. Allow the connection only if you have just created the link yourself. The link is valid for five minutes.
+
+A server without a domain of its own issues its certificate itself. An up-to-date server puts it into the connection link, and Lumen Desktop 1.2.0-280 or newer trusts it for this connection: no command is needed, and nothing changes in your system or browser. The AI engine on your computer trusts it for other addresses too while the connection exists. If the server later has another certificate, disconnect and connect again. If it cannot confirm a disconnection (gone, installed anew or another certificate), choose **Disconnect on this desktop only**. If the server still knows the device, the device keeps its access there until you remove it under **Devices**. Disconnecting deletes the unsent messages and drafts of Chat & Meet on this computer.
+
 ## Conversations and desktop search
 
 With Lumen’s shortcuts active, **Super** opens Start, **Super+Space** opens Search and **Alt+Space** opens a conversation. Search finds apps, settings, files and locations you have saved in Files. It also calculates and converts units offline. Press **Enter** on a calculation to copy its result. Open a conversation when you want an explanation or an action. Past conversations can be reopened for follow-up questions.
