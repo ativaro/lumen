@@ -13,7 +13,7 @@ import lumen_connect
 from core import size_text, valid_name
 from lumen_i18n import tr
 from lumen_jobs import Job
-from PySide6.QtCore import QMimeData, QModelIndex, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import QDateTime, QMimeData, QModelIndex, QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
@@ -241,13 +241,14 @@ class Browser(QObject):
             if query and query not in row["name"].casefold():
                 continue
             directory = kind != "file"
+            changed = QDateTime.fromString(str(row.get("updated", "")), Qt.ISODate)  # the server says UTC
             items = [
                 QStandardItem(v)
                 for v in [
                     row["name"],
                     "" if directory else size_text(row["size"]),
                     tr("Ordner") if directory else row["mime"],
-                    str(row.get("updated", ""))[:16].replace("T", " "),
+                    changed.toLocalTime().toString("dd.MM.yy HH:mm"),
                     "Lumen Drive",
                 ]
             ]
@@ -255,6 +256,7 @@ class Browser(QObject):
             items[0].setData(directory, Qt.UserRole + 3)
             items[0].setData("Lumen Drive", Qt.UserRole + 2)
             items[1].setData(row.get("size", 0), Qt.UserRole + 1)
+            items[3].setData(changed.toMSecsSinceEpoch(), Qt.UserRole + 1)
             items[0].setIcon(
                 QIcon.fromTheme("folder-cloud" if directory else "text-x-generic")
             )

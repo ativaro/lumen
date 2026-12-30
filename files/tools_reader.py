@@ -83,7 +83,7 @@ class Reader(ToolWindow):
         install_reader(self)
         self.add_button.setText(tr('Buch oder Dokument öffnen'));self.search.setPlaceholderText(tr('In meiner Bibliothek …'))
         self.sidebar.layout().insertWidget(2,button(tr('Artikel speichern'),lambda:self.safe(self.add_article),'internet-web-browser'))
-        self.page_requested=False;self.data=None;self.page_index=0;self.note_id='';self.passwords={};self.pending=[];self.restore_scroll=0;self.audio_asset='';self.pending_position={};self.ahead={};self.ahead_job=None
+        self.page_requested=False;self.data=None;self.page_index=0;self.note_id='';self.passwords={};self.pending=[];self.restore_scroll=0;self.audio_asset='';self.hint='';self.unplaced=set();self.pending_position={};self.ahead={};self.ahead_job=None
         self.title=label(tr('Deine nächste gute Lektüre'),'heading');self.content.addWidget(self.title)
         self.origin=label(tr('PDFs, EPUBs und Artikel hinzufügen. Lesestand und Gedanken bleiben lokal.'),'muted');self.content.addWidget(self.origin)
         self.page_number=QSpinBox();self.page_number.setRange(1,1);self.page_number.setAccessibleName(tr('Seite'));self.page_number.editingFinished.connect(lambda:self.goto(self.page_number.value()-1))
@@ -111,7 +111,7 @@ class Reader(ToolWindow):
         self.toc=QListWidget();self.toc.setAccessibleName(tr('Inhaltsverzeichnis'));self.toc.itemActivated.connect(lambda item:self.goto(item.data(Qt.UserRole)));self.tabs.addTab(self.toc,tr('Inhalt'))
         self.hits=QListWidget();self.hits.setAccessibleName(tr('Treffer im Buch'));self.hits.itemActivated.connect(lambda item:self.goto(item.data(Qt.UserRole)));self.tabs.addTab(self.hits,tr('Suche'))
         self.quote=label(tr('Eine Stelle markieren oder ein Lesezeichen setzen.'),'muted');rl.addWidget(self.quote)
-        self.note=QPlainTextEdit();self.note.setPlaceholderText(tr('Deine Randnotiz …'));self.note.setAccessibleName(tr('Randnotiz'));self.note.setMaximumHeight(160);self.note.setEnabled(False);self.note.textChanged.connect(self.edited);rl.addWidget(self.note)
+        self.note=QPlainTextEdit();self.note.setPlaceholderText(tr('Deine Randnotiz …'));self.note.setAccessibleName(tr('Randnotiz'));self.note.setMaximumHeight(160);self.note.setEnabled(False);self.note.textChanged.connect(self.note_edited);rl.addWidget(self.note)
         rl.addWidget(button(tr('Markierung entfernen'),lambda:self.safe(self.remove_note),'edit-delete'))
         rl.addWidget(button(tr('Als Notiz speichern …'),lambda:self.safe(self.remember),'document-save'))
         self.read_split.addWidget(self.rail);self.read_split.setSizes([720,280]);self.read_split.setStretchFactor(0,1)
@@ -126,7 +126,7 @@ class Reader(ToolWindow):
         self.player=AudioPlayer();self.content.addWidget(self.player);self.player.hide()
         self.scroll.verticalScrollBar().valueChanged.connect(self.edited);self.text.verticalScrollBar().valueChanged.connect(self.edited)
         self.body.setEnabled(False);self.refresh()
-        actions=self.menuBar().addMenu(tr('Dokument & Fundstellen'))
+        actions=self.menuBar().addMenu(tr('Dokument & Fundstellen').replace('&','&&'))
         self.document_menu=actions
         actions.addAction(tr('Original prüfen und Lesekopie aktualisieren'),lambda:self.safe(self.refresh_original))
         actions.addAction(tr('Text dieser Seite lokal erkennen'),lambda:self.safe(self.ocr_current))
@@ -166,7 +166,7 @@ class Reader(ToolWindow):
         if ok and value.strip():self.work(tr('Artikel wird als Lesekopie gespeichert …'),lambda job:reader.import_url(self.library,value,job),self.open_imported)
 
     def load(self,record):
-        self.player.stop();self.clear_audio();self.data=None;self.note_id='';self.note.clear();self.note.setEnabled(False);self.hits.clear()
+        self.player.stop();self.clear_audio();self.data=None;self.unplaced=set();self.note_id='';self.note.clear();self.note.setEnabled(False);self.hits.clear()
         self.title.setText(record['title']);self.origin.setText(record.get('source',''))
         self.page_index=record.get('page',0);self.restore_scroll=record.get('scroll',0)
         self.mode.blockSignals(True);self.mode.setCurrentIndex(record.get('view',0));self.mode.blockSignals(False);self.views.setCurrentIndex(self.mode.currentIndex())
@@ -194,7 +194,7 @@ class Reader(ToolWindow):
         if self.job:
             self.page_requested=True
             return
-        self.page_requested=False
+        self.page_requested=False;self.hint=''
         self.discuss_button.setEnabled(False)
         key=self.current;record=self.library.get(key);index=self.page_index
         self.data=None;self.canvas.pixmap=QPixmap();self.canvas.words=[];self.canvas.update();self.text.clear()
@@ -208,27 +208,31 @@ class Reader(ToolWindow):
                 updates=dict(pages=data['pages'],toc=data['toc'],locked=False,engine=reader.ENGINE)
                 if 'notes' in data:
                     if self.library.get(key).get('notes',[])!=record.get('notes',[]):raise ValueError(tr('Notizen wurden inzwischen geändert. Bitte erneut öffnen.'))
-                    updates.update(notes=data['notes'],legacy_page=record.get('page',0),position_changed=data.get('position_changed',False))
+                    updates.update(notes=data['notes'],legacy_page=record.get('page',0))
                     if data.get('position_changed'):updates.update(legacy_ocr_text=record.get('ocr_text',{}),ocr_text={})
                     self.restore_scroll=0
-                self.library.update(key,**updates);self.refresh_notes()
+                self.library.update(key,**updates)
                 self.page_number.setRange(1,data['pages']);self.page_number.setValue(self.page_index+1);self.page_count.setText(tr('von ')+str(data['pages']))
-                marks=[n for n in self.library.get(key).get('notes',[]) if n['page']==self.page_index and n.get('anchor_status')!='unresolved']
-                self.canvas.load(data,marks,self.effective_zoom())
-                self.discuss_button.setEnabled(True)
                 ocr=self.library.get(key).get('ocr_text',{}).get(str(self.page_index))
                 if ocr:data['text']=ocr
+                marks=reader.placed(data,[n for n in self.library.get(key).get('notes',[]) if n['page']==self.page_index and n.get('anchor_status')!='unresolved'])
+                # Marks this page cannot draw are named in the list; the stored notes stay as they are.
+                self.unplaced-={m['id'] for m in marks};self.unplaced|={m['id'] for m in marks if m.get('anchor_status')=='unresolved'};self.refresh_notes()
+                self.canvas.load(data,marks,self.effective_zoom())
+                self.discuss_button.setEnabled(True)
                 self.text.setPlainText(data['text']);self.highlight_text(marks)
                 self.toc.clear()
                 for level,title,page in data['toc']:
                     item=QListWidgetItem('  '*(min(level,8)-1)+title);item.setData(Qt.UserRole,max(0,page-1));self.toc.addItem(item)
                 self.status.setText(tr('Seite ')+str(self.page_index+1)+' · '+(tr('Text auswählen, um zu markieren oder vorzulesen') if data['text'].strip() else tr('Bildseite ohne Textschicht')))
             finally:self.loading=False
-            if self.library.get(key).get('position_changed') or any(n.get('anchor_status')=='unresolved' for n in self.library.get(key).get('notes',[])):
+            # Said when the text is laid out anew, and on a page holding a note that found no place.
+            if data.get('position_changed') or any(n.get('anchor_status')=='unresolved' for n in [*(n for n in self.library.get(key).get('notes',[]) if n['page']==self.page_index),*marks]):
                 self.status.setText(tr('Neuer Textumbruch: bisherige Stellen bitte prüfen. Nicht eindeutig zugeordnete Notizen bleiben erhalten.'))
             position=self.pending_position;self.pending_position={}
             if ('start' in position or position.get('part','').startswith('words:')) and position.get('engine')!=reader.ENGINE:
                 self.status.setText(tr('Älterer Stellenverweis: Die Seite ist geöffnet; die genaue Textstelle bitte neu auswählen.'));position={}
+            self.hint=self.status.text()
             if 'start' in position:
                 from interop_open import focus_text
                 self.mode.setCurrentIndex(1);self.safe(focus_text,self.text,position)
@@ -324,7 +328,18 @@ class Reader(ToolWindow):
             if note['id']==self.note_id:note['note']=self.note.toPlainText()[:20000]
         view=self.scroll if self.mode.currentIndex()==0 else self.text
         self.library.update(self.current,page=self.page_index,scroll=view.verticalScrollBar().value(),zoom=self.zoom.currentData(),view=self.mode.currentIndex(),notes=notes)
-        if not self.job:self.status.setText(tr('Lesestand und Notizen lokal gespeichert.'))
+        if not self.job and not self.showing_hint():self.status.setText(tr('Lesestand und Notizen lokal gespeichert.'))
+
+    def showing_hint(self):return bool(self.hint) and self.status.text()==self.hint
+
+    def edited(self):
+        # Scrolling, zooming or changing the view saves quietly: what this page had to say stays.
+        if not self.showing_hint():super().edited()
+        elif not self.loading:self.save_timer.start()
+
+    def note_edited(self):
+        if not self.loading:self.hint=''
+        self.edited()
 
     def selection(self):
         if self.mode.currentIndex()==0:return self.canvas.text(),self.canvas.selected(),[]
@@ -335,12 +350,12 @@ class Reader(ToolWindow):
         self.save();text,words,selection=self.selection() if selected else ('',[],[])
         if selected and not text.strip():raise ValueError(tr('Zuerst Text auf der Seite oder in der Textansicht auswählen.'))
         note=reader.add_note(self.library,self.current,self.page_index,text,words,selection);self.refresh_notes(note['id'])
-        self.canvas.marks=[n for n in self.library.get(self.current)['notes'] if n['page']==self.page_index];self.canvas.update();self.highlight_text(self.canvas.marks)
+        self.canvas.marks=reader.placed(self.data,[n for n in self.library.get(self.current)['notes'] if n['page']==self.page_index]);self.canvas.update();self.highlight_text(self.canvas.marks)
 
     def refresh_notes(self,selected=''):
         self.notes.blockSignals(True);self.notes.clear();current=None
         for note in self.library.get(self.current).get('notes',[]):
-            item=QListWidgetItem(tr('S. ')+str(note['page']+1)+' · '+((tr('Zuordnung prüfen · ') if note.get('anchor_status')=='unresolved' else '')+(note['text'] or tr('Lesezeichen')))[:90]);item.setData(Qt.UserRole,note);self.notes.addItem(item)
+            item=QListWidgetItem(tr('S. ')+str(note['page']+1)+' · '+((tr('Zuordnung prüfen · ') if note.get('anchor_status')=='unresolved' or note['id'] in self.unplaced else '')+(note['text'] or tr('Lesezeichen')))[:90]);item.setData(Qt.UserRole,note);self.notes.addItem(item)
             if note['id']==(selected or self.note_id):current=item
         self.notes.setCurrentItem(current);self.notes.blockSignals(False)
         if selected and current:self.select_note(current,None)

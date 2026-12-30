@@ -10,6 +10,7 @@ from shiboken6 import isValid
 from tools_ui import Job, button, label, row
 from desktop_design import ask_permission
 from lumen_i18n import tr
+from datetime import datetime
 import hashlib
 from sync_identity import scope as stable_scope
 import lumen_connect
@@ -142,7 +143,7 @@ class ServerDevices(RemotePage):
     def loaded(self,value):
         me,rows=value;self.caps=me['capabilities']
         if self.receipt and self.receipt[0]!=self.account:self.receipt=None;self.pending=None;self.progress.clear();self.progress_title.clear()
-        fill(self.devices,rows,lambda d:d['name']+'\n'+tr('Zuletzt verbunden: ')+str(d.get('last_seen') or tr('Noch nicht')))
+        fill(self.devices,rows,lambda d:d['name']+'\n'+tr('Zuletzt verbunden: ')+(datetime.fromisoformat(d['last_seen']).astimezone().strftime('%d.%m.%Y %H:%M') if d.get('last_seen') else tr('Noch nicht')))
         self.device_changed()
 
     def device_changed(self):

@@ -126,10 +126,10 @@ try:
         evaluate(layout);evaluate(setup+"\nactivateLumenNotificationHost();");first_panels=json.loads(evaluate(panel_snapshot))
         evaluate(layout);second_panels=json.loads(evaluate(panel_snapshot))
         assert first_panels==second_panels,(first_panels,second_panels)
-        assert all(row in second_panels for row in original if row['location']=='bottom')
+        assert not {row['id'] for row in original}&{row['id'] for row in second_panels},(original,second_panels)
         for screen in (0,1):
             assert any(row['screen']==screen and row['location']=='bottom' and 'org.kde.plasma.icontasks' in row['widgets'] for row in second_panels),second_panels
-        (root/'layout.json').write_text(json.dumps(dict(idempotent=True,original_panels_preserved=True,panels=second_panels)))
+        (root/'layout.json').write_text(json.dumps(dict(idempotent=True,original_panels_replaced=True,panels=second_panels)))
         def popups_on_desktop():
             probe=root/'popups.js';answer=root/'kwin-geometry.json';answer.unlink(missing_ok=True)
             probe.write_text('callDBus("org.lumen.MenuTestA","/Control","","record",JSON.stringify(workspace.windowList().filter(w=>w.caption==="Lumen Notification").map(w=>({output:w.output.name,x:w.frameGeometry.x,y:w.frameGeometry.y,width:w.frameGeometry.width,height:w.frameGeometry.height}))));')

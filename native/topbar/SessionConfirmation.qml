@@ -13,6 +13,7 @@ ColumnLayout {
     property double check: 0
     property bool confirming: false
     property bool systemOptions: false
+    property bool open: true  // false once the menu closes: nothing is asked of the session then
     readonly property bool allowed: action === "logout" ? session.canLogout
         : action === "reboot" ? session.canReboot : action === "shutdown" && session.canShutdown
     visible: action !== ""
@@ -47,9 +48,10 @@ ColumnLayout {
         }
     }
     function submit(mode) {
-        if (!visible || !allowed) return
+        if (!open || !visible || !allowed) return
         const selected = action
-        reset()
+        // No reset() here: the question stays until the menu is gone, or the start menu flashes back behind it.
+        // Every opening resets (StartMenu.reset).
         if (selected === "reboot") session.requestReboot(mode)
         else if (selected === "shutdown") session.requestShutdown(mode)
         else if (selected === "logout") session.requestLogout(mode)

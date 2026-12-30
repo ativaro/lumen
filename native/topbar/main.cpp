@@ -79,7 +79,9 @@ int main(int argc,char **argv){
         window->setPosition(screen->geometry().topLeft());
         // QML derives the panel height from the logical width of this output.
         window->setWidth(screen->geometry().width());
-        auto layer=LayerShellQt::Window::get(window);layer->setScreen(screen);layer->setScope("lumen-topbar");
+        auto layer=LayerShellQt::Window::get(window);layer->setScreen(screen);
+        // KWin reads the window type from the scope. A dock is left alone by the window keys; any other type is closed by Alt+F4.
+        layer->setScope("dock");
         layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)|LayerShellQt::Window::AnchorLeft|LayerShellQt::Window::AnchorRight);
         layer->setLayer(LayerShellQt::Window::LayerTop);layer->setExclusiveZone(window->property("barSize").toInt());
         layer->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityOnDemand);layer->setActivateOnShow(false);

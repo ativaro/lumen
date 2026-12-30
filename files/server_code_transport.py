@@ -27,14 +27,14 @@ HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
 
 def git_remote(remote):
     if not isinstance(remote, str) or not remote or any(ord(c)<32 for c in remote) or remote.startswith('-'):
-        raise ValueError('Bitte eine gültige Git-Adresse angeben.')
+        raise ValueError(tr('Bitte eine gültige Git-Adresse angeben.'))
     url = urlsplit(remote)
     network = url.scheme in ('https','http','ssh','git') and url.hostname
     scp = '://' not in remote and '::' not in remote and re.fullmatch(r'(?:[^/\s:@]+@)?[^/\s:]+:.+', remote)
     if not network and not scp:
-        raise ValueError('Für lokale Projekte „Ordner öffnen“ verwenden; zum Klonen eine Git-Netzwerkadresse angeben.')
+        raise ValueError(tr('Für lokale Projekte „Ordner öffnen“ verwenden; zum Klonen eine Git-Netzwerkadresse angeben.'))
     if url.password or any(name.lower() in ('access_token','token','password','api_key','key') for name,_ in parse_qsl(url.query)):
-        raise ValueError('Zugangsdaten gehören in deine Git-Anmeldung, nicht in die Git-Adresse.')
+        raise ValueError(tr('Zugangsdaten gehören in deine Git-Anmeldung, nicht in die Git-Adresse.'))
     return remote
 
 
@@ -43,6 +43,7 @@ def clone_git(remote, target, check):
     remote = git_remote(remote)
     environment = {key:value for key,value in os.environ.items() if not key.startswith('GIT_TRACE') and key!='GIT_CURL_VERBOSE'}
     environment['GIT_TERMINAL_PROMPT'] = '0'
+    environment['LC_ALL'] = 'C'  # what Git prints chooses the sentence below
     with tempfile.TemporaryFile() as log:
         check()
         process = subprocess.Popen(['git','-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',
@@ -54,15 +55,15 @@ def clone_git(remote, target, check):
             check()
             if process.returncode:
                 log.seek(0); error = log.read().decode(errors='replace').lower()
-                messages = [('permission denied','Die SSH-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.'),
-                            ('authentication failed','Die Git-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.'),
-                            ('could not read username','Bitte die Git-Anmeldung auf deinem Desktop einrichten und erneut klonen.'),
-                            ('certificate','Das Git-Zertifikat wird auf deinem Desktop nicht vertraut.'),
-                            ('host key verification','Der SSH-Hostschlüssel ist auf deinem Desktop nicht bestätigt.'),
-                            ('not found','Das Repository wurde nicht gefunden oder ist für deine Anmeldung nicht freigegeben.'),
-                            ('resolve','Der Git-Server konnte nicht aufgelöst werden.')]
-                raise ValueError(next((message for needle,message in messages if needle in error),
-                                     'Git-Klonen fehlgeschlagen (Exitcode '+str(process.returncode)+'). Bitte Adresse und Desktop-Git-Anmeldung prüfen.'))
+                messages = [('permission denied', tr('Die SSH-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.')),
+                            ('authentication failed', tr('Die Git-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.')),
+                            ('could not read username', tr('Bitte die Git-Anmeldung auf deinem Desktop einrichten und erneut klonen.')),
+                            ('certificate', tr('Dem Git-Zertifikat wird auf deinem Desktop nicht vertraut.')),
+                            ('host key verification', tr('Der SSH-Hostschlüssel ist auf deinem Desktop nicht bestätigt.')),
+                            ('not found', tr('Das Repository wurde nicht gefunden oder ist für deine Anmeldung nicht freigegeben.')),
+                            ('resolve', tr('Der Git-Server konnte nicht aufgelöst werden.'))]
+                raise ValueError(next((message for needle, message in messages if needle in error),
+                                      tr('Git-Klonen fehlgeschlagen (Exitcode {0}). Bitte Adresse und Desktop-Git-Anmeldung prüfen.', process.returncode)))
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -85,7 +86,7 @@ def folder_archive(folder, check):
     def checked():
         check()
         if cancelled.is_set():
-            raise InterruptedError('Ordnerimport abgebrochen.')
+            raise InterruptedError(tr('Ordnerimport abgebrochen.'))
     def put(value):
         while True:
             checked()
@@ -115,7 +116,7 @@ def folder_archive(folder, check):
                     try:
                         opened = os.fstat(child)
                         if (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev):
-                            raise ValueError('Ein Ordner wurde während des Imports ersetzt: ' + relative)
+                            raise ValueError(tr('Ein Ordner wurde während des Imports ersetzt: {0}', relative))
                         item.type = tarfile.DIRTYPE
                         archive.addfile(item)
                         walk(archive, child, relative + '/')
@@ -126,14 +127,14 @@ def folder_archive(folder, check):
                     with os.fdopen(child, 'rb') as source:
                         opened = os.fstat(source.fileno())
                         if not stat.S_ISREG(opened.st_mode) or (opened.st_ino, opened.st_dev) != (info.st_ino, info.st_dev):
-                            raise ValueError('Eine Datei wurde während des Imports ersetzt: ' + relative)
+                            raise ValueError(tr('Eine Datei wurde während des Imports ersetzt: {0}', relative))
                         item.size = opened.st_size
                         archive.addfile(item, source)
                         after = os.fstat(source.fileno())
                         if (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns):
-                            raise ValueError('Eine Datei wurde während des Imports geändert: ' + relative)
+                            raise ValueError(tr('Eine Datei wurde während des Imports geändert: {0}', relative))
                 else:
-                    raise ValueError('Diese Datei ist kein importierbarer Projektinhalt: ' + relative)
+                    raise ValueError(tr('Diese Datei ist kein importierbarer Projektinhalt: {0}', relative))
         try:
             root = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
@@ -192,7 +193,7 @@ class Preview:
                             if not data: raise EOFError()
                             size -= len(data)
                             yield data
-                        if self.rfile.readline(3) != b'\r\n': raise ValueError('Ungültige Übertragung.')
+                        if self.rfile.readline(3) != b'\r\n': raise ValueError(tr('Ungültige Übertragung.'))
                 else:
                     size = int(self.headers.get('Content-Length', 0))
                     while size:

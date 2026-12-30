@@ -17,6 +17,7 @@ from test_settings_navigation import SettingsFixture, clipped_texts
 
 
 PANORAMA_THEMES = ('glass', 'graphite', 'atelier', 'midnight')
+READ_CONFIG = gui.client.read_config
 
 
 DEVICE = 'aaaaaaaa-1111-2222-3333-444444444444'
@@ -181,6 +182,38 @@ class ConnectionPaths(SettingsFixture):
         self.assertFalse(view.programs.isEnabled())
         self.assertFalse(view.computer.isEnabled())
         self.assertTrue(all(not label.text() for label in view.sections.values()))
+
+    def test_an_unreadable_connection_is_named_and_set_aside_only_on_her_click(self):
+        root = Path(self.tmp.name) / 'pairing'
+        root.mkdir()
+        broken = root / 'connection.json'
+        broken.write_bytes(b'{"server": \xff')
+        answers = {'pairing.read': {'failed': 'unusable'}, 'kept.forget': {'ok': True}, 'launcher.count': {}}
+        with patch.object(gui.client, 'ROOT', root), patch.object(gui.client, 'CONFIG', broken), \
+                patch.object(gui.client, 'DEFAULT_CONFIG', broken), \
+                patch.object(gui.client.lumen_service, 'ask', side_effect=lambda request, **_: answers[request['op']]), \
+                patch.object(gui.client, 'stop_computer') as stop:
+            self.read.side_effect = READ_CONFIG
+            d = self.dialog
+            d.open_page(d.server_page)
+            view = d.connection
+            settle(view)
+            self.assertIn('nicht lesen', view.status.text())
+            self.assertIn('Verbindung trennen', view.identity.text())
+            self.assertTrue(view.disconnect_button.isEnabled())
+            for proceed, moved in ((False, False), (True, True)):
+                def answer(box):
+                    wanted = QMessageBox.AcceptRole if proceed else QMessageBox.RejectRole
+                    next(b for b in box.buttons() if box.buttonRole(b) == wanted).click()
+                with patch.object(QMessageBox, 'exec', answer):
+                    view.disconnect_button.click()
+                settle(view)
+                QApplication.processEvents()
+                self.assertEqual(broken.exists(), not moved)
+            self.assertEqual((root / 'unreadable-connection.json').read_bytes(), b'{"server": \xff')
+            stop.assert_called_once_with()
+            self.assertEqual(view.identity.text(), 'Verbindung getrennt')
+            self.assertFalse(view.disconnect_button.isEnabled())
 
     def test_offline_local_opt_out_and_missing_dialog(self):
         with tempfile.TemporaryDirectory() as path, patch.object(gui, 'desktop_files', Path(path)):

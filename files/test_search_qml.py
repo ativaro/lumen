@@ -191,6 +191,26 @@ finally:
  c.shutdown();w.hide();engine.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
 ''')
 
+    def test_the_conversation_options_button_shows_its_dots(self):
+        self.run_qt6('''
+from PySide6.QtCore import QEvent,QCoreApplication
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import create_window
+app=QGuiApplication([]);app.setQuitOnLastWindowClosed(False)
+c=SearchController('/profile/search-dots',applications=[]);engine,w=create_window(app,c)
+try:
+ w.resize(960,640);w.show();c.show_conversation();QTest.qWait(80)
+ button=w.findChild(QQuickItem,'conversationOptionsButton');assert button.isVisible()
+ content=button.property('contentItem')
+ # A text wider than the button leaves for it is cut to an ellipsis, and where even that does not fit nothing is drawn.
+ assert content.property('implicitWidth')<=content.property('width'),(content.property('implicitWidth'),content.property('width'))
+finally:
+ c.shutdown();w.hide();engine.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+''')
+
     def test_user_turn_starts_visible_without_following_stream(self):
         self.run_qt6("""
 import tempfile
@@ -300,6 +320,69 @@ with tempfile.TemporaryDirectory() as tmp:
    c.open_voice_setup()
    assert launch.call_args.args[0][-1]=='--speech'
  finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
+''')
+
+    def test_checked_and_marked_controls_take_their_colours_from_lumen(self):
+        # The style's own bright text, light and window colour met Lumen's surfaces: white on white.
+        self.run_qt6('''
+import tempfile
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QGuiApplication, QColor
+from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuickControls2 import QQuickStyle
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import create_window
+from test_rich_results import sample, message
+from rich_result import present
+app = QGuiApplication([])
+QQuickStyle.setStyle('Basic')
+def walk(item):
+    yield item
+    for child in item.childItems(): yield from walk(child)
+def check(item, part, expected, what):
+    found = item.property(part).property('color').name()
+    assert found == QColor(expected).name(), (c.theme['name'], what, found, expected)
+def light(colour):
+    part = lambda v: v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4
+    return .2126*part(colour.redF()) + .7152*part(colour.greenF()) + .0722*part(colour.blueF())
+def readable(box):
+    # The entry under the keyboard: whatever the style draws it with, its words stand out from its ground.
+    box.forceActiveFocus(); QTest.keyClick(w, Qt.Key_Space); QTest.qWait(150)
+    entry = next(i for i in walk(w.contentItem()) if i.metaObject().className().startswith('ItemDelegate')
+                 and i.isVisible() and i.property('highlighted') and i.property('text') == box.property('currentText'))
+    low, high = sorted(light(entry.property(part).property('color')) for part in ('contentItem', 'background'))
+    assert (high+.05)/(low+.05) >= 4.5, (c.theme['name'], entry.property('text'), (high+.05)/(low+.05))
+    QTest.keyClick(w, Qt.Key_Escape); QTest.qWait(150)
+with tempfile.TemporaryDirectory() as root:
+    c = SearchController(root, applications=[])
+    engine, w = create_window(app, c)
+    try:
+        w.show(); w.requestActivate(); QTest.qWait(80)
+        composer = w.findChild(QQuickItem, 'composer')
+        for theme in ('glass', 'graphite', 'atelier', 'midnight'):
+            c.settings.setValue('appearance', theme); c.settings.sync(); c.reload_settings(); QTest.qWait(40)
+            tab = next(i for i in walk(w.contentItem()) if i.property('checked') is True and i.property('text'))
+            check(tab, 'contentItem', c.theme['text'], 'chosen tab')
+            point = composer.mapToScene(QPointF(30, composer.height()/2)).toPoint()
+            QTest.mouseClick(w, Qt.RightButton, Qt.NoModifier, point); QTest.qWait(150)
+            menu = next(i for i in walk(w.contentItem()) if 'PopupItem' in i.metaObject().className() and i.isVisible())
+            check(menu, 'background', c.theme['base'], 'menu')
+            entry = next(i for i in walk(menu) if i.metaObject().className().startswith('MenuItem'))
+            entry.setProperty('highlighted', True); QTest.qWait(20)
+            check(entry, 'background', c.theme['hover'], 'marked menu entry')
+            QTest.keyClick(w, Qt.Key_Escape); QTest.qWait(150)
+        # Lists: a choice in an answer, and the view list that replaces the tabs when the header is too narrow.
+        c.show_conversation(); w.setProperty('minimumWidth', 300); w.setWidth(420)
+        for theme in ('glass', 'graphite', 'atelier', 'midnight'):
+            c.settings.setValue('appearance', theme); c.settings.sync(); c.reload_settings()
+            c.backend.messagesChanged.emit(message(present(sample()))); QTest.qWait(150)
+            boxes = {i.property('currentText'): i for i in walk(w.contentItem())
+                     if i.metaObject().className().startswith('ComboBox') and i.isVisible()}
+            assert {'WebP', 'Overview'} <= set(boxes), (theme, sorted(boxes))
+            for shown in ('WebP', 'Overview'): readable(boxes[shown])
+    finally:
+        c.shutdown(); w.hide(); engine.deleteLater(); QTest.qWait(10)
 ''')
 
     def run_qt6(self, script, timeout=25):

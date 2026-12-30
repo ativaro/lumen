@@ -9,7 +9,274 @@ from content_search import scan
 from lumen_ocr import save_cache, stamp
 
 
+def pdf_reading_cases():
+    """The same page layers for the desktop CLI and the server's isolated block reader."""
+    from test_pdf_fixtures import Name, add_image, document
+    image = Image.new('RGB', (1400, 300), 'white')
+    ImageDraw.Draw(image).multiline_text((65, 65), 'Arbeitsvertrag\nMonatsgehalt betraegt 4200 Euro',
+                                        fill='black', font=ImageFont.truetype('/usr/share/fonts/TTF/DejaVuSans.ttf', 48))
+    for case, header, picture, kind in [
+        ('printed', 'An ordinary page with printed words.', None, None),
+        ('scan', '', 'full', None),
+        ('inset', '', 'partial', None),
+        ('contract', '', 'partial', 'Sig'),
+        ('header', 'Seite 1', 'partial', 'Btn'),
+        ('signed', '', 'full', 'Sig'),
+        ('button', '', 'full', 'Btn'),
+        ('field', '', None, 'Tx'),
+        ('application', 'Full name', None, 'Tx'),
+        ('choice', 'Member', None, 'Ch'),
+    ]:
+        writer = document([header], size=(700, 420), position=(40, 45))
+        page = writer.objects[writer.page_refs[0].number - 1]
+        if picture:
+            if picture == 'full':
+                paper = Image.new('RGB', (1400, 840), 'white')
+                paper.paste(image, (0, 120))
+                add_image(writer, page, paper.tobytes(), 1400, 840, (0, 0, 700, 420))
+            else:
+                add_image(writer, page, image.tobytes(), 1400, 300, (0, 60, 700, 210))
+        expected = []
+        if kind:
+            label, value = {'Sig': ('Signature1', None), 'Btn': ('Copy', Name('Off')),
+                            'Tx': ('Applicant', 'Sommerfeld'), 'Ch': ('Group', 'Nord')}[kind]
+            ink = ''
+            flags = 0
+            if case == 'signed':
+                ink = 'Digital signiert von Hans Meier) Tj 0 -36 Td (Datum: 03.04.2026'
+                value = dict(Type=Name('Sig'))
+                expected.extend(['Hans Meier', '03.04.2026'])
+            elif case == 'button':
+                ink, flags = 'Print invoice', 65536
+                expected.append(ink)
+            elif kind in ('Tx', 'Ch'):
+                ink = value
+                expected.append(value)
+            look = writer.stream(f'BT /F1 21 Tf 8 70 Td ({ink}) Tj ET'.encode(), Subtype=Name('Form'),
+                                 BBox=[0, 0, 600, 110], Resources=dict(Font=page['Resources']['Font']))
+            note = writer.add(dict(Subtype=Name('Widget'), FT=Name(kind), Ff=flags, T=label, TU=label,
+                                   Rect=[40, 20, 640, 130], V=value, AP=dict(N=look)))
+            page['Annots'] = [note]
+            writer.objects[0]['AcroForm'] = dict(Fields=[note])
+        if picture and not header:
+            expected.extend(['Arbeitsvertrag', '4200 Euro'])
+        elif header:
+            expected.append(header)
+        yield case, writer.bytes(), expected
+
+
+def read_layers(binary, path, folder):
+    import json
+    import subprocess
+    with path.open('rb') as source:
+        output = subprocess.check_output([binary, 'blocks', 'pdf', folder], stdin=source, timeout=120,
+                                         env=dict(os.environ, LUMEN_OCR_LANGUAGES='eng'))
+    block = json.loads(output.splitlines()[1])
+    plain = subprocess.check_output([binary, 'pdf-cli', 'text', path], timeout=120).decode()
+    return block.get('text', ''), plain
+
+
 class OCRTest(unittest.TestCase):
+    def test_ocr_retry_reports_the_import_limit(self):
+        from lumen_jobs import Job
+        from test_pdf_fixtures import document
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            path = Path(tmp) / 'mixed.pdf'
+            printed = 'Monthly expenses in the application'
+            document([printed, '']).save(path)
+            save_cache(path, stamp(path.stat()), ocr=printed + '\f' + 'S' * 119990)
+            with self.assertRaisesRegex(ValueError, r'120[.,]000'):
+                document_text(path, Job(lambda _: None))
+
+    def test_form_feeds_from_recognition_do_not_shift_later_pages(self):
+        from lumen_ocr import visual_content
+        from test_pdf_fixtures import document
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            path = Path(tmp) / 'mixed.pdf'
+            document(['', 'Printed page with enough text', '']).save(path)
+            with patch('lumen_ocr.image_text', side_effect=['First\f', 'Last\f']):
+                text, _, _ = visual_content(path, ocr=True)
+            self.assertEqual(text.split('\f'), ['First', 'Printed page with enough text', 'Last'])
+
+    def test_only_recognition_takes_a_filled_form_over_the_import_limit(self):
+        import json
+        from lumen_jobs import Job
+        from test_pdf_fixtures import Name, core, document
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                'LUMEN_DATA': tmp + '/state', 'PATH': tmp + os.pathsep + os.environ['PATH']}):
+            # Exercise the real import and cache, with 2,500 recognised characters per scan.
+            reader = Path(tmp) / 'tesseract'
+            reader.write_text('#!/bin/sh\nif [ "$1" = --list-langs ]; then echo eng; exit; fi\n'
+                              'echo scan >> "$0.calls"\nprintf "scan%02496d" 0\n')
+            reader.chmod(0o700)
+            path = Path(tmp) / 'claims.pdf'
+            writer = document([f'Printed monthly claim {n}' for n in range(18)] + [''] * 13)
+            for ref in writer.page_refs[:18]:
+                page = writer.objects[ref.number - 1]
+                page['Annots'] = [writer.add(dict(Subtype=Name('Widget'), FT=Name('Tx'), T=f'f{i}',
+                                                  Rect=[50, y, 500, y+14], V='A' * 140))
+                                  for i, y in enumerate(range(20, 740, 20))]
+            writer.save(path)
+            plan = json.loads(core('pdf-cli', 'text', path, '--characters', 120000, '--ocr-plan'))
+            self.assertEqual(len(plan['keep']), 18)
+            self.assertEqual(len(plan['ocr']), 13)
+            self.assertLess(len(plan['text']), 120000)
+            self.assertGreater(len(plan['text']) + 13 * 2500, 120000)
+            result = document_text(path, Job(lambda _: None))
+            self.assertEqual(result.count('Printed monthly claim'), 18)
+            self.assertEqual(result.count('scan000'), 13)
+            self.assertNotIn('AAAA', result)
+            self.assertTrue(result.endswith('Form fields omitted because the document is too long.'))
+            self.assertEqual(Path(tmp, 'tesseract.calls').read_text().splitlines(), ['scan'] * 13)
+
+    def test_recognised_text_can_fill_the_entire_import_limit(self):
+        from lumen_jobs import Job
+        from test_pdf_fixtures import Name, document
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            path = Path(tmp) / 'scan.pdf'
+            writer = document([''])
+            writer.objects[writer.page_refs[0].number - 1]['Annots'] = [writer.add(dict(
+                Subtype=Name('Widget'), FT=Name('Tx'), T='Name', Rect=[10, 100, 500, 140], V='Eva'))]
+            writer.save(path)
+            save_cache(path, stamp(path.stat()), ocr='C' * 120000)
+            self.assertEqual(document_text(path, Job(lambda _: None)), 'C' * 120000)
+            save_cache(path, stamp(path.stat()), ocr='C' * 120001)
+            with self.assertRaisesRegex(ValueError, '120'):
+                document_text(path, Job(lambda _: None))
+
+    def test_import_keeps_the_printed_pages_when_form_entries_exceed_the_limit(self):
+        import json
+        from lumen_jobs import Job
+        from test_pdf_fixtures import Name, core, document
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'claims.pdf'
+            pages = [f'Claim {n} ' + 'C' * 1547 for n in range(40)]
+            writer = document(pages)
+            for ref in writer.page_refs:
+                writer.objects[ref.number - 1]['Annots'] = [writer.add(dict(
+                    Subtype=Name('Widget'), FT=Name('Tx'), Rect=[10, 100, 500, 140], V='A' * 1500))]
+            writer.save(path)
+            normal = core('pdf-cli', 'text', path).decode()
+            printed = ''.join(page + '\f' for page in pages)
+            self.assertGreater(len(normal), 120000)
+            self.assertEqual(len(printed), 62270)
+            limited = core('pdf-cli', 'text', path, '--characters', 120000).decode()
+            self.assertEqual(limited, printed[:-1] + '\n\nForm fields omitted because the document is too long.\f')
+            plan = json.loads(core('pdf-cli', 'text', path, '--characters', 120000, '--ocr-plan'))
+            self.assertEqual((plan['text'], plan['keep'], plan['pages']), (limited, [], 40))
+            self.assertEqual(document_text(path, Job(lambda _: None)), limited.strip())
+            with self.assertRaises(ValueError):
+                core('pdf-cli', 'text', path, '--characters', len(printed)-1)
+
+    def test_recognition_preserves_the_import_plan_on_fresh_and_cached_pages(self):
+        from lumen_jobs import Job
+        from test_pdf_fixtures import Name, document
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            path = Path(tmp) / 'mixed.pdf'
+            writer = document(['Monthly expenses in the application', ''])
+            first = writer.objects[writer.page_refs[0].number - 1]
+            first['Annots'] = [writer.add(dict(Subtype=Name('Widget'), FT=Name('Tx'),
+                                               Rect=[10, 100, 100, 120], V='A' * 120000))]
+            writer.save(path)
+            for step in ('fresh', 'cached'):
+                with self.subTest(step=step):
+                    value = document_text(path, Job(lambda _: None))
+                    self.assertEqual(value, 'Monthly expenses in the application\fForm fields omitted because the document is too long.')
+
+    def test_scanned_label_and_filled_in_name_are_recognised_on_the_same_line(self):
+        from lumen_office import program
+        from test_pdf_fixtures import Name, add_image, document
+        writer = document(size=(700, 300))
+        page = writer.objects[writer.page_refs[0].number - 1]
+        scan = Image.new('RGB', (1400, 600), 'white')
+        font = ImageFont.truetype('/usr/share/fonts/TTF/DejaVuSans.ttf', 44)
+        ImageDraw.Draw(scan).text((40, 200), 'Name of applicant:', fill='black', font=font, anchor='ls')
+        add_image(writer, page, scan.tobytes(), 1400, 600, (0, 0, 700, 300))
+        look = writer.stream(b'BT /F1 22 Tf 0 10 Td (Erika Sommerfeld) Tj ET', Subtype=Name('Form'),
+                             BBox=[0, 0, 300, 40], Resources=dict(Font=page['Resources']['Font']))
+        page['Annots'] = [writer.add(dict(Subtype=Name('Widget'), FT=Name('Tx'), T='f1_07',
+                                          Rect=[235, 190, 535, 230], V='Erika Sommerfeld', AP=dict(N=look)))]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'application.pdf'
+            writer.save(path)
+            block, _ = read_layers(program(), path, tmp)
+            self.assertIn('Name of applicant: Erika Sommerfeld', block)
+            self.assertIn('[f1_07: Erika Sommerfeld]', block)
+
+    def test_short_printed_header_occurs_once_before_the_form_in_search_and_import(self):
+        from lumen_jobs import Job
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            root = Path(tmp) / 'documents'
+            root.mkdir()
+            path = root / 'form.pdf'
+            path.write_bytes(next(data for case, data, _ in pdf_reading_cases() if case == 'header'))
+            with patch('lumen_ocr.image_text', return_value='Seite 1\n\nArbeitsvertrag\n') as read:
+                for step in ('fresh', 'cached'):
+                    with self.subTest(step=step):
+                        hits = [e for e in scan(root, [['arbeitsvertrag']], ocr=True) if e['type'] == 'hit']
+                        self.assertEqual(hits[0]['snippet'].split('Form fields')[0].strip(), 'Seite 1\n\nArbeitsvertrag')
+                read.assert_called_once()
+            content = document_text(path, Job(lambda _: None))
+            self.assertEqual(content.split('Form fields')[0].strip(), 'Seite 1\n\nArbeitsvertrag')
+            self.assertIn('[Copy: [ ]]', content)
+
+    def test_scan_and_signature_text_remains_readable_alongside_form_fields(self):
+        from lumen_office import program
+        with tempfile.TemporaryDirectory() as tmp:
+            for case, data, expected in pdf_reading_cases():
+                with self.subTest(case=case):
+                    path = Path(tmp) / (case + '.pdf')
+                    path.write_bytes(data)
+                    block, plain = read_layers(program(), path, tmp)
+                    for phrase in expected:
+                        self.assertIn(phrase, block)
+                    if case in ('field', 'application', 'choice'):
+                        self.assertIn(expected[0], plain)
+
+    def test_scan_under_a_form_is_read_once_without_the_password_appearance(self):
+        from lumen_jobs import Job
+        from test_pdf_fixtures import Writer, Name, add_image, core
+        from tools_data import document_text
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
+            root = Path(tmp) / 'documents'
+            root.mkdir()
+            path = root / 'form.pdf'
+            writer = Writer()
+            page = writer.add_page(100, 100)
+            add_image(writer, page, b'\xff\xff\xff', 1, 1, (0, 0, 100, 100))
+            look = writer.stream(b'0 g 0 0 20 10 re f', Subtype=Name('Form'), BBox=[0, 0, 20, 10])
+            blank = writer.stream(b'q Q', Subtype=Name('Form'), BBox=[0, 0, 20, 10])
+            def field(name, value, **attrs):
+                return writer.add(dict(Subtype=Name('Widget'), FT=Name('Tx'), T=name, V=value,
+                                       Rect=[10, 10, 30, 20], **attrs))
+            page['Annots'] = [field('Name', 'Sommerfeld', AP=dict(N=blank)), field('Password', 'hidden', Ff=8192, AP=dict(N=look))]
+            writer.add_page(100, 100)['Annots'] = [field('Code', 'ABC')]
+            writer.save(path)
+            preview = Path(tmp) / 'preview.png'
+            core('pdf-cli', 'render', path, '--output', preview)
+            with Image.open(preview) as picture:
+                self.assertEqual(picture.convert('L').getextrema(), (0, 255))
+            def recognise(image, _):
+                with Image.open(image) as picture:
+                    self.assertEqual(picture.convert('L').getextrema(), (255, 255))
+                return 'Scanned application' if read.call_count == 1 else ''
+            with patch('lumen_ocr.image_text', side_effect=recognise) as read:
+                for _ in range(2):
+                    hits = [e for e in scan(root, [['scanned'], ['sommerfeld']], ocr=True) if e['type'] == 'hit']
+                    self.assertEqual([hit['page'] for hit in hits], [1])
+                    self.assertEqual(hits[0]['snippet'].count('Sommerfeld'), 1)
+                self.assertEqual(read.call_count, 2)  # both pages, once each
+            content = document_text(path, Job(lambda _: None))
+            heading = 'Form fields (names come from the PDF and may not appear on the page)'
+            self.assertEqual(content, f'Scanned application\n\n{heading}\n[Name: Sommerfeld]\f{heading}\n[Code: ABC]')
+            self.assertNotIn('hidden', content)
+
     def test_real_image_scanned_pdf_and_cached_image_description(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
             root = Path(tmp) / 'documents'; root.mkdir()

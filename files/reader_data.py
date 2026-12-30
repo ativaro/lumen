@@ -5,6 +5,7 @@ import html
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import uuid
 from tools_data import ArticleParser, fetch_article
 
@@ -135,6 +136,20 @@ class CoreDocument:
             if 'words' not in data[0]:raise ValueError(tr(data[0].get('error') or 'PDF-Seite konnte nicht gelesen werden.'))
             self.cache[index]=CorePage([word[:5]+[0,word[5]] for word in data[0]['words']])
         return self.cache[index]
+
+
+def placed(data,notes):
+    """The notes of a shown page as they are drawn. A page may read its words differently than when a mark was set:
+    a mark stays where its place still reads its quote, else it goes to the only place that does. Nothing is stored."""
+    words,text=data['words'],data['text'];units=text.encode('utf-16-le')
+    page=CoreDocument(None,None,1);page.cache[0]=SimpleNamespace(words=words,text=lambda:text)
+    def drawn(note):
+        indices=note.get('words') or [];span=note.get('selection') or [];quote=note.get('text','').split()
+        marked=not indices or ' '.join(words[i][4] for i in indices if 0<=i<len(words)).split()==quote
+        chosen=not span or units[2*span[0]:2*span[1]].decode('utf-16-le','replace').split()==quote
+        if marked and chosen:return note
+        return dict(reanchor(page,[dict(note,page=0,engine=None)])[0],page=note['page'])
+    return [drawn(note) for note in notes]
 
 
 def core_process(job,action,path,values):

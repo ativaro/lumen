@@ -69,6 +69,35 @@ with tempfile.TemporaryDirectory() as tmp:
         c.shutdown()
 ''')
 
+    def test_no_step_says_done_while_it_still_works_and_a_waiting_subtask_asks_nothing(self):
+        self.run_qt6('''
+import io, tempfile
+from unittest.mock import patch
+from PySide6.QtGui import QGuiApplication
+from search_controller import SearchController
+from topbar_conversation import ConversationPipe, part_steps
+app = QGuiApplication([])
+# A subtask changes nothing of hers, so there is nothing she could allow.
+for lang, expected in [('de', 'Wartet'), ('en', 'Waiting')]:
+    with patch('lumen_i18n.language', return_value=lang):
+        steps = part_steps([dict(id='1', title='Check', state='waiting_approval')])
+        assert steps[0]['status'] == expected, steps
+def call(title, **given):
+    return dict(type='tool', tool='shell', label=title, state=dict(status='completed', input=given))
+with tempfile.TemporaryDirectory() as tmp:
+    c = SearchController(tmp, applications=[])
+    pipe = ConversationPipe(c, io.StringIO())
+    try:
+        parts = [call('Long', background=True), call('Short')]
+        c.backend.messages = [dict(info=dict(id='a', role='assistant'), parts=parts)]
+        c.backend.background = True
+        assert [s['status'] for s in pipe.snapshot()['steps']] == ['running', 'completed']
+        c.backend.background = False
+        assert [s['status'] for s in pipe.snapshot()['steps']] == ['completed', 'completed']
+    finally:
+        c.shutdown()
+''')
+
     def test_refresh_only_the_open_turn_and_discard_late_details(self):
         self.run_qt6('''
 import io, tempfile, threading, time
@@ -140,6 +169,44 @@ with tempfile.TemporaryDirectory() as tmp, patch('lumen_connect.read_config', re
         assert not pipe.snapshot()['steps']
     finally:
         release.set()
+        c.shutdown()
+''')
+
+    def test_every_earlier_turn_keeps_its_steps_also_one_lumen_started_itself(self):
+        self.run_qt6('''
+import io, tempfile, time
+from uuid import uuid4
+from unittest.mock import patch
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from desktop_backend import PREFIX, connection, _workers
+from topbar_conversation import ConversationPipe
+from search_controller import SearchController
+app = QGuiApplication([])
+first, woken, current = str(uuid4()), str(uuid4()), str(uuid4())
+history = [dict(id=key, prompt='Question', result='Answer') for key in (first, woken, current)]
+history[1]['engine_trace'] = dict(woken=True)
+def request(config, path, body=None):
+    if path.endswith('/history'): return history
+    if path.endswith('/approvals'): return []
+    if path == '/bridge/conversations': return dict(items=[])
+    return dict(id=path.split('/')[-1], state='completed', parts=[])
+cfg = dict(server='https://synthetic.invalid', token='first')
+with tempfile.TemporaryDirectory() as tmp, patch('lumen_connect.read_config', return_value=cfg), patch('lumen_connect.request', side_effect=request):
+    c = SearchController(tmp, applications=[])
+    pipe = ConversationPipe(c, io.StringIO())
+    b = c.backend
+    b.execution = 'server'
+    b.binding = connection()[1]
+    try:
+        b.select_session(PREFIX + b.binding + '/' + current)
+        end = time.monotonic() + 4
+        while (b.busy or _workers) and time.monotonic() < end: QTest.qWait(20)
+        QTest.qWait(40)
+        rows = pipe.snapshot()['messages']
+        assert [row['role'] for row in rows] == ['user', 'assistant', 'assistant', 'assistant', 'user', 'assistant'], rows
+        assert [row['key'] for row in rows if row.get('earlier')] == [first, woken], rows
+    finally:
         c.shutdown()
 ''')
 

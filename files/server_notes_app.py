@@ -113,7 +113,7 @@ def recover(kind='notes', error=None):
     dialog.setTextFormat(Qt.PlainText)
     connect = dialog.addButton(tr('Gerätefreigabe öffnen') if permission else tr('Serververbindung öffnen'), QMessageBox.ActionRole)
     retry = dialog.addButton(tr('Erneut prüfen'), QMessageBox.AcceptRole)
-    diagnose = dialog.addButton(tr('Hilfe & Diagnose'), QMessageBox.ActionRole)
+    diagnose = dialog.addButton(tr('Hilfe & Diagnose').replace('&','&&'), QMessageBox.ActionRole)
     close = dialog.addButton(tr('Schließen'), QMessageBox.RejectRole)
     dialog.setDefaultButton(retry)
     dialog.setEscapeButton(close)

@@ -318,8 +318,9 @@ def main():
     try:
         if args.action == 'desktop':
             from lumen_desktop_setup import configure_desktop
-            report(tr('Desktop-Konfiguration sichern und Lumen-Desktop aktivieren …'), cancellable=False)
-            configure_desktop(args.theme)
+            doing = tr('Desktop-Konfiguration sichern und Lumen-Desktop aktivieren …')
+            report(doing, cancellable=False)
+            configure_desktop(args.theme, lambda way_back: report(doing, cancellable=False, restore=way_back))
             report(tr('Lumen-Desktop eingerichtet. Die vorherige Konfiguration wurde lokal gesichert.'), 100, cancellable=False)
         elif args.action == 'engine': install_engine()
         elif args.action == 'dictation': install_dictation(args.existing_model)

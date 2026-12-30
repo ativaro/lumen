@@ -25,7 +25,7 @@ ColumnLayout {
     signal systemRequested()
     spacing: 0
     height:implicitHeight
-    onActiveChanged:if(!active){context.close();power.close();confirmation.reset();error.text=""}
+    onActiveChanged:if(!active){context.close();power.close();error.text=""}
     Shortcut {sequence:"Ctrl+K";enabled:start.active && !confirmation.visible;onActivated:query.forceActiveFocus()}
 
     function reset(lumen) {confirmation.reset();lumenOnly=lumen;library=lumen;editing=false;category=-1;query.clear();context.close();power.close()}
@@ -78,11 +78,10 @@ ColumnLayout {
         BarButton {objectName:"startLibraryButton";colors:start.colors;text:start.translate(start.library?"Zurück":"Alle Apps");glyph:start.library?"go-previous":"go-next";LayoutMirroring.enabled:!start.library;LayoutMirroring.childrenInherit:true;Layout.alignment:Qt.AlignTop
             onClicked:{start.lumenOnly=false;start.library=!start.library;query.clear();start.editing=false;start.category=-1}}
     }
-    TextField {
-        id:query;objectName:"programSearch";Layout.fillWidth:true;implicitHeight:50
+    BarTextField {
+        id:query;colors:start.colors;objectName:"programSearch";Layout.fillWidth:true;implicitHeight:50
         placeholderText:start.translate("Welche App brauchst du?");Accessible.name:placeholderText;selectByMouse:true
         leftPadding:40;rightPadding:width>=440?68:16
-        palette.text:start.colors.text;palette.placeholderText:start.colors.muted
         background:Rectangle {color:start.colors.base;radius:start.colors.innerRadius||7;border.color:query.activeFocus?start.colors.accent:start.colors.border}
         Kirigami.Icon {source:"search";isMask:true;color:start.colors.muted;width:18;height:18;x:14;anchors.verticalCenter:parent.verticalCenter}
         Label {visible:query.width>=440;text:start.translate("Strg K");font.pixelSize:12;color:start.colors.muted;anchors.right:parent.right;anchors.rightMargin:14;anchors.verticalCenter:parent.verticalCenter}
@@ -196,7 +195,7 @@ ColumnLayout {
     SessionConfirmation {
         id:confirmation; objectName:"sessionConfirmation"
         Layout.fillWidth:true; Layout.margins:24
-        colors:start.colors; translate:start.translate; session:sessionManager; controller:start.controller
+        colors:start.colors; translate:start.translate; session:sessionManager; controller:start.controller; open:start.active
         onCancelled:Qt.callLater(function(){if(start.active)powerButton.forceActiveFocus(Qt.TabFocusReason)})
         onSubmitted:start.launched()
     }

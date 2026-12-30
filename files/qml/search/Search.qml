@@ -32,6 +32,9 @@ ApplicationWindow {
     palette.base: window.theme.base; palette.button: window.theme.button
     palette.buttonText: window.theme.text; palette.highlight: window.theme.accent
     palette.highlightedText: window.theme.onAccent; palette.placeholderText: window.theme.muted
+    // Menus, lists and boxes take these too; a role left out comes from the system and meets Lumen's text.
+    palette.window: window.theme.base; palette.light: window.theme.hover; palette.midlight: window.theme.hover
+    palette.mid: window.theme.border; palette.dark: window.theme.muted
     onClosing: function(event) { event.accepted = false; hide() }
     onActiveChanged: {
         if (active) focusReceived = true
@@ -95,6 +98,8 @@ ApplicationWindow {
                     anchors.centerIn: parent; visible: !navigation.visible; width: Math.min(190,header.navSpace)
                     model: [window.controller.text("Übersicht"),window.controller.text("Aufträge"),window.controller.text("Gespräche")]
                     currentIndex: window.section; Accessible.name: window.controller.text("Ansicht")
+                    // The list writes its marked entry in highlightedText: it needs the accent under it, not the hover colour.
+                    palette.light: window.theme.accent; palette.midlight: window.theme.accent
                     onActivated: { window.section=currentIndex;window.controller.browse();if(currentIndex===2)window.controller.load_sessions() }
                 }
                 RowLayout {
@@ -117,7 +122,7 @@ ApplicationWindow {
                     }
                     LumenButton {
                         id: optionsButton; objectName: "conversationOptionsButton"; theme: window.theme; quiet: true; text: "···"; font.pixelSize: 23
-                        implicitWidth: 32; implicitHeight: 32; leftPadding: 8; rightPadding: 8
+                        implicitWidth: 32; implicitHeight: 32; leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
                         hint: window.controller.text("Gesprächsoptionen und Verlauf")
                         visible: window.controller.conversation; onClicked: { options.open(); window.controller.load_sessions() }
                     }

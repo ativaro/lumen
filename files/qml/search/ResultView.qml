@@ -57,6 +57,9 @@ ColumnLayout {
             property var block: parent.block
             Heading { text: selectPane.block.label }
             ComboBox { id: choice; enabled: root.view.editable; objectName: "resultSelect_" + selectPane.block.id; Layout.fillWidth: true; model: selectPane.block.options; currentIndex: model.indexOf(root.view.values[selectPane.block.id]); font.family: root.theme.fontFamily; font.pixelSize: root.textSize; Accessible.name: selectPane.block.label; onActivated: root.view.set_value(selectPane.block.id,currentText); palette.base: root.theme.base; palette.button: root.theme.button; palette.text: root.theme.text; palette.buttonText: root.theme.text; palette.highlight: root.theme.accent
+                // The list takes its ground and its marked entry from here: the top bar's own palette does not reach it.
+                // Which of `light` and `highlight` marks an entry depends on the style; both are written in highlightedText.
+                palette.window: root.theme.base; palette.light: root.theme.accent; palette.midlight: root.theme.accent; palette.highlightedText: root.theme.onAccent
                 padding: 12; implicitHeight: root.theme.rowHeight
                 contentItem: Text { text: choice.displayText; textFormat: Text.PlainText; font: choice.font; color: root.theme.text; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; rightPadding: 24 }
                 background: Rectangle { radius: 8; color: root.theme.base; border.color: choice.activeFocus ? root.theme.accent : root.theme.border }

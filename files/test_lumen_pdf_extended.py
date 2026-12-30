@@ -163,6 +163,29 @@ class ExtendedPDFTest(unittest.TestCase):
             page['Annots'] = [writer.add({'Type': Name('Annot'), 'Subtype': Name('Stamp'), 'Rect': [20, 20, 40, 40], 'AP': {'N': appearance}})]
             image = render(writer.bytes()); self.assertEqual(image.pixelColor(30, 170).name(), '#ff0000'); self.assertEqual(image.pixelColor(130, 170).name(), '#ffffff')
 
+    def test_marks_follow_their_quote_when_a_page_reads_its_words_differently_and_nothing_is_stored(self):
+        from reader_data import placed
+
+        # The page now reads "852.50Zahlbar" as two words, so every later word number moved by one.
+        # A replacement text can put a space into one word, as "New York" here.
+        words = [[0, 0, 1, 1, word, 0, 0] for word in '𝕏 852.50 Zahlbar Total CHF Total net'.split() + ['New York']]
+        data = dict(words=words, text='𝕏 852.50 Zahlbar Total CHF Total net New York')
+        notes = [dict(id='moved', page=4, text='CHF', words=[3], selection=[]),
+                 dict(id='chosen', page=4, text='CHF', words=[], selection=[20, 23]),
+                 dict(id='twice', page=4, text='Total', words=[2], selection=[]),
+                 dict(id='kept', page=4, text='Total', words=[5], selection=[]),
+                 dict(id='part', page=4, text='ahlba', words=[], selection=[11, 16]),
+                 dict(id='spaced', page=4, text='New York', words=[7], selection=[]),
+                 dict(id='bookmark', page=4, text='', words=[], selection=[])]
+        stored = json.loads(json.dumps(notes))
+        shown = {note['id']: note for note in placed(data, notes)}
+        self.assertEqual([shown['moved'][key] for key in ('page', 'words', 'selection')], [4, [4], [24, 27]])
+        self.assertEqual(shown['chosen']['words'], [4])
+        self.assertEqual((shown['twice']['words'], shown['twice']['anchor_status']), ([], 'unresolved'))
+        for name in ('kept', 'part', 'spaced', 'bookmark'):
+            self.assertEqual(shown[name], stored[[note['id'] for note in stored].index(name)])
+        self.assertEqual(notes, stored)
+
     def test_legacy_anchors_preserve_notes_and_rebuild_utf16_selection(self):
         from reader_data import CorePage, ENGINE, reanchor
 

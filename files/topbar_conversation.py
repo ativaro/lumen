@@ -19,7 +19,7 @@ _PROOF = dict(start='im Startkontext', auszug='als Auszug im Startkontext',
 _STATE = dict(paused='Angehalten', pause_requested='Wird angehalten', device_running='Desktop arbeitet',
               queued='Wartet', running='Lumen arbeitet', completed='Erledigt', failed='Fehlgeschlagen',
               cancelled='Abgebrochen', interrupted='Unterbrochen', waiting_device='Wartet auf Desktop',
-              waiting_approval='Wartet auf Erlaubnis')
+              waiting_approval='Wartet')  # a subtask changes nothing of hers: there is no yes she could give
 
 
 def source_label(item):
@@ -54,6 +54,16 @@ def source_lines(record):
     if not record.get('start', record.get('stand') == 'belegt'):
         lines.append(tr('Übergabe nicht belegt'))
     return lines
+
+
+def tool_step(part, background):
+    state = part.get('state', {})
+    status, given = state.get('status', ''), state.get('input')
+    # A call sent to the background ends at once while its work goes on. `background` speaks for the whole
+    # conversation, so of several such calls an ended one reads as running until the last has ended.
+    if background and status == 'completed' and isinstance(given, dict) and given.get('background') is True:
+        status = 'running'
+    return dict(title=tool_title(part), status=status)
 
 
 def part_steps(parts):
@@ -109,8 +119,7 @@ class ConversationPipe(QObject):
         r=c.rich
         value['rich']={name:getattr(r,name) for name in ('blocks','title','submitLabel','values','active','editable','canSubmit','tableRevision')}
         value['rich']['rows']={b['id']:r.table_rows(b['id']) for b in r.blocks if b['type']=='table'}
-        value['steps']=[dict(title=tool_title(p),
-                             status=p.get('state',{}).get('status',''))
+        value['steps']=[tool_step(p,c.backend.background)
                         for m in c.backend.messages for p in m.get('parts',[]) if p.get('type')=='tool']
         b = c.backend
         if b.execution == 'server' and self.details.isActive():
@@ -122,7 +131,7 @@ class ConversationPipe(QObject):
                                            else tr('Keine Arbeitsschritte verfügbar.'))
             earlier = {row['id'] for row in b.history_rows if row['id'] != b.message_id}
             for message in value['messages']:
-                if message['role'] == 'user' and message['key'] in earlier:
+                if message['key'] in earlier:
                     message['earlier'] = True
         return value
 
@@ -173,6 +182,7 @@ class ConversationPipe(QObject):
                 reopening = not self.details.isActive()
                 self.details.start()
                 b = c.backend
+                if hasattr(b, 'follow_pairing'): b.follow_pairing()
                 if b.execution == 'server' and b.session and not b.busy:
                     if not b.message_id and not b.remote_key:
                         # Recovery keeps only text. Read the turn IDs and the current detail together.

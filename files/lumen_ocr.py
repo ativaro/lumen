@@ -104,7 +104,7 @@ def image_text(path, language=None):
     return result.stdout[:1024 * 1024].decode(errors='replace')
 
 
-def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=None):
+def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=None, plan=None):
     from PIL import Image, ImageOps
     path = Path(path)
     fd = os.open(path.name if directory_fd is not None else path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
@@ -128,14 +128,17 @@ def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=No
                     def tool(*arguments):
                         try:return subprocess.run(pdf_tool(*arguments),capture_output=True,stdin=subprocess.DEVNULL,pass_fds=(source.fileno(),),timeout=120,check=True).stdout
                         except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:raise ValueError(tr('OCR-Vorschau konnte nicht gespeichert werden.')) from error
-                    count=json.loads(tool('info',pinned))['pages'];pages=text.split('\f')
+                    # Cache the complete reading for search, independently of the caller's plan.
+                    full = json.loads(tool('text', pinned, '--ocr-plan'))
+                    if plan is None: plan = full
+                    count=full['pages'];pages=full['text'].split('\f')
                     if pages and not pages[-1].strip():pages.pop()
                     pages=(pages+['']*count)[:count];partial=len(pages)>80
                     # bounded per-file OCR; split larger scans to search all pages.
-                    for index in range(min(len(pages),80)):
-                        if len(pages[index].strip())>=20:continue
-                        target=Path(tmp)/'page.png';tool('render',pinned,'--page',str(index),'--scale-to','2200','--output',str(target))
-                        pages[index]=image_text(target, used)
+                    for index in full['ocr']:
+                        if index >= 80: break
+                        target=Path(tmp)/'page.png';tool('render',pinned,'--page',str(index),'--scale-to','2200','--output',str(target),'--for-ocr')
+                        pages[index]=image_text(target, used).replace('\f', '')
                     cache['ocr'] = '\f'.join(pages)
                 else:
                     image = ImageOps.exif_transpose(Image.open(source)); image.thumbnail((3000, 3000))
@@ -152,5 +155,15 @@ def visual_content(path, directory_fd=None, text='', ocr=False, thumbnail_dir=No
             raise ValueError(tr('Datei während der Inhaltssuche verändert.'))
         if cache: save_cache(path, signature, **{k: v for k, v in cache.items() if k != 'stamp'})
         content = cache.get('ocr', text)
+        if plan:
+            # Use only the recognised pages from the cache. The reader supplies the rest.
+            pages, current = content.split('\f'), plan['text'].split('\f')
+            for index in set(range(min(len(pages), plan['pages'], len(current)))).difference(plan['ocr']):
+                pages[index] = current[index]
+            for index in plan['keep']:
+                if index < len(pages) and not pages[index].endswith(current[index]):
+                    appendix = current[index].split('\n\n', 1)[-1]
+                    pages[index] = '\n\n'.join(filter(None, (pages[index].rstrip(), appendix)))
+            content = '\f'.join(pages)
         if cache.get('caption'): content += '\n' + cache['caption']
         return content, cache.get('partial', partial), (dict(path=str(path), thumbnail=thumbnail, stamp=signature) if thumbnail else None)

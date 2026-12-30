@@ -148,16 +148,33 @@ def transcribe(path, settings, job):
 
 
 def document_text(path, job):
+    limit = 120000
     path = Path(path); suffix = path.suffix.lower()
     if suffix == '.pdf':
         from lumen_office import pdf_tool
-        text = job.command(pdf_tool('text',str(path),'--characters','120000'), timeout=90).decode(errors='replace')
-        if len(text)>120000:raise ValueError(tr('Mehr als 120.000 Zeichen; bitte einen kürzeren Auszug importieren.'))
-        pages=text.split('\f'); pages=pages[:-1] if pages[-1]=='' else pages
-        if any(len(page.strip())<20 for page in pages):
-            value=json.loads(job.command([sys.executable,str(Path(__file__)),'ocr',str(path)],data=text.encode(),timeout=3600))
-            text=value['text']
+
+        def read_pdf(characters):
+            raw = job.command(pdf_tool('text', str(path), '--characters', str(characters), '--ocr-plan'), timeout=90)
+            plan = json.loads(raw)
+            if not plan['ocr']:
+                return plan['text'], plan
+            value = json.loads(job.command([sys.executable, str(Path(__file__)), 'ocr', str(path)], data=raw, timeout=3600))
             if value['partial']: raise ValueError(tr('Scan zu lang; bitte in Dokumente mit höchstens 80 Seiten teilen.'))
+            return value['text'], plan
+
+        text, plan = read_pdf(limit)
+        if len(text) > limit and plan['ocr']:
+            # Reserve space for cached recognition. On a scan without printed
+            # text, even the separator before the fields disappears with them.
+            remaining = limit - (len(text) - len(plan['text']))
+            if plan['keep']:
+                pages = plan['text'].split('\f')
+                for index in plan['keep']:
+                    pages[index] = pages[index].rpartition('\n\n')[0]
+                remaining = max(remaining, len('\f'.join(pages)))
+            if remaining > 0:
+                try: text, _ = read_pdf(remaining)
+                except ValueError: pass  # The full import still exceeds the limit below.
     elif suffix in {'.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff'}:
         text=json.loads(job.command([sys.executable,str(Path(__file__)),'ocr',str(path)],timeout=120))['text']
     elif suffix in {'.txt', '.md', '.csv'}:
@@ -166,7 +183,7 @@ def document_text(path, job):
     else:
         raise ValueError(tr('Textimport unterstützt PDF, TXT, Markdown und Bilder mit Texterkennung.'))
     job.check()
-    if len(text) > 120000: raise ValueError(tr('Mehr als 120.000 Zeichen; bitte einen kürzeren Auszug importieren.'))
+    if len(text) > limit: raise ValueError(tr('Mehr als 120.000 Zeichen; bitte einen kürzeren Auszug importieren.'))
     if not text.strip(): raise ValueError(tr('Kein lesbarer Text gefunden.'))
     return text.strip()
 
@@ -261,6 +278,7 @@ if __name__ == '__main__':
     from lumen_ocr import image_text, visual_content
     source=Path(sys.argv[2])
     if source.suffix.lower()=='.pdf':
-        content,partial,_=visual_content(source,text=sys.stdin.read(),ocr=True)
+        plan=json.load(sys.stdin)
+        content,partial,_=visual_content(source,text=plan['text'],ocr=True,plan=plan)
     else: content,partial=image_text(source),False
     print(json.dumps(dict(text=content,partial=partial)))

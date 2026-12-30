@@ -107,6 +107,24 @@ class PackagingTest(unittest.TestCase):
         # bash comes with every system, python3 is the package python.
         self.assertEqual(sorted((array('depends') | array('makedepends')) - named - {'bash', 'python3'}), [])
 
+    def test_every_file_the_program_names_is_installed(self):
+        """A folder or data file the program refers to is in the package and in both per-user installers."""
+        files = REPO/'files'
+        sources = [p.read_text() for p in files.rglob('*') if p.suffix in ('.py', '.qml', '.qss')
+                   and not p.name.startswith('test_') and 'fixtures' not in p.parts]
+        def named(name):
+            return any(re.search(rf'''["'/]{re.escape(name)}["'/]''', text) for text in sources)
+        folders = [p.name for p in files.iterdir() if p.is_dir() and p.name not in ('fixtures', '__pycache__') and named(p.name)]
+        self.assertIn('window-controls', folders)
+        for name, list_of_folders in (('packaging/arch/PKGBUILD', r'for asset in ([\w -]+); do'),
+                                      ('install.sh', r'for asset in ([\w -]+); do'),
+                                      ('install-tools.py', r'for directory in \(([^)]*)\):')):
+            installed = re.findall(r'[\w-]+', re.search(list_of_folders, (REPO/name).read_text())[1])
+            self.assertEqual(sorted(set(folders) - set(installed)), [], name)
+        for path in files.iterdir():  # Single files are installed by their kind.
+            if path.is_file() and path.suffix not in ('.py', '.qss', '.svg', '.md', '.sh') and path.name != 'google-drive-client.json':
+                self.assertFalse(named(path.name), path.name + ' is named but not installed')
+
     def test_every_vendored_file_is_committed(self):
         """A clean checkout builds offline: cargo checks every file a vendored crate's checksum lists."""
         tracked = set(subprocess.check_output(['git', '-C', str(REPO), 'ls-files', 'native'], text=True).splitlines())

@@ -9,6 +9,8 @@ from tools_data import Library
 from tools_ui import Job
 import reader_data as reader
 
+NEW_LAYOUT='Neuer Textumbruch: bisherige Stellen bitte prüfen. Nicht eindeutig zugeordnete Notizen bleiben erhalten.'
+
 
 class ReaderTest(unittest.TestCase):
     def setUp(self):
@@ -50,6 +52,61 @@ class ReaderTest(unittest.TestCase):
         with patch('lumen_reflow.zipfile.ZipFile') as archive:
             entry=zipfile.ZipInfo('large');entry.file_size=300*1024**2;archive.return_value.__enter__.return_value.infolist.return_value=[entry]
             with self.assertRaises(ValueError):reader.validate_epub(path)
+
+    def reader_window(self):
+        from PySide6.QtWidgets import QApplication
+        from tools_reader import Reader
+        self.app=QApplication.instance() or QApplication([])
+        path=self.root/'long.txt';path.write_text('Ein lesbarer Satz.\n'*400)
+        window=Reader(self.root/'ui');self.addCleanup(self.close,window)
+        window.open_file(str(path));self.settle(window)
+        self.assertGreater(window.library.get(window.current)['pages'],2)
+        return window
+
+    def settle(self,window):
+        from PySide6.QtTest import QTest
+        for _ in range(1500):  # ends as soon as the page is drawn, which takes long on a busy machine
+            QTest.qWait(20)
+            if window.data and not window.job and not window.page_requested and not window.ahead_job:break
+        else:self.fail('Reader did not finish rendering')
+        QTest.qWait(700)  # past the delayed restore and the automatic save
+
+    def close(self,window):
+        from PySide6.QtCore import QCoreApplication,QEvent
+        window.close();window.deleteLater();QCoreApplication.sendPostedEvents(None,QEvent.DeferredDelete)
+
+    def test_a_new_layout_is_announced_once(self):
+        window=self.reader_window();key=window.current
+        # Last read before the current layout, without a single note.
+        window.library.update(key,engine=None);window.focus_record(key);self.settle(window)
+        self.assertEqual(window.status.text(),NEW_LAYOUT)
+        window.goto(1);self.settle(window);self.assertNotEqual(window.status.text(),NEW_LAYOUT)
+        window.focus_record(key);self.settle(window);self.assertNotEqual(window.status.text(),NEW_LAYOUT)
+
+    def test_a_note_without_a_place_is_announced_on_its_own_page(self):
+        window=self.reader_window();key=window.current
+        note=reader.add_note(window.library,key,1,'Satz');window.library.update(key,notes=[dict(note,anchor_status='unresolved')])
+        for page in (1,0,2,1):
+            window.goto(page);self.settle(window)
+            self.assertEqual(window.status.text()==NEW_LAYOUT,page==1,(page,window.status.text()))
+
+    def test_the_reader_keeps_saying_what_a_page_could_not_show(self):
+        from PySide6.QtTest import QTest
+        window=self.reader_window()
+        saved='Lesestand und Notizen lokal gespeichert.';key=window.current
+        self.assertTrue(window.status.text().startswith('Seite 1 · Text auswählen'),window.status.text())
+        glued=reader.add_note(window.library,key,1,'SatzEin',[0]);window.refresh_notes()
+        for turn in (1,0,1):  # the second visit of page 2 comes from the page read ahead
+            window.goto(turn);self.settle(window)
+        self.assertEqual(window.status.text(),NEW_LAYOUT)
+        window.scroll.verticalScrollBar().setValue(40);window.text.verticalScrollBar().setValue(40);window.mode.setCurrentIndex(1);QTest.qWait(700)
+        self.assertEqual(window.status.text(),NEW_LAYOUT)
+        self.assertTrue(window.notes.item(0).text().startswith('S. 2 · Zuordnung prüfen · SatzEin'),window.notes.item(0).text())
+        self.assertEqual(window.library.get(key)['notes'],[glued])
+        window.notes.setCurrentRow(0);window.note.setPlainText('Randnotiz');self.assertNotEqual(window.status.text(),NEW_LAYOUT)
+        QTest.qWait(700);self.assertEqual(window.status.text(),saved)
+        window.focus_position(dict(page=0,part='words:0:1'));window.render_page();self.settle(window)
+        self.assertTrue(window.status.text().startswith('Älterer Stellenverweis'),window.status.text())
 
     def test_native_notes_reopen_knowledge_and_text_selection(self):
         from PySide6.QtWidgets import QApplication

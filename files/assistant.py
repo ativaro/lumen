@@ -424,6 +424,10 @@ class ChatPanel(QWidget):
         self.settings.sync()
         self.backend.set_auto_approve(enabled)
 
+    def showEvent(self, event):
+        if hasattr(self.backend, 'follow_pairing'): self.backend.follow_pairing()
+        super().showEvent(event)
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.PaletteChange and hasattr(self, 'close_action'):

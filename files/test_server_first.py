@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
@@ -127,6 +127,67 @@ class ServerFirstTest(Pairing, unittest.TestCase):
         backend.send('Nur hier')
         self.local.assert_called_once()
         self.assertEqual(self.calls, [])
+
+    def pair_now(self):
+        """The person connects while the window already waits: the pairing file appears."""
+        import lumen_connect
+        lumen_connect.CONFIG.write_text('{}')
+
+    def test_a_desktop_paired_while_its_window_waits_asks_the_server(self):
+        backend = self.desk(paired=False)
+        self.assertTrue(backend.preflight())
+        self.assertEqual(backend.execution, 'local')
+        self.pair_now()
+        changed = []
+        backend.executionChanged.connect(lambda: changed.append(backend.execution))
+        self.assertTrue(backend.preflight())
+        self.assertEqual((backend.execution, changed, self.failures), ('server', ['server'], []))
+
+    def test_a_choice_of_the_server_that_was_refused_holds_nothing(self):
+        backend = self.desk(paired=False)
+        with patch('lumen_connect.read_config', side_effect=OSError('not connected')):
+            self.assertFalse(backend.set_execution('server'))  # she is told to connect first
+        self.pair_now()
+        self.assertTrue(backend.preflight())
+        self.assertEqual(backend.execution, 'server')
+
+    def test_pairing_later_leaves_her_choice_and_a_running_conversation_where_they_are(self):
+        backend = self.desk(paired=False)
+        # She chose this device, which was already selected: that holds.
+        self.assertTrue(backend.set_execution('local'))
+        self.pair_now()
+        self.assertTrue(backend.preflight())
+        self.assertEqual(backend.execution, 'local')
+        # The next conversation she begins starts on the Server again, as after every choice.
+        self.assertTrue(backend.start_conversation())
+        self.assertEqual(backend.execution, 'server')
+        # What already runs on this device is not moved: its messages, its session, or the fallback.
+        for name, value in (('messages', [dict(role='user', text='Hallo')]), ('session', 'ses_local'), ('fell_back', True)):
+            backend.execution = 'local'; backend.placed = False
+            setattr(backend, name, value)
+            self.assertTrue(backend.preflight())
+            self.assertEqual(backend.execution, 'local', name)
+            setattr(backend, name, [] if name == 'messages' else '' if name == 'session' else False)
+
+    def test_a_conversation_of_this_device_opened_in_a_waiting_window_still_opens_after_pairing(self):
+        backend = self.desk(paired=False)
+        asked = []
+        with patch('assistant_backend.Channel', side_effect=lambda parent, request, line, closed: asked.append((line, closed)) or Mock()):
+            backend.select_session('ses_local')  # a task's conversation, read in the background
+        self.pair_now()
+        backend.follow_pairing()  # the window appears while the conversation is still on its way
+        line, closed = asked[0]
+        line(dict(messages=[dict(info=dict(role='user'), parts=[])], permissions=[], questions=[], busy=False, status=''))
+        closed()
+        self.wait(lambda: backend.session == 'ses_local')
+        self.assertEqual((backend.execution, len(backend.messages)), ('local', 1))
+
+    def test_the_new_conversation_entry_of_the_list_places_nothing(self):
+        backend = self.desk(paired=False)
+        backend.select_session('')
+        self.pair_now()
+        self.assertTrue(backend.preflight())
+        self.assertEqual(backend.execution, 'server')
 
     def test_out_of_reach_before_the_post_this_device_answers_and_says_so(self):
         from desktop_backend import PROBE_SECONDS, _workers
@@ -321,6 +382,49 @@ class ServerFirstTest(Pairing, unittest.TestCase):
                     self.assertEqual(posted[1], 'Kürzer')
                     backend.set_busy(False)
                     self.wait(lambda: not _workers)
+
+    def test_files_attached_while_the_window_showed_this_device_are_not_sent_without_a_word(self):
+        from desktop_backend import _workers
+        from search_controller import SearchController
+        from studio_chat import StudioChat
+        moved = tr('Lumen ist jetzt mit deinem Lumen Server verbunden. Noch nichts gesendet: Erneutes Senden schickt die '
+                   'Anhänge dorthin, sonst unter „Ausführung“ „Dieses Gerät“ wählen.')
+        for surface in ('studio', 'search'):
+            with self.subTest(surface=surface):
+                left = []  # the file's words as they reach the server
+
+                def route(path, body):
+                    if path.startswith('/bridge/context-files/'):
+                        left.append(body['text'])
+                        return dict(id=str(uuid4()), version=1)
+                folder = self.pairing(paired=False, route=route)
+                file = folder / 'private.txt'
+                file.write_text('Nur für dieses Gerät')
+                if surface == 'studio':
+                    view = StudioChat(folder.as_posix())
+                    view.paths = [str(file)]
+                    view.composer.setPlainText('Lies das')
+                    send, said = view.send, view.error.text
+                    kept = lambda: (view.composer.toPlainText(), view.paths)
+                    self.addCleanup(view.backend.shutdown)
+                else:
+                    view = SearchController(folder.as_posix(), applications=[])
+                    view.show_conversation()
+                    view._attachments = [str(file)]
+                    view.set_query('Lies das')
+                    send, said = lambda: view.submit(True), lambda: view.error
+                    kept = lambda: (view.query, view._attachments)
+                    self.addCleanup(view.shutdown)
+                self.assertEqual(view.backend.execution, 'local')
+                self.pair_now()  # the window stays open meanwhile and still shows this device
+                send()
+                self.wait(lambda: not _workers)
+                self.assertEqual((left, view.backend.execution, view.backend.busy), ([], 'server', False))
+                self.assertEqual((said(), kept()), (moved, ('Lies das', [str(file)])))
+                send()  # she has seen where it goes now
+                self.wait(lambda: '/bridge/tasks' in self.paths() and not _workers)
+                self.assertEqual(left, ['Nur für dieses Gerät'])
+                view.backend.set_busy(False)
 
     def test_the_models_of_the_server_arrive_although_a_new_conversation_began_meanwhile(self):
         from desktop_backend import DesktopBackend, _workers

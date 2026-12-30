@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
-ASSETS = ('translations', 'qml', 'fonts', 'notes_icons', 'memory-runtime')
+ASSETS = ('translations', 'qml', 'fonts', 'notes_icons', 'memory-runtime', 'window-controls')
 
 
 def check(root, applications):

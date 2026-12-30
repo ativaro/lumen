@@ -59,7 +59,7 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
-for name in ('ConversationPane.qml', 'BarButton.qml', 'AskComposer.qml'):
+for name in ('ConversationPane.qml', 'BarButton.qml', 'AskComposer.qml', 'BarTextField.qml'):
     shutil.copy(Path('../native/topbar') / name, root / name)
 (root / 'search').symlink_to(Path('qml/search').resolve())
 kirigami = root / 'org/kde/kirigami'; kirigami.mkdir(parents=True)

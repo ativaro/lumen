@@ -58,6 +58,25 @@ class PairingChoicesTest(unittest.TestCase):
             self.assertEqual(cut,[])
         finally:dialog.close()
 
+    def test_the_size_is_settled_before_the_window_appears(self):
+        # Only the compositor knows what the bar and a dock leave free. It shortens a window to that when the
+        # window appears, not afterwards: a window that grows later reaches below the screen edge.
+        import lumen_connect_gui as gui
+        with patch.object(gui.client,'parse_pairing_uri',side_effect=ValueError):
+            dialog=gui.PairingDialog('invalid')
+        try:
+            dialog.show();self.app.processEvents()
+            appeared=dialog.height()
+            dialog.preview(dict(account='Synthetic',email='user@test.invalid',name='Desktop',protocol=1,
+                                pairing_features=['capabilities_v1']))
+            self.app.processEvents()
+            self.assertEqual(dialog.height(),appeared)
+            dialog.resize(580,430);self.app.processEvents()  # a low screen with the bar and a dock
+            self.assertEqual(dialog.height(),430)
+            for button in (dialog.approve,dialog.decline):
+                self.assertTrue(dialog.rect().contains(button.geometry()))
+        finally:dialog.close()
+
     def test_existing_connection_is_not_upgraded_by_pairing(self):
         import lumen_connect_gui as gui
         import lumen_connect as client

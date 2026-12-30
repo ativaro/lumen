@@ -83,6 +83,66 @@ class TopbarTest(Pairing, unittest.TestCase):
             finally:
                 controller.shutdown()
 
+    def test_the_first_question_after_pairing_goes_to_the_server_from_a_bar_that_was_waiting(self):
+        import lumen_connect
+        from desktop_backend import _workers
+        from search_controller import SearchController
+        from topbar_conversation import ConversationPipe
+        folder = self.pairing(paired=False)
+        controller = SearchController(folder.as_posix(), applications=[])
+        self.addCleanup(lambda: (controller.backend.set_busy(False), controller.shutdown(), self.wait(lambda: not _workers)))
+        controller.show_conversation()
+        out = io.StringIO()
+        pipe = ConversationPipe(controller, out)
+        lumen_connect.CONFIG.write_text('{}')
+        pipe.dispatch(dict(method='submit', args=['Hallo Lumen', {}], id='ask'))
+        self.wait(lambda: '/bridge/tasks' in self.paths())
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([row['error'] for row in rows if row.get('id') == 'ask'], [''])
+        self.assertEqual((controller.execution, controller.error), ('server', ''))
+        self.local.assert_not_called()
+
+    def test_opening_the_search_or_the_bars_conversation_after_pairing_shows_the_server(self):
+        import lumen_connect
+        from search_controller import SearchController
+        from topbar_conversation import ConversationPipe
+        self.pairing(paired=False)
+        with tempfile.TemporaryDirectory() as directory:
+            for opening in (lambda controller, pipe: controller.activate_search(),
+                            lambda controller, pipe: pipe.dispatch(dict(method='width', args=[600], id='open'))):
+                lumen_connect.CONFIG.unlink(missing_ok=True)
+                controller = SearchController(directory, applications=[])
+                try:
+                    pipe = ConversationPipe(controller, io.StringIO())
+                    self.assertEqual(controller.execution, 'local')
+                    lumen_connect.CONFIG.write_text('{}')
+                    opening(controller, pipe)
+                    self.assertEqual((controller.execution, pipe.snapshot()['paired']), ('server', True))
+                finally:
+                    controller.shutdown()
+
+    def test_the_bars_saved_empty_conversation_from_before_the_pairing_does_not_hold_this_device(self):
+        import lumen_connect
+        from search_controller import SearchController
+        self.pairing(paired=False)
+        with tempfile.TemporaryDirectory() as directory:
+            def start(saved=None):
+                controller = SearchController(directory, applications=[])
+                self.addCleanup(controller.shutdown)
+                if saved: controller.restore_recovery(saved)
+                else: controller.show_conversation()
+                return controller
+            saved = start().recovery_state()
+            saved['chat'].pop('placed', None)  # as every version before wrote it
+            lumen_connect.CONFIG.write_text('{}')
+            bar = start(saved)
+            self.assertEqual(bar.execution, 'server')
+            # What she chose herself comes back with it.
+            self.assertTrue(bar.backend.set_execution('local'))
+            again = start(bar.recovery_state())
+            again.backend.follow_pairing()
+            self.assertEqual(again.execution, 'local')
+
     def test_an_attached_note_no_longer_switches_the_conversation_by_itself(self):
         from search_controller import SearchController
         self.pairing()

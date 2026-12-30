@@ -1069,7 +1069,7 @@ class SettingsDialog(QDialog):
         desktop_layout.addWidget(button(tr('Arbeitsflächeneffekte / Blur') + ' …',
                                         lambda: self.open_page(self.effects_page)), 0, Qt.AlignLeft)
         desktop_layout.addWidget(button(tr('Fensterregeln') + ' …', lambda: self.open_page(self.window_rules_page)), 0, Qt.AlignLeft)
-        self.launcher(desktop_layout, tr('Kvantum-Theme & Transparenz …'), 'kvantummanager')
+        self.launcher(desktop_layout, tr('Kvantum-Theme & Transparenz …').replace('&','&&'), 'kvantummanager')
         self.launcher(desktop_layout, tr('Desktop-Elemente bearbeiten …'), 'qdbus6', 'org.kde.plasmashell', '/PlasmaShell', 'org.kde.PlasmaShell.editMode', 'true')
         page.addStretch()
 
@@ -1205,7 +1205,7 @@ class SettingsDialog(QDialog):
                       (tr('Desktop-Anpassungen & Rückwege'), Path.home() / 'Documents/work/lumen-kde/README.md')]
         for title, path in references:
             if path.exists():
-                page.addWidget(button(tr('{0} öffnen …', title), lambda _=False, p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))))
+                page.addWidget(button(tr('{0} öffnen …', title).replace('&','&&'), lambda _=False, p=path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))))
         page.addStretch()
 
     @staticmethod

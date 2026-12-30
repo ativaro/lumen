@@ -48,8 +48,8 @@ Item {
         Kirigami.Icon {visible:!composer.request.note.reference;source:composer.failed?"dialog-warning":composer.busy?"qrc:/lumen/icons/lumen-mark.svg":"search";isMask:!composer.failed;color:composer.busy?(composer.colors.ring||composer.colors.accent):composer.colors.muted;implicitWidth:16;implicitHeight:16;Layout.rightMargin:4}
         BarButton {objectName:"inspectAttachmentButton";compact:true;current:true;visible:!!composer.request.note.reference;colors:composer.colors;glyph:"mail-attachment";text:(composer.request.note.reference?.title || translate("Angehängte Quelle"));Accessible.name:translate("Angehängte Quelle")+": "+(composer.request.note.reference?.title || "");iconOnly:composer.width<420;Layout.maximumWidth:220;onClicked:composer.inspectAttachment()}
         BarButton {objectName:"removeAttachmentButton";compact:true;visible:!!composer.request.note.reference && !composer.pending;colors:composer.colors;glyph:"window-close";text:translate("Notiz entfernen");iconOnly:true;onClicked:composer.request.note=({})}
-        TextField {
-            id:input;objectName:"lumenQuestion";visible:!composer.passive
+        BarTextField {
+            id:input;colors:composer.colors;objectName:"lumenQuestion";visible:!composer.passive
             onPressed:composer.inputRequested()
             onTextChanged:if(composer.request.draft!==text)composer.request.draft=text
             Layout.fillWidth:true;Layout.minimumWidth:0
@@ -59,7 +59,7 @@ Item {
             Accessible.name:translate("Neue Frage an Lumen")
             // Qt's own default would cut the draft this field shares with the pane at 32767 characters.
             maximumLength:2147483647;selectByMouse:true;onAccepted:composer.submit()
-            palette.text:composer.pending?composer.colors.muted:composer.colors.text;palette.placeholderText:composer.colors.muted
+            color:composer.pending?composer.colors.muted:composer.colors.text
             background:Item {}
         }
         Label {

@@ -135,7 +135,16 @@ def message_rows(rows):
     messages = []
     for row in rows:
         identity = str(row['id'])
-        messages.append(dict(info=dict(id=identity, role='user'), parts=[dict(type='text', text=row['prompt'])]))
+        # A turn Lumen started itself (`engine_trace.woken`): its text is Lumen's own order to itself, never
+        # shown as her words. A mark stands there, as on the web; `summary` keeps it out of copying and saving.
+        if (row.get('engine_trace') or {}).get('woken'):
+            mark = tr('Automatisch fortgesetzt')
+            if row.get('state') in ('failed', 'interrupted') and not row.get('result'):
+                mark += '\n\n' + tr('Serverauftrag fehlgeschlagen. Details im Server öffnen.')
+            messages.append(dict(info=dict(id=identity, role='assistant', summary=True),
+                                 parts=[dict(type='text', text=mark)]))
+        else:
+            messages.append(dict(info=dict(id=identity, role='user'), parts=[dict(type='text', text=row['prompt'])]))
         if row.get('result'):
             messages.append(dict(info=dict(id=identity+'-answer', role='assistant', parentID=identity),
                                  parts=[dict(type='text', text=row['result'])]))
@@ -174,6 +183,7 @@ class DesktopBackend(OpenCodeBackend):
         self.sessionChanged.connect(self.clear_steps)
         self.attempt = None  # what a new server conversation sends, while this device could still answer it instead
         self.fell_back = False  # this conversation runs on this device because the Lumen Server was out of reach
+        self.placed = False  # the person said where this conversation runs
         # A paired desktop begins its conversation on the Lumen Server, as every conversation after it (start_conversation).
         if has_pairing() and self._pair():
             self.execution = 'server'
@@ -199,16 +209,26 @@ class DesktopBackend(OpenCodeBackend):
         target = 'server' if has_pairing() else 'local'
         if target != self.execution:
             self.set_execution(target)
+        self.placed = False
         return True
+
+    def follow_pairing(self):
+        """Connected while this window already waited (search and the bar's conversation start at login): a
+        conversation that nothing has happened in, and that she placed nowhere, belongs to the Lumen Server."""
+        untouched = not (self.placed or self.busy or self.session or self.messages or self.fell_back)
+        if self.execution == 'local' and untouched and has_pairing() and self._pair():
+            self.set_execution('server')
+            self.placed = False
 
     def set_execution(self, target):
         if self.busy or target not in ('local', 'server'):
             return False
-        if target == self.execution:
-            return True
-        if target == 'server' and not self._pair():
+        if target != self.execution and target == 'server' and not self._pair():
             self.failed.emit(tr('Bitte Lumen Desktop zuerst mit einem Lumen Server verbinden.'))
             return False
+        self.placed = True
+        if target == self.execution:
+            return True
         # Only the place changes: what this device's conversation still runs goes on.
         self.detach()
         self.execution = target
@@ -508,7 +528,7 @@ class DesktopBackend(OpenCodeBackend):
                                     if type(held) is int and held > 0 else
                                     tr('Server · Abgeschlossen') if state == 'completed' else tr('Server · Auftrag beendet'))
             if was_active:
-                result = row.get('result', '') if state == 'completed' else ('Abgebrochen' if state == 'cancelled' else row.get('error') or tr('Serverauftrag fehlgeschlagen. Details im Server öffnen.'))
+                result = row.get('result', '') if state == 'completed' else (tr('Abgebrochen') if state == 'cancelled' else row.get('error') or tr('Serverauftrag fehlgeschlagen. Details im Server öffnen.'))
                 if state in ('failed', 'interrupted'):
                     result = '\n'.join(filter(None, (result, provider_note(row))))
                     self.failed.emit(result)
@@ -584,7 +604,9 @@ class DesktopBackend(OpenCodeBackend):
         self.history_rows = []
         self.history_more = False
         if not session.startswith(PREFIX):
-            if self.execution != 'local' and not self.set_execution('local'):
+            # A conversation of this device is a choice of the place while it is still being read; '' (the list's
+            # "new conversation") is none.
+            if (session or self.execution != 'local') and not self.set_execution('local'):
                 return
             return super().select_session(session)
         if self.execution != 'server' and not self.set_execution('server'):
@@ -610,6 +632,8 @@ class DesktopBackend(OpenCodeBackend):
         self._run('sessions_overview' if overview else 'sessions', lambda request: request('/bridge/conversations'))
 
     def preflight(self, paths=False):
+        before = self.execution
+        self.follow_pairing()  # before anyone prepares the question for the wrong place
         if self.execution != 'server':
             return True
         self.prepared_context = []
@@ -631,6 +655,9 @@ class DesktopBackend(OpenCodeBackend):
             except (OSError,ValueError,TypeError):
                 self.prepared_context=[]
                 self.failed.emit(tr('Für den Server bitte UTF-8-Textdateien bis insgesamt 60 KB auswählen. Für andere Anhänge in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'))
+                return False
+            if before != 'server':  # she attached them while the window still showed this device
+                self.failed.emit(tr('Lumen ist jetzt mit deinem Lumen Server verbunden. Noch nichts gesendet: Erneutes Senden schickt die Anhänge dorthin, sonst unter „Ausführung“ „Dieses Gerät“ wählen.'))
                 return False
         if self.remote_active or self.remote_key:
             self.failed.emit(tr('Den letzten Serverauftrag zuerst prüfen oder ein neues Gespräch beginnen.'))

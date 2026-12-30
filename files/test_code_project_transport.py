@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from server_code_transport import Preview, folder_archive, clone_git
+from server_code_transport import Preview, folder_archive, clone_git, git_remote
 
 
 class FolderStreamTest(unittest.TestCase):
@@ -48,6 +49,36 @@ class PreviewTest(unittest.TestCase):
             connection.request('GET', '/')
             answer = connection.getresponse()
         self.assertEqual((answer.status, answer.reason), (502, 'The app preview is not available yet.'))
+
+
+class LanguageTest(unittest.TestCase):
+    def test_git_and_import_errors_speak_the_persons_language(self):
+        said, environment = [], {}
+        def refused(call, *args):
+            with self.assertRaises(ValueError) as raised: call(*args)
+            said.append(str(raised.exception))
+        def git(output):
+            def start(command, **given):
+                environment.update(given['env']); given['stdout'].write(output)
+                return SimpleNamespace(returncode=128, poll=lambda: 128)
+            return start
+        with patch('lumen_i18n.language', return_value='en'), tempfile.TemporaryDirectory() as temporary:
+            for remote in ('', '/a/folder', 'https://user:secret@git.example.invalid/x.git'):
+                refused(git_remote, remote)
+            for output in (b'fatal: Authentication failed for x', b'fatal: something else'):
+                with patch('server_code_transport.subprocess.Popen', git(output)):
+                    refused(clone_git, 'https://git.example.invalid/x.git', Path(temporary) / 'x', lambda: None)
+            os.mkfifo(Path(temporary) / 'pipe')
+            refused(lambda: b''.join(folder_archive(Path(temporary), lambda: None)))
+        self.assertEqual(said, [
+            'Enter a valid Git address.',
+            'Use “Open folder” for local projects; to clone, enter a Git network address.',
+            'Sign-in details belong in your Git sign-in, not in the Git address.',
+            'The Git sign-in was refused. Check the Git sign-in on your desktop.',
+            'Cloning with Git failed (exit code 128). Check the address and the Git sign-in on your desktop.',
+            'This file is not project content that can be imported: pipe'])
+        # The sentences are chosen by what Git prints, so Git has to print English whatever the desktop speaks.
+        self.assertEqual(environment['LC_ALL'], 'C')
 
 
 class GitCloneTest(unittest.TestCase):

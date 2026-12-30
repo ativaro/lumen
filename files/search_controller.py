@@ -342,6 +342,7 @@ class SearchController(QObject):
     def activate_search(self):
         self._hidden = False
         self.reload_settings(refresh_search=False)
+        if hasattr(self.backend, 'follow_pairing'): self.backend.follow_pairing()
         if not self._conversation:
             self.debounce.stop()
             self.search()
@@ -817,14 +818,16 @@ class SearchController(QObject):
 
     def recovery_state(self):
         messages = [dict(info=dict(role=m.get('info', {}).get('role')), parts=[dict(type='text', text='\n\n'.join(p.get('text', '') for p in m.get('parts', []) if p.get('type') == 'text' and not p.get('synthetic'))[:20000])]) for m in self.backend.messages[-20:]]
-        return dict(conversation=self._conversation, rich_view=self.rich.recovery_state(), chat=dict(directory=self.backend.directory, session=self.backend.session, draft=self._query[:100000], messages=messages, paths=self._attachments, mode=self._mode, execution=self.execution, persona=self.backend.persona_choice()))
+        return dict(conversation=self._conversation, rich_view=self.rich.recovery_state(), chat=dict(directory=self.backend.directory, session=self.backend.session, draft=self._query[:100000], messages=messages, paths=self._attachments, mode=self._mode, execution=self.execution, placed=getattr(self.backend, 'placed', False), persona=self.backend.persona_choice()))
 
     def restore_recovery(self, state):
         if self.backend.busy: raise ValueError(tr('Bitte den laufenden Auftrag zuerst abschließen.'))
         chat = state.get('chat')
         if not isinstance(chat, dict) or not isinstance(chat.get('messages', []), list): raise ValueError(tr('Keine gültige Sitzungssicherung.'))
         self.backend.new_conversation(chat.get('directory') or self.directory)
-        if chat.get('execution') in ('local', 'server'): self.set_execution(chat['execution'])
+        # An empty chat nobody placed follows the pairing of today. Versions without `placed` kept a draft where it was.
+        held = chat.get('session') or chat.get('messages') or chat.get('placed', chat.get('draft'))
+        if held and chat.get('execution') in ('local', 'server'): self.set_execution(chat['execution'])
         self.backend.session = str(chat.get('session', '')); self.backend.messages = chat.get('messages', [])
         if not self.backend.session: self.backend.set_persona(chat.get('persona', ''))
         self._attachments=[p for p in chat.get('paths',[]) if isinstance(p,str) and p.startswith('/')][:24]

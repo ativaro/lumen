@@ -1,6 +1,9 @@
 """Files uses its normal model/history for Drive; no popup or local-path fallback."""
 
+import os
 import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import lumen_transfers as transfers
 import time
 import unittest
@@ -12,6 +15,17 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from app import Window, create_app
 import drive_browser as browser
+
+
+@contextmanager
+def clock(zone):
+    """A desktop whose clock is not UTC."""
+    try:
+        with patch.dict(os.environ, TZ=zone):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 class DriveBrowserTest(unittest.TestCase):
@@ -49,6 +63,7 @@ class DriveBrowserTest(unittest.TestCase):
                     size=5,
                     mime="text/plain",
                     sha256="unused",
+                    updated="2026-01-05T23:30:00.123456+00:00",
                 )
             },
         )
@@ -63,6 +78,7 @@ class DriveBrowserTest(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp,
+            clock("XXX-2"),
             patch.object(browser.lumen_connect, "read_config", return_value=config),
             patch.object(transfers, "start", side_effect=self.start_transfer),
             patch.object(browser.lumen_connect, "request", side_effect=request),
@@ -84,6 +100,12 @@ class DriveBrowserTest(unittest.TestCase):
                 w.open_path(browser.location(folder))
                 self.wait(lambda: not w.drive.jobs)
                 self.assertEqual(w.drive.model.item(0).text(), "photo.txt")
+                # The server says UTC; Files shows the clock of this desktop, like for local files.
+                changed = w.drive.model.item(0, 3)
+                local = datetime(2026, 1, 5, 23, 30, tzinfo=timezone.utc).astimezone()
+                self.assertEqual(changed.text(), local.strftime("%d.%m.%y %H:%M"))
+                self.assertNotEqual(local.utcoffset().total_seconds(), 0)
+                self.assertEqual(changed.data(Qt.UserRole + 1) // 1000, int(local.timestamp()))
                 w.search.setText("missing")
                 w.start_search()
                 self.assertEqual(w.drive.model.rowCount(), 0)

@@ -107,7 +107,11 @@ var english = {
     "Lumen und Dateien": "Lumen and Files",
     "Suche": "Search",
     "Lumen Zentrale": "Lumen Control Center",
-    "Darstellung": "Appearance"
+    "Darstellung": "Appearance",
+    "Offen": "Open",
+    "Erledigt": "Completed",
+    "Alle schließen": "Close all",
+    "System": "System"
 };
 
 function tr(source, language, args) {

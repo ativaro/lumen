@@ -198,6 +198,22 @@ print(tr('Bilder'))
                     if source in templates:
                         self.assertEqual(placeholders(source), placeholders(target))
 
+    def test_the_notification_centre_has_its_english_words(self):
+        folder = ROOT/'plasmoid/contents/ui'
+        english = set(re.findall(r'^\s*"((?:[^"\\]|\\.)*)"\s*:', (folder/'Translations.js').read_text(), re.M))
+        shown = set()
+        for path in folder.glob('*.qml'):
+            shown.update(re.findall(r'\b(?:tr\(\s*|label:)"((?:[^"\\]|\\.)+)"', path.read_text()))
+        self.assertIn('Offen', shown)
+        self.assertEqual(sorted(shown - english), [])
+
+    def test_buttons_and_menus_keep_their_ampersand(self):
+        # Qt takes a single "&" in a button or menu for a keyboard shortcut and underlines what follows.
+        bare = re.compile(r"(?:QPushButton\(|\bbutton\(|addButton\(|addAction\(|addMenu\(|self\.launcher\(\w+,)\s*"
+                          r"tr\('[^'\n]*& [^'\n]*'\)(?!\.replace)")
+        self.assertEqual([f'{path.name}: {found[0]}' for path in (ROOT/'files').glob('*.py')
+                          if not path.name.startswith('test_') for found in bare.finditer(path.read_text())], [])
+
     def test_marked_source_messages_have_english_catalog_entries(self):
         values = i18n.catalog(); missing = []; assembled = []
         for folder in ('files', 'agent-app'):

@@ -61,6 +61,7 @@ def written(messages):
 def message_rows(messages, include_files=False):
     from answer_blocks import blocks
     rows = []
+    answer = None  # the last row Lumen answered in; a summary or a mark is none
     from rich_result import display_messages
     for index, message in enumerate(display_messages(messages, include_files)):
         role = message.get('info', {}).get('role')
@@ -68,9 +69,8 @@ def message_rows(messages, include_files=False):
         parts = message.get('parts', [])
         text = '\n\n'.join(p.get('text', '') for p in parts if p.get('type') == 'text' and not p.get('synthetic'))
         activity = running(parts)
-        if text or activity or message.get('presentation'): rows.append(dict(presentation=bool(message.get('presentation')), key=message.get('info', {}).get('id', str(index)), role=role, text=text, body=render(text) if role == 'user' else '', blocks=blocks(text) if role == 'assistant' else [], activity=' · '.join(activity), actions=False))
-    for row in reversed(rows):
-        if row['role'] == 'assistant' and row['text']:
-            row['actions'] = True
-            break
+        if text or activity or message.get('presentation'):
+            rows.append(dict(presentation=bool(message.get('presentation')), key=message.get('info', {}).get('id', str(index)), role=role, text=text, body=render(text) if role == 'user' else '', blocks=blocks(text) if role == 'assistant' else [], activity=' · '.join(activity), actions=False))
+            if role == 'assistant' and text and not message.get('info', {}).get('summary'): answer = rows[-1]
+    if answer: answer['actions'] = True
     return rows, written(messages)

@@ -449,10 +449,10 @@ with tempfile.TemporaryDirectory() as tmp, patch('desktop_backend.DesktopBackend
         check(root, c.theme['fontSize'], c.theme['text'], c.theme['muted'], c.theme['border'])
         assert row['title'] in texts(root) and 'Allow this action?' not in texts(root), texts(root)
         with patch.object(c.backend, 'permission_reply') as reply:
-            click(window, button(root, 'Allow')); click(window, button(root, 'Deny'))
+            click(window, button(root, 'Allow')); click(window, button(root, 'Decline'))
         assert [call.args for call in reply.call_args_list] == [('tool:' + row['id'], True), ('tool:' + row['id'], False)], reply.call_args_list
         c.backend._apply_response((c.backend.generation, 'approvals', [message('')], False)); QTest.qWait(200)
-        assert 'Allow' not in texts(root) and button(root, 'Deny')
+        assert 'Allow' not in texts(root) and button(root, 'Decline')
         c.backend._apply_response((c.backend.generation, 'approvals', [computer()], False)); QTest.qWait(200)
         assert 'Allow once' not in texts(root) and button(root, 'Allow'), texts(root)
     finally:
@@ -475,7 +475,7 @@ from desktop_backend import tool_card
 ''' + QML_CHECKS + '''
 app = QGuiApplication([])
 root = Path(tempfile.mkdtemp())
-for name in ('ConversationPane.qml', 'AskComposer.qml', 'BarButton.qml'):
+for name in ('ConversationPane.qml', 'AskComposer.qml', 'BarButton.qml', 'BarTextField.qml'):
     shutil.copy(Path('../native/topbar') / name, root / name)
 (root / 'search').symlink_to(Path('qml/search').resolve())
 kirigami = root / 'org/kde/kirigami'; kirigami.mkdir(parents=True)

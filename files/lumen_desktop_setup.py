@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,9 @@ SCREENSHOT_ROUTES = ('screenshot', 'screenshot-full', 'screenshot-region', 'scre
 
 
 RECORDING_ROUTES = ('record-screen', 'record-window', 'record-region')
+# plasmashellrc holds what the applets file does not: height, length and hiding of each panel.
+SAVED = ('plasma-org.kde.plasma.desktop-appletsrc', 'plasmashellrc', 'plasmarc', 'kwinrc', 'Lumen/Assistant.conf')
+SHORTCUT_FILE = 'kglobalshortcutsrc'
 
 
 def mute_handoff_message(reason):
@@ -153,7 +157,14 @@ def install_resources():
     return data
 
 
-def configure_desktop(design):
+def restore_command(backup):
+    """The whole line for a text console: with a per-user installation the starter is not on the search path."""
+    from lumen_launch import executable
+    return shlex.join([executable('lumen-desktop-setup'), '--restore', str(backup)])
+
+
+def configure_desktop(design, saved=None):
+    """`saved` gets the line that leads back as soon as the backup exists, before anything is changed."""
     from desktop_settings import PLASMA, run
     # Require a live Plasma session before making any changes.
     screens = json.loads(run(PLASMA + ['print(JSON.stringify(desktops().map(function(d){return d.screen;})));']))
@@ -163,8 +174,7 @@ def configure_desktop(design):
     state = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state'))
     backup = state / 'lumen/settings-backups' / ('desktop-' + str(time.time_ns()))
     backup.mkdir(parents=True, mode=0o700)
-    names = ['plasma-org.kde.plasma.desktop-appletsrc', 'plasmarc', 'kwinrc',
-             'Lumen/Assistant.conf']
+    names = [*SAVED, SHORTCUT_FILE]
     missing = []
     for name in names:
         source = config / name
@@ -178,6 +188,9 @@ def configure_desktop(design):
     previous = subprocess.run(['systemctl','--user','is-enabled','lumen-topbar.service'],capture_output=True,text=True)
     (backup/'topbar-enabled.json').write_text(json.dumps(previous.stdout.strip() in ('enabled','enabled-runtime')))
     print(tr('Sicherung:'), backup, flush=True)
+    way_back = restore_command(backup)
+    if saved:
+        saved(way_back)
     data = install_resources()
     apply({'design': design})
     from PySide6.QtCore import QSettings
@@ -213,7 +226,7 @@ def configure_desktop(design):
     subprocess.run(['systemctl','--user','enable','lumen-topbar.service'],check=True)
     retire_topbar_code(backup)
     (backup / 'created-panels.json').write_text(json.dumps(result, indent=2))
-    print(tr('Lumen-Desktop eingerichtet. Rückweg: lumen-desktop-setup --restore'), backup)
+    print(tr('Lumen-Desktop eingerichtet. Rückweg nach Abmeldung in einer Textkonsole:'), way_back, sep='\n')
     return result
 
 
@@ -227,7 +240,7 @@ def retire_topbar_code(backup):
             shutil.move(str(path),str(target))
 
 
-def restore(folder):
+def restore_shortcuts(folder):
     routes = [*DESKTOP_ROUTES, *SCREENSHOT_ROUTES, *RECORDING_ROUTES]
     if any(path for path in Path(folder).glob('volume-*.json') if not path.name.endswith('.restored.json')):
         routes.extend(volume_routes())
@@ -245,6 +258,13 @@ def restore(folder):
                    and 0x10000020 in row['keys'] for row in snapshot['actions']):
             restore_search_shortcut()
         restore_launch_shortcuts(snapshot)
+
+
+def restore(folder):
+    # The shortcut service lives in the window manager. In the text console it is gone, so nothing can be
+    # handed back through it; its file then goes back with the others.
+    live = subprocess.run(['qdbus6', 'org.kde.kglobalaccel', '/kglobalaccel'],
+                          capture_output=True, timeout=5).returncode == 0
     retired=Path(folder)/'retired-code'
     data=Path(os.environ.get('XDG_DATA_HOME',Path.home()/'.local/share'))
     targets={path:(ARTWORK/'appmenu.js' if path.name=='appmenu.js' else data/'plasma/plasmoids'/path.name) for path in retired.iterdir()} if retired.exists() else {}
@@ -257,12 +277,23 @@ def restore(folder):
         raise ValueError(tr('Zum Wiederherstellen von Plasma abmelden und den Befehl in einer Textkonsole ausführen.'))
     folder = Path(folder)
     missing = json.loads((folder / 'missing.json').read_text())
+    if live:  # only now: a refused restore has changed nothing
+        restore_shortcuts(folder)
     config = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config'))
-    for name in ['plasma-org.kde.plasma.desktop-appletsrc', 'plasmarc', 'kwinrc', 'Lumen/Assistant.conf']:
+    names = list(SAVED)
+    if not live:
+        if SHORTCUT_FILE in missing or (folder / SHORTCUT_FILE).is_file():
+            names.append(SHORTCUT_FILE)
+            # As after a handed back search key: the next sign-in does not take it again.
+            backups_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+            (backups_dir() / 'search-activation-disabled').touch(mode=0o600)
+        else:
+            print(tr('Diese ältere Sicherung enthält keine Tastenkürzel. Prüfe sie nach der Anmeldung in den Systemeinstellungen.'))
+    for name in names:
         target = config / name
         if name in missing:
             target.unlink(missing_ok=True)
-        else:
+        elif name != 'plasmashellrc' or (folder / name).is_file():  # older backups do not know it: it stays
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(folder / name, target)
     enabled = folder/'topbar-enabled.json'
@@ -276,7 +307,7 @@ def restore(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--apply', action='store_true', help=tr('Lumen-Theme, Hintergrund und Panels aktivieren'))
+    mode.add_argument('--apply', action='store_true', help=tr('Lumen-Theme und Hintergrund aktivieren; vorhandene Panels werden nach einer Sicherung ersetzt'))
     mode.add_argument('--display-shortcuts', dest='apply_route', action='store_const', const='display-switch', help=tr('Bildschirm-Tastenkürzel für Lumen übernehmen'))
     mode.add_argument('--restore-display-shortcuts', dest='restore_route', action='store_const', const='display-switch', help=tr('Bildschirm-Tastenkürzel zurückgeben'))
     mode.add_argument('--settings-shortcuts', dest='apply_route', action='store_const', const='settings', help=tr('Einstellungen-Tastenkürzel für Lumen übernehmen'))

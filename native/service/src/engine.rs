@@ -1370,7 +1370,19 @@ impl Engines {
     }
 
     /// Ends retired engines without a turn and engines idle for ten minutes in which nothing runs.
+    /// One whose server binding no longer holds goes at once: a disconnected desktop keeps no running
+    /// engine with the server's entry and certificate until its next request.
     pub async fn tidy(&self) {
+        let unbound: Vec<_> = self
+            .current
+            .borrow()
+            .values()
+            .filter(|e| e.binding(&Texts::default()).is_err())
+            .cloned()
+            .collect();
+        for engine in &unbound {
+            self.retire(engine);
+        }
         let idle: Vec<_> = self
             .current
             .borrow()
@@ -1706,6 +1718,27 @@ mod tests {
             config["mcp"]["lumen-server"]["url"],
             "https://staging.invalid/mcp/"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// After a disconnect no engine keeps the server's entry and certificate until its next request.
+    #[test]
+    fn a_disconnect_ends_the_engines_of_that_pairing() {
+        let root = folder("forget");
+        let path = pair(&root, json!({}));
+        let engines = Engines::new(String::new());
+        let client = Client::attached("http://127.0.0.1:9", "test").unwrap();
+        let engine = Engine::stand_in(client, env(&root, "{}"));
+        engines.current.borrow_mut().insert("view".into(), engine);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(engines.tidy());
+        assert!(engines.current.borrow().contains_key("view"));
+        std::fs::remove_file(path).unwrap();
+        runtime.block_on(engines.tidy());
+        assert!(engines.current.borrow().is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

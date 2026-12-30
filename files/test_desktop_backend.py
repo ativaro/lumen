@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 from PySide6.QtCore import QSettings, QObject
 from PySide6.QtWidgets import QApplication
-from desktop_backend import DesktopBackend, PREFIX, _workers
+from desktop_backend import DesktopBackend, PREFIX, _workers, message_rows
 
 
 def task_route(request):
@@ -412,6 +412,30 @@ class ServerConversationTest(unittest.TestCase):
             finally:
                 controller.shutdown();window.hide();engine.deleteLater()
                 panel.context_tools.close();panel.backend.shutdown();panel.close();panel.deleteLater();self.app.processEvents()
+
+    def test_a_turn_lumen_started_itself_is_never_shown_as_her_words(self):
+        from search_document import message_rows as shown
+        first, woken = str(uuid4()), str(uuid4())
+        order = 'Lumen hat sich selbst geweckt: The person answered what you had prepared'
+        history = [dict(id=first, prompt='Send the report', result='It waits for you.'),
+                   dict(id=woken, parent_id=first, prompt=order, result='It reached you, not your phone.',
+                        engine_trace=dict(woken=True))]
+        for lang, mark in [('de', 'Automatisch fortgesetzt'), ('en', 'Continued automatically')]:
+            with self.subTest(lang=lang), patch('lumen_i18n.language', return_value=lang):
+                rows, answer = shown(message_rows(history))
+                self.assertEqual([(row['role'], row['text']) for row in rows],
+                                 [('user', 'Send the report'), ('assistant', 'It waits for you.'),
+                                  ('assistant', mark), ('assistant', 'It reached you, not your phone.')])
+                # Copying and saving take what Lumen answered, not the mark.
+                self.assertEqual(answer, 'It reached you, not your phone.')
+                self.assertEqual([row['actions'] for row in rows], [False, False, False, True])
+                # A woken turn still without an answer offers no actions under its mark.
+                waiting, _ = shown(message_rows([history[0], dict(history[1], result=None)]))
+                self.assertEqual([row['actions'] for row in waiting], [False, True, False])
+                # One that failed says so under its mark, and where she finds more.
+                failed, _ = shown(message_rows([history[0], dict(history[1], result=None, state='failed')]))
+                self.assertIn({'de': 'Details im Server öffnen', 'en': 'Open the server for details'}[lang], failed[-1]['text'])
+                self.assertEqual([row['actions'] for row in failed], [False, True, False])
 
 
 if __name__ == '__main__': unittest.main()

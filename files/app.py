@@ -1918,7 +1918,7 @@ class Window(QMainWindow):
         menu.addAction(tr('Lumen Projekte'), lambda: open_page(8))
         from transfer_panel import panel
         menu.addAction(panel(self).toggleViewAction())
-        menu.addAction(tr('Verlauf & Rückgängig'), lambda: self.show_activity(1))
+        menu.addAction(tr('Verlauf & Rückgängig').replace('&','&&'), lambda: self.show_activity(1))
         menu.addAction(tr('Offline verfügbare Ordner …'), self.offline.show)
         menu.addAction(tr('Dateiversionen …'), self.show_versions)
         self.add_workshop_action(menu)
@@ -1935,7 +1935,7 @@ class Window(QMainWindow):
         add_history(self, menu)
         menu.addAction(tr('Versteckte Dateien\tStrg+H'), self.toggle_hidden)
         menu.addSeparator()
-        menu.addAction(tr('Tastenkürzel & Info'), lambda: QMessageBox.information(self, 'Lumen Files',
+        menu.addAction(tr('Tastenkürzel & Info').replace('&','&&'), lambda: QMessageBox.information(self, 'Lumen Files',
             tr('Lumen Files · 0.3\n\nStrg+F  Suchen\nStrg+L  Pfad eingeben\nStrg+K  Server verbinden\nStrg+T / Strg+W  Tab öffnen / schließen\nAlt+Pfeile  Navigation\nLeertaste  Große Vorschau\nF2  Umbenennen\nStrg+C / X / V  Kopieren / Ausschneiden / Einfügen\nEntf  Papierkorb\n\nSuche: Dateinamen im aktuellen Ordner und Unterordnern. Mehrere Wörter müssen alle im Namen vorkommen. Trefferlimit unter Einstellungen → Daten und Sicherung → Dateien und Vorschau → Erweitert · Suchverhalten. Kein Volltextindex.\n\nBilder: Pfeiltasten blättern, R / Umschalt+R drehen, H spiegeln, Strg+Z rückgängig, Strg+S speichern, Entf Papierkorb, F11 Vollbild. Originale bleiben in .lumen-originals.\n\nPDFs sind blätterbar. Videos zeigen ein Standbild, Audio eine Wellenform. Wiedergabe in der Standard-App.')))
         menu.exec(self.sender().mapToGlobal(self.sender().rect().bottomLeft()))
 

@@ -255,5 +255,22 @@
   "Pfad in der App": "Path in the app",
   "Ergebnisse werden erst nach deiner Prüfung in Lumen gespeichert.": "Results are saved in Lumen only after you have reviewed them.",
   "Ergebnis ist im Lumen-Code-Fenster zur Prüfung bereit.": "The result is ready for review in the Lumen Code window.",
-  "Dein Server nimmt „In Chat teilen“ noch nicht an. Aktualisiere den Lumen Server.": "Your server does not take “Share in chat” yet. Update the Lumen Server."
+  "Dein Server nimmt „In Chat teilen“ noch nicht an. Aktualisiere den Lumen Server.": "Your server does not take “Share in chat” yet. Update the Lumen Server.",
+  "Bitte eine gültige Git-Adresse angeben.": "Enter a valid Git address.",
+  "Für lokale Projekte „Ordner öffnen“ verwenden; zum Klonen eine Git-Netzwerkadresse angeben.": "Use “Open folder” for local projects; to clone, enter a Git network address.",
+  "Zugangsdaten gehören in deine Git-Anmeldung, nicht in die Git-Adresse.": "Sign-in details belong in your Git sign-in, not in the Git address.",
+  "Die SSH-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.": "The SSH sign-in was refused. Check the Git sign-in on your desktop.",
+  "Die Git-Anmeldung wurde abgewiesen. Bitte deine Desktop-Git-Anmeldung prüfen.": "The Git sign-in was refused. Check the Git sign-in on your desktop.",
+  "Bitte die Git-Anmeldung auf deinem Desktop einrichten und erneut klonen.": "Set up the Git sign-in on your desktop and clone again.",
+  "Dem Git-Zertifikat wird auf deinem Desktop nicht vertraut.": "Your desktop does not trust the Git server’s certificate.",
+  "Der SSH-Hostschlüssel ist auf deinem Desktop nicht bestätigt.": "The SSH host key is not confirmed on your desktop.",
+  "Das Repository wurde nicht gefunden oder ist für deine Anmeldung nicht freigegeben.": "The repository was not found or is not shared with your sign-in.",
+  "Der Git-Server konnte nicht aufgelöst werden.": "The Git server could not be found.",
+  "Git-Klonen fehlgeschlagen (Exitcode {0}). Bitte Adresse und Desktop-Git-Anmeldung prüfen.": "Cloning with Git failed (exit code {0}). Check the address and the Git sign-in on your desktop.",
+  "Ordnerimport abgebrochen.": "Folder import cancelled.",
+  "Ein Ordner wurde während des Imports ersetzt: {0}": "A folder was replaced during the import: {0}",
+  "Eine Datei wurde während des Imports ersetzt: {0}": "A file was replaced during the import: {0}",
+  "Eine Datei wurde während des Imports geändert: {0}": "A file changed during the import: {0}",
+  "Diese Datei ist kein importierbarer Projektinhalt: {0}": "This file is not project content that can be imported: {0}",
+  "Ungültige Übertragung.": "Invalid transfer."
 }

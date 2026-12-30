@@ -39,6 +39,19 @@ class SurfacesTest(Pairing, unittest.TestCase):
         finally:
             panel.context_tools.close(); panel.backend.shutdown(); panel.close(); panel.deleteLater(); self.app.processEvents()
 
+    def test_the_assistant_window_shown_after_pairing_says_the_server(self):
+        import lumen_connect
+        from assistant import ChatPanel
+        folder = self.pairing(paired=False)
+        panel = ChatPanel(folder.as_posix(), settings=QSettings(folder.as_posix() + '/assistant.ini', QSettings.IniFormat))
+        try:
+            self.assertEqual(panel.execution.currentData(), 'local')
+            lumen_connect.CONFIG.write_text('{}')
+            panel.show()
+            self.assertEqual((panel.backend.execution, panel.execution.currentData()), ('server', 'server'))
+        finally:
+            panel.context_tools.close(); panel.backend.shutdown(); panel.close(); panel.deleteLater(); self.app.processEvents()
+
     def test_a_task_of_the_local_list_continues_on_this_device(self):
         from lumen_store import Store
         from lumen_tracking import TaskTracker

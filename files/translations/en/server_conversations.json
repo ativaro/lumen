@@ -19,7 +19,6 @@
   "im Projekt abgerufen": "retrieved from the project",
   "Desktop arbeitet": "Desktop is working",
   "Wartet auf Desktop": "Waiting for desktop",
-  "Wartet auf Erlaubnis": "Waiting for permission",
   "Server · Wartet, bis die Arbeit fertig ist": "Server · Waiting for the work to finish",
   "Server · Ein verbundener Dienst fragt nach. Antworte im Browser.": "Server · A connected service is asking. Answer in the browser.",
   "Keine Arbeitsschritte verfügbar.": "No steps available.",
@@ -71,6 +70,7 @@
   "Servermodell": "Server model",
   "Serverstandard": "Server default",
   "Nachrichten und ausdrücklich ausgewählte Textanhänge werden an diesen Server übertragen.": "Messages and explicitly selected text attachments are sent to this server.",
+  "Lumen ist jetzt mit deinem Lumen Server verbunden. Noch nichts gesendet: Erneutes Senden schickt die Anhänge dorthin, sonst unter „Ausführung“ „Dieses Gerät“ wählen.": "Lumen is now connected to your Lumen Server. Nothing was sent yet: send again to send the attachments there, or choose “This device” under “Execution”.",
   "Für den Server bitte UTF-8-Textdateien bis insgesamt 60 KB auswählen. Für andere Anhänge in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.": "For the server, select UTF-8 text files up to 60 KB in total. For other attachments, choose “This device” under “Execution” for this conversation.",
   "Der ausgewählte Kontext ist zu groß.": "The selected context is too large.",
   "Änderungen legt Lumen in diesem Gespräch als Vorschlag an, bis die Verbindung einmal wiederhergestellt ist. Dazu die Verbindung unter Einstellungen → Verbindungen und Geräte → Serververbindung trennen und im Server unter Einstellungen → Verbindungen und Geräte → Geräte „Verbindung wiederherstellen“ wählen.": "Lumen proposes changes in this conversation instead of making them until the connection has been restored once. To do so, disconnect it under Settings → Connections and devices → Server connection and choose “Restore connection” under Settings → Connections and devices → Devices on the server.",
@@ -78,5 +78,6 @@
   "Änderungen legt Lumen in diesem Fenster als Vorschlag an, bis die Verbindung einmal wiederhergestellt ist. Dazu die Verbindung unter Einstellungen → Verbindungen und Geräte → Serververbindung trennen und im Server unter Einstellungen → Verbindungen und Geräte → Geräte „Verbindung wiederherstellen“ wählen.": "Lumen proposes changes in this window instead of making them until the connection has been restored once. To do so, disconnect it under Settings → Connections and devices → Server connection and choose “Restore connection” under Settings → Connections and devices → Devices on the server.",
   "Der Server kennt den Schlüssel dieser Anwendung nicht mehr. Änderungen legt Lumen in diesem Fenster als Vorschlag an, bis die Verbindung einmal wiederhergestellt ist. Dazu die Verbindung unter Einstellungen → Verbindungen und Geräte → Serververbindung trennen und im Server unter Einstellungen → Verbindungen und Geräte → Geräte „Verbindung wiederherstellen“ wählen.": "The server no longer knows this application’s key. Lumen proposes changes in this window instead of making them until the connection has been restored once. To do so, disconnect it under Settings → Connections and devices → Server connection and choose “Restore connection” under Settings → Connections and devices → Devices on the server.",
   "Erlaubnis nicht bestätigt. Sie gilt nur mit dem Schlüssel der Person; zuerst die Verbindung wiederherstellen.": "Permission not confirmed. It counts only with the person’s own key; restore the connection first.",
-  "Der Lumen Server ist nicht erreichbar. Dieses Gerät antwortet.": "The Lumen Server cannot be reached. This device is answering."
+  "Der Lumen Server ist nicht erreichbar. Dieses Gerät antwortet.": "The Lumen Server cannot be reached. This device is answering.",
+  "Automatisch fortgesetzt": "Continued automatically"
 }

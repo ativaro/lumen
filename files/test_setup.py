@@ -111,8 +111,11 @@ class SetupTest(unittest.TestCase):
         with patch('sys.argv', ['lumen_setup.py', 'desktop', '--theme', 'atelier']), \
                 patch('lumen_desktop_setup.configure_desktop') as configure, patch.object(setup, 'report') as report:
             self.assertEqual(setup.main(), 0)
-            configure.assert_called_once_with('atelier')
+            self.assertEqual(configure.call_args.args[0], 'atelier')
             self.assertFalse(report.call_args.kwargs['cancellable'])
+            configure.side_effect = lambda _design, saved: saved('the way back')
+            self.assertEqual(setup.main(), 0)
+            self.assertIn('the way back', [call.kwargs.get('restore') for call in report.call_args_list])
             configure.side_effect = RuntimeError('Plasma nicht erreichbar')
             self.assertEqual(setup.main(), 1)
             self.assertIn('Plasma nicht erreichbar', report.call_args.args[0])
@@ -700,6 +703,65 @@ class SetupDialogTest(unittest.TestCase):
                 start.assert_called_once_with('desktop')
                 self.assertEqual(settings.value('appearance'), 'midnight')
             dialog.reject(); dialog.deleteLater()
+
+    def test_the_wizard_shows_the_way_back_even_when_the_activation_stops_half_way(self):
+        import json, sys
+        from PySide6.QtCore import QSettings, QProcess, Qt
+        from PySide6.QtTest import QTest
+        from setup_dialog import SetupDialog
+        command = ('/home/alexandra/.local/share/lumen/bin/lumen-desktop-setup --restore '
+                   '/home/alexandra/.local/state/lumen/settings-backups/desktop-1799999999999999999')
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/data'}):
+            dialog = SetupDialog(settings=QSettings(tmp + '/prefs.ini', QSettings.IniFormat), page=3)
+            # A second activation saves the already changed desktop: the way back stays the first one.
+            jobs = iter([(command, 1), (command + '0', 0)])
+            class Worker(QProcess):
+                def start(self, program, arguments):
+                    restore, code = next(jobs)
+                    super().start(sys.executable, ['-c', 'import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))',
+                                                   json.dumps({'message': 'x', 'restore': restore}), str(code)])
+            dialog.resize(600, 600); dialog.show()
+            with patch('setup_dialog.worker_process', side_effect=lambda parent: Worker(parent)):
+                for activated in (False, True):
+                    dialog.apply_desktop.click()
+                    until = time.monotonic() + 5
+                    while dialog.job and time.monotonic() < until: QTest.qWait(10)
+                    said = dialog.desktop_status.text()
+                    self.assertTrue(said.endswith(chr(10) + command), said)
+                    self.assertEqual('Glass' in said or 'Glas' in said, activated)
+                    self.assertTrue(dialog.desktop_status.textInteractionFlags() & Qt.TextSelectableByMouse)
+                    QTest.qWait(50)
+                    self.assertEqual(dialog.stack.currentWidget().horizontalScrollBar().maximum(), 0)
+            dialog.reject(); dialog.deleteLater()
+
+    def test_after_the_activation_the_window_keeps_its_buttons_on_small_screens(self):
+        import sys
+        from types import SimpleNamespace
+        from PySide6.QtCore import QSettings, QProcess, QRect
+        from PySide6.QtTest import QTest
+        from setup_dialog import SetupDialog
+        class Worker(QProcess):
+            def start(self, program, arguments):
+                super().start(sys.executable, ['-c', 'pass'])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/data'}), \
+                patch('setup_dialog.worker_process', side_effect=lambda parent: Worker(parent)):
+            for height, fitted in ((614, True), (720, True), (768, True), (1080, False), (1440, False)):
+                dialog = SetupDialog(settings=QSettings(tmp + '/prefs.ini', QSettings.IniFormat), page=3)
+                screen = SimpleNamespace(geometry=lambda height=height: QRect(0, 0, 1366, height))
+                with patch.object(dialog, 'screen', return_value=screen):
+                    dialog.show(); before = dialog.size()
+                    dialog.apply_desktop.click()
+                    until = time.monotonic() + 5
+                    while dialog.job and time.monotonic() < until: QTest.qWait(10)
+                    QTest.qWait(50)
+                self.assertEqual(dialog.isMaximized(), fitted, height)
+                if fitted:
+                    # What the bar leaves of the smallest of these screens: header and buttons still fit.
+                    self.assertEqual(dialog.minimumHeight(), 0)
+                    self.assertLess(dialog.minimumSizeHint().height(), 614 - 154)
+                else:
+                    self.assertEqual((dialog.size(), dialog.minimumHeight()), (before, 540))
+                dialog.reject(); dialog.deleteLater()
 
     def test_recommended_install_customization_failure_retry_and_skip(self):
         from PySide6.QtCore import QSettings, QProcess

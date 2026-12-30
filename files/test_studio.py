@@ -456,7 +456,7 @@ class StudioTest(unittest.TestCase):
         controller = self.window.task_controller
         task = controller.store.create_task('Test', directory=self.tmp, roots=[self.tmp], approved=True,
             steps=[dict(action='diagnose')], status='failed')
-        for language, allow, deny in [('de', 'Erlauben', 'Ablehnen'), ('en', 'Allow', 'Deny')]:
+        for language, allow, deny in [('de', 'Erlauben', 'Ablehnen'), ('en', 'Allow', 'Decline')]:
             for choice in (None, deny, allow):
                 seen = []
                 def answer():

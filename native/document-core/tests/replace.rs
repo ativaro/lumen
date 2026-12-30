@@ -788,24 +788,27 @@ fn damaged_unsupported_and_missing_files_are_reported_and_left_alone_while_the_o
     let cut = dir.put("cut.odt", &odt(&format!("<text:p>{OLD}</text:p>"))[..60]);
     let sheet = dir.put("table.xlsx", &docx(&para(&[run_of(OLD)])));
     let text = dir.put("note.txt", OLD.as_bytes());
+    let binary = dir.put("note.bin", OLD.as_bytes());
     let bad_xml = dir.put(
         "bad.docx",
         &package(&[("word/document.xml", b"<w:document><w:p>Lindenweg 12", false)]),
     );
     let missing = dir.0.join("gone.docx");
-    let others: Vec<Vec<u8>> = [&junk, &cut, &sheet, &text, &bad_xml]
+    let others: Vec<Vec<u8>> = [&junk, &cut, &sheet, &binary, &bad_xml]
         .iter()
         .map(|p| fs::read(p).unwrap())
         .collect();
 
     let done = replace(
-        &[&junk, &cut, &sheet, &text, &bad_xml, &missing, &good],
+        &[
+            &junk, &cut, &sheet, &binary, &bad_xml, &missing, &good, &text,
+        ],
         OLD,
         NEW,
         &[],
     );
     assert_eq!(done.code, 1, "{}", done.out);
-    for path in [&junk, &cut, &sheet, &text, &bad_xml, &missing] {
+    for path in [&junk, &cut, &sheet, &binary, &bad_xml, &missing] {
         let said = line(&done, path);
         assert!(
             said.starts_with("Fehler: ") && said.contains("unverändert"),
@@ -817,12 +820,14 @@ fn damaged_unsupported_and_missing_files_are_reported_and_left_alone_while_the_o
         "names what is supported"
     );
     assert_eq!(line(&done, &good), "vorher=1 ersetzt=1 danach=0");
+    assert_eq!(line(&done, &text), "vorher=1 ersetzt=1 danach=0");
+    assert_eq!(fs::read(&text).unwrap(), NEW.as_bytes());
     let last = done.out.lines().last().unwrap();
     assert!(
-        last.starts_with("Summe: Dateien=7") && last.contains("Fehler=6"),
+        last.starts_with("Summe: Dateien=8") && last.contains("Fehler=6"),
         "{last}"
     );
-    let now: Vec<Vec<u8>> = [&junk, &cut, &sheet, &text, &bad_xml]
+    let now: Vec<Vec<u8>> = [&junk, &cut, &sheet, &binary, &bad_xml]
         .iter()
         .map(|p| fs::read(p).unwrap())
         .collect();
@@ -835,6 +840,7 @@ fn damaged_unsupported_and_missing_files_are_reported_and_left_alone_while_the_o
             "cut.odt",
             "good.docx",
             "junk.docx",
+            "note.bin",
             "note.txt",
             "table.xlsx"
         ]
@@ -2318,4 +2324,735 @@ fn newer_functions_are_stored_the_way_the_file_format_names_them() {
                   COM.MICROSOFT.IFS(1;2)&amp;COM.MICROSOFT.CONCAT([.B1])&amp;\
                   COM.MICROSOFT.STDEV.S([.B1])&amp;XOR(1)&amp;SUM(1)\"";
     assert!(content.contains(stored), "{content}");
+}
+
+fn search_text(file: &Path) -> String {
+    let suffix = format!(".{}", file.extension().unwrap().to_str().unwrap());
+    let done = run(&["office-text", file.to_str().unwrap(), &suffix]);
+    assert_eq!(done.code, 0, "{}", done.err);
+    done.out
+}
+
+#[test]
+fn active_page_styles_are_the_same_for_blocks_search_and_replace() {
+    let dir = Dir::new();
+    let body = format!(
+        r#"<office:document-content {OPEN}>
+        <office:automatic-styles>
+          <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Letter"/>
+          <style:style style:name="P2" style:family="paragraph" style:master-page-name="Other"/>
+        </office:automatic-styles>
+        <office:body><office:text><text:h text:style-name="P1">Title</text:h>
+        <text:p>Welcome</text:p></office:text></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<office:document-styles {OPEN}>
+        <office:styles><style:style style:name="Letter" style:family="paragraph" style:master-page-name="Used"/></office:styles>
+        <office:master-styles>
+        <style:master-page style:name="Other"><style:header><text:p>Unused {OLD}</text:p></style:header></style:master-page>
+        <style:master-page style:name="Used">
+        <style:header><text:p>Linden<text:span>weg</text:span><text:s/>12</text:p></style:header>
+        <style:header-left style:display="false"><text:p>Hidden {OLD}</text:p></style:header-left>
+        <style:footer><text:p>{OLD}</text:p></style:footer></style:master-page>
+        </office:master-styles></office:document-styles>"#
+    );
+    let file = dir.put(
+        "letter.odt",
+        &package(&[
+            ("content.xml", body.as_bytes(), false),
+            ("styles.xml", styles.as_bytes(), false),
+        ]),
+    );
+    for address in [OLD, NEW] {
+        let blocks = read_blocks(&file);
+        assert!(
+            blocks.contains("\"part\": \"styles.xml/header\"")
+                && blocks.contains("\"part\": \"styles.xml/footer\""),
+            "{blocks}"
+        );
+        for text in [blocks, search_text(&file)] {
+            assert_eq!(text.matches(address).count(), 2, "{text}");
+            assert!(
+                text.contains("Title")
+                    && !text.contains("Unused")
+                    && !text.contains("Hidden")
+                    && !text.contains("Used"),
+                "{text}"
+            );
+        }
+        if address == OLD {
+            assert_eq!(
+                line(&replace(&[&file], OLD, NEW, &["--count-only"]), &file),
+                "vorher=2"
+            );
+            assert_eq!(
+                line(&replace(&[&file], OLD, NEW, &[]), &file),
+                "vorher=2 ersetzt=2 danach=0"
+            );
+            assert_eq!(part(&file, "styles.xml").matches(OLD).count(), 2);
+        }
+    }
+}
+
+#[test]
+fn default_and_explicit_page_styles_follow_the_body() {
+    let dir = Dir::new();
+    let first = format!(
+        r#"<office:document-content {OPEN}>
+        <office:automatic-styles><style:style style:family="paragraph" style:name="Break" style:master-page-name="Next"/></office:automatic-styles>
+        <office:body><office:text><text:p>First page</text:p><text:p text:style-name="Break">Second page</text:p></office:text></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<office:document-styles {OPEN}><office:master-styles>
+        <style:master-page style:name="Standard"><style:header><text:p>{OLD}</text:p></style:header></style:master-page>
+        <style:master-page style:name="Next"><style:footer><text:p>{OLD}</text:p></style:footer></style:master-page>
+        <style:master-page style:name="Last"><style:footer><text:p>Unused</text:p></style:footer></style:master-page>
+        </office:master-styles></office:document-styles>"#
+    );
+    let file = dir.put(
+        "pages.odt",
+        &package(&[
+            ("content.xml", first.as_bytes(), false),
+            ("styles.xml", styles.as_bytes(), false),
+        ]),
+    );
+    let text = read_blocks(&file);
+    assert_eq!(text.matches(OLD).count(), 2, "{text}");
+    assert!(!text.contains("Unused"));
+    assert_eq!(
+        line(&replace(&[&file], OLD, NEW, &[]), &file),
+        "vorher=2 ersetzt=2 danach=0"
+    );
+}
+
+#[test]
+fn oversized_styles_are_still_refused() {
+    let dir = Dir::new();
+    let content = part(
+        &dir.put("good.odt", &bare_odt("<text:p>Body</text:p>")),
+        "content.xml",
+    );
+    let bytes = package(&[
+        ("content.xml", content.as_bytes(), false),
+        ("styles.xml", &vec![b' '; 64 * 1024 * 1024 + 1], false),
+    ]);
+    let file = dir.put("file.odt", &bytes);
+    let read = Command::new(env!("CARGO_BIN_EXE_lumen-document"))
+        .args(["blocks", "odt"])
+        .arg(&dir.0)
+        .stdin(fs::File::open(&file).unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        !read.status.success() && String::from_utf8_lossy(&read.stdout).contains("parse_failed"),
+        "{read:?}"
+    );
+    assert_eq!(replace(&[&file], "Body", NEW, &[]).code, 1);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+}
+
+#[test]
+fn word_tables_boxes_and_margins_preserve_runs_in_both_readers() {
+    let dir = Dir::new();
+    let split = para(&[run_of("Linden"), run_of("weg 12")]);
+    let body = format!(
+        "<w:document {W}><w:body><w:tbl><w:tr><w:tc>{split}</w:tc></w:tr></w:tbl><w:p><w:r><w:txbxContent>{split}</w:txbxContent></w:r></w:p></w:body></w:document>"
+    );
+    let header = margin("hdr", &split);
+    let file = dir.put(
+        "letter.docx",
+        &package(&[
+            ("word/document.xml", body.as_bytes(), false),
+            ("word/header1.xml", header.as_bytes(), false),
+            (
+                "word/footnotes.xml",
+                split.replace("<w:p>", &format!("<w:p {W}>")).as_bytes(),
+                false,
+            ),
+            (
+                "word/endnotes.xml",
+                split.replace("<w:p>", &format!("<w:p {W}>")).as_bytes(),
+                false,
+            ),
+            ("word/comments.xml", header.as_bytes(), false),
+        ]),
+    );
+    for text in [read_blocks(&file), search_text(&file)] {
+        assert_eq!(text.matches(OLD).count(), 5, "{text}");
+    }
+    assert_eq!(
+        line(&replace(&[&file], OLD, NEW, &[]), &file),
+        "vorher=5 ersetzt=5 danach=0"
+    );
+    assert!(part(&file, "word/comments.xml").contains("Linden"));
+}
+
+#[test]
+fn excel_inline_rich_text_does_not_gain_spaces() {
+    let dir = Dir::new();
+    let file = dir.put("book.xlsx", &xlsx(Book {
+        rows: r#"<row r="1"><c r="A1" t="inlineStr"><is><r><t>Linden</t></r><r><t>weg 12</t></r></is></c></row>"#,
+        ..Book::default()
+    }));
+    assert!(read_blocks(&file).contains(OLD));
+    assert!(
+        cells(&[&file], &["--cell", "Haushalt!A1", "--count-only"])
+            .out
+            .contains(OLD)
+    );
+}
+
+#[test]
+fn calc_reads_cell_whitespace_notes_and_only_the_sheets_page_style() {
+    let dir = Dir::new();
+    let content = format!(
+        r#"<office:document-content {OPEN}>
+        <office:automatic-styles><style:style style:family="table" style:name="T" style:master-page-name="Report"/></office:automatic-styles>
+        <office:body><office:spreadsheet><table:table table:name="Empty" table:style-name="T"/>
+        <table:table table:name="Data" table:style-name="T">
+        <table:table-row><table:table-cell><text:p>Lindenweg<text:s/>12</text:p><office:annotation><text:p>CellNote</text:p></office:annotation></table:table-cell></table:table-row>
+        </table:table></office:spreadsheet></office:body></office:document-content>"#
+    );
+    let styles = format!(
+        r#"<office:document-styles {OPEN}><office:master-styles>
+        <style:master-page style:name="Default"><style:header><text:p>Unused</text:p></style:header></style:master-page>
+        <style:master-page style:name="Report"><style:header><style:region-left><text:p>SheetHeader</text:p></style:region-left></style:header></style:master-page>
+        </office:master-styles></office:document-styles>"#
+    );
+    let file = dir.put(
+        "book.ods",
+        &package(&[
+            ("content.xml", content.as_bytes(), false),
+            ("styles.xml", styles.as_bytes(), false),
+        ]),
+    );
+    let text = read_blocks(&file);
+    assert!(
+        text.contains(OLD)
+            && text.contains("CellNote")
+            && text.contains("SheetHeader")
+            && !text.contains("Unused"),
+        "{text}"
+    );
+    let search = search_text(&file);
+    let (first, second) = search.split_once('\u{c}').expect("two sheets");
+    assert!(first.contains("Empty") && second.contains("Data") && second.contains("CellNote"));
+}
+
+#[test]
+fn impress_reads_only_referenced_headers_and_footers_alongside_notes() {
+    let dir = Dir::new();
+    let content = format!(
+        r#"<office:document-content {OPEN} xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0">
+        <office:body><office:presentation>
+        <presentation:header-decl presentation:name="H">Heading</presentation:header-decl>
+        <presentation:footer-decl presentation:name="F">Closing</presentation:footer-decl>
+        <presentation:footer-decl presentation:name="G">Unused</presentation:footer-decl>
+        <draw:page presentation:use-footer-name="F"><text:p>SlideTitle</text:p>
+        <presentation:notes presentation:use-header-name="H"><text:p>About this slide</text:p></presentation:notes></draw:page>
+        </office:presentation></office:body></office:document-content>"#
+    );
+    let file = dir.put(
+        "slides.odp",
+        &package(&[("content.xml", content.as_bytes(), false)]),
+    );
+    let text = read_blocks(&file);
+    assert!(
+        text.contains("Heading")
+            && text.contains("Closing")
+            && text.contains("About this slide")
+            && !text.contains("Unused"),
+        "{text}"
+    );
+}
+
+#[test]
+fn powerpoint_follows_the_notes_link_of_the_actual_slide() {
+    let dir = Dir::new();
+    let file = dir.put("slides.pptx", &package(&[
+        ("ppt/slides/slide1.xml", b"<slide><p><t>Title</t></p></slide>", false),
+        ("ppt/slides/_rels/slide1.xml.rels", br#"<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/></Relationships>"#, false),
+        ("ppt/notesSlides/notesSlide2.xml", b"<notes><p><t>About this slide</t></p></notes>", false),
+        ("ppt/notesSlides/notesSlide1.xml", b"<notes><p><t>Unused</t></p></notes>", false),
+    ]));
+    let text = read_blocks(&file);
+    assert!(
+        text.contains("About this slide") && !text.contains("Unused"),
+        "{text}"
+    );
+    let search = search_text(&file);
+    assert_eq!(search.matches("Folie 1").count(), 1);
+    assert!(search.contains("About this slide") && !search.contains("Unused"));
+}
+
+#[test]
+fn a_textbox_does_not_split_a_match_in_the_surrounding_word_paragraph() {
+    let dir = Dir::new();
+    let body = format!(
+        "<w:p>{}<w:r><w:txbxContent>{}</w:txbxContent></w:r>{}</w:p>",
+        run_of("Linden"),
+        para(&[run_of("Box text")]),
+        run_of("weg 12")
+    );
+    let file = dir.put("box.docx", &bare_docx(&body));
+    assert_eq!(
+        line(&replace(&[&file], OLD, NEW, &["--count-only"]), &file),
+        "vorher=1"
+    );
+    let text = read_blocks(&file);
+    assert!(
+        text.contains(OLD) && text.matches("Box text").count() == 1,
+        "{text}"
+    );
+}
+
+#[test]
+fn plain_windows_text_preserves_every_other_byte_and_counts_the_written_copy() {
+    let dir = Dir::new();
+    let original = b"\x93M\xfcller\x94;\x80\r\n\tM\xfcller \rM\xfcller\n\x81";
+    let file = dir.put("prices.csv", original);
+    let count = run(&[
+        "replace",
+        file.to_str().unwrap(),
+        "--search",
+        "Müller",
+        "--count-only",
+    ]);
+    assert_eq!(line(&count, &file), "vorher=3");
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let report = replace(&[&file], "Müller", "Müller – Büro", &["--whole-paragraph"]);
+    assert_eq!(line(&report, &file), "vorher=2 ersetzt=2 danach=0");
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"\x93M\xfcller\x94;\x80\r\n\tM\xfcller \x96 B\xfcro \rM\xfcller \x96 B\xfcro\n\x81"
+    );
+    let report = replace(&[&file], "Müller", "Müller €", &[]);
+    assert_eq!(line(&report, &file), "vorher=3 ersetzt=3 danach=3");
+    assert_eq!(fs::read(&file).unwrap(), b"\x93M\xfcller \x80\x94;\x80\r\n\tM\xfcller \x80 \x96 B\xfcro \rM\xfcller \x80 \x96 B\xfcro\n\x81");
+}
+
+#[test]
+fn plain_utf8_keeps_the_bom_and_line_endings_and_latin1_stays_latin1() {
+    let dir = Dir::new();
+    for (name, original, expected) in [
+        (
+            "note.md",
+            "Grün\r\nÄpfel".as_bytes(),
+            "Blüht\r\nÄpfel".as_bytes(),
+        ),
+        (
+            "note.TXT",
+            "\u{feff}Grün\n".as_bytes(),
+            "\u{feff}Blüht\n".as_bytes(),
+        ),
+        (
+            "log.txt",
+            &b"Gr\xfcn\r\n\xe9\r"[..],
+            &b"Bl\xfcht\r\n\xe9\r"[..],
+        ),
+    ] {
+        let file = dir.put(name, original);
+        assert_eq!(
+            line(
+                &replace(&[&file], "Grün", "Blüht", &["--whole-paragraph"]),
+                &file
+            ),
+            "vorher=1 ersetzt=1 danach=0"
+        );
+        assert_eq!(fs::read(&file).unwrap(), expected);
+    }
+}
+
+#[test]
+fn plain_text_never_loses_bytes_when_the_replacement_does_not_fit() {
+    let dir = Dir::new();
+    for original in [b"\x93Gr\xfcn\x94".as_slice(), b"Gr\xfcn"] {
+        let file = dir.put("text.txt", original);
+        let before = fs::metadata(&file).unwrap().ino();
+        let refused = replace(&[&file], "Grün", "東京", &[]);
+        assert!(
+            refused.code == 1 && refused.out.contains("Zeichensatz"),
+            "{}",
+            refused.out
+        );
+        assert_eq!(
+            line(&replace(&[&file], "absent", "東京", &[]), &file),
+            "vorher=0 ersetzt=0 danach=0"
+        );
+        assert_eq!(fs::metadata(&file).unwrap().ino(), before);
+        assert_eq!(fs::read(&file).unwrap(), original);
+    }
+    assert_eq!(dir.names(), ["text.txt"]);
+}
+
+#[test]
+fn plain_whole_lines_keep_nonbreaking_spaces_around_a_match() {
+    let dir = Dir::new();
+    for (name, content, expected) in [
+        (
+            "raw.txt",
+            "\u{a0}Grün\u{2003}\n".as_bytes(),
+            "\u{a0}Gelb\u{2003}\n".as_bytes(),
+        ),
+        ("old.txt", &b"\xa0Gr\xfcn\xa0\r"[..], &b"\xa0Gelb\xa0\r"[..]),
+    ] {
+        let file = dir.put(name, content);
+        assert_eq!(
+            line(
+                &replace(&[&file], "Grün", "Gelb", &["--whole-paragraph"]),
+                &file
+            ),
+            "vorher=1 ersetzt=1 danach=0"
+        );
+        assert_eq!(fs::read(&file).unwrap(), expected);
+    }
+}
+
+// ---- reading shows what is there and nothing else ----
+
+fn open_parts(dir: &Dir, name: &str, body: &str, masters: &str, automatic: &str) -> PathBuf {
+    let extra = "xmlns:presentation=\"urn:oasis:names:tc:opendocument:xmlns:presentation:1.0\" xmlns:loext=\"urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0\"";
+    let content = format!(
+        "<office:document-content {OPEN} {extra}><office:automatic-styles>{automatic}</office:automatic-styles><office:body>{body}</office:body></office:document-content>"
+    );
+    let styles = format!(
+        "<office:document-styles {OPEN} {extra}><office:master-styles>{masters}</office:master-styles></office:document-styles>"
+    );
+    dir.put(
+        name,
+        &package(&[
+            ("content.xml", content.as_bytes(), false),
+            ("styles.xml", styles.as_bytes(), false),
+        ]),
+    )
+}
+
+fn counted(file: &Path, search: &str) -> String {
+    line(&replace(&[file], search, NEW, &["--count-only"]), file)
+}
+
+#[test]
+fn powerpoint_keeps_a_word_split_over_runs_together() {
+    let dir = Dir::new();
+    let file = dir.put("split.pptx", &package(&[(
+        "ppt/slides/slide1.xml",
+        b"<a:sld xmlns:a=\"a\"><a:p><a:pPr><a:tabLst><a:tab/></a:tabLst></a:pPr><a:r><a:t>Linden</a:t></a:r><a:r><a:t>weg</a:t></a:r><a:br/><a:r><a:t>Berlin</a:t></a:r></a:p></a:sld>",
+        false,
+    )]));
+    assert!(search_text(&file).contains("Lindenweg\nBerlin"));
+    let text = read_blocks(&file);
+    assert!(text.contains(r"Lindenweg\nBerlin"), "{text}");
+}
+
+#[test]
+fn title_fields_are_text_and_only_drawing_titles_are_not() {
+    let dir = Dir::new();
+    let body = r#"<office:text><text:h>Kopf <text:title>Mietvertrag</text:title></text:h><text:p>Betreff: <text:title>Mietvertrag Lindenweg</text:title> Ende<draw:custom-shape><svg:title>Zierde</svg:title><svg:desc>Zierde</svg:desc></draw:custom-shape></text:p></office:text>"#;
+    let masters = r#"<style:master-page style:name="Standard"><style:header><text:p><text:title>Titel im Kopf</text:title></text:p></style:header></style:master-page>"#;
+    let file = open_parts(&dir, "title.odt", body, masters, "");
+    for text in [read_blocks(&file), search_text(&file)] {
+        assert!(
+            text.contains("Betreff: Mietvertrag Lindenweg Ende")
+                && text.contains("Kopf Mietvertrag")
+                && text.contains("Titel im Kopf")
+                && !text.contains("Zierde"),
+            "{text}"
+        );
+    }
+    let sheet = r#"<office:spreadsheet><table:table table:name="T"><table:table-row><table:table-cell><text:p><text:title>Zellentitel</text:title></text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let file = open_parts(&dir, "title.ods", sheet, "", "");
+    assert!(read_blocks(&file).contains("Zellentitel"));
+}
+
+#[test]
+fn comments_are_read_as_notes_and_never_replaced() {
+    let dir = Dir::new();
+    let body = r#"<office:text><text:p>Vor<office:annotation><dc:creator>Bea</dc:creator><dc:date>2026-05-04T10:00:00</dc:date><text:p>Hausnummer</text:p></office:annotation> nach</text:p><text:p>Zwei</text:p></office:text>"#;
+    let file = open_parts(&dir, "note.odt", body, "", "");
+    let text = read_blocks(&file);
+    assert!(
+        text.contains("Paragraph 1: Vor nach")
+            && text.contains("Paragraph 2: Zwei")
+            && text.contains("Note 1: Hausnummer (Bea, 2026-05-04T10:00:00)"),
+        "{text}"
+    );
+    assert_eq!(counted(&file, "Hausnummer"), "vorher=0");
+    let slide = r#"<office:presentation><draw:page><office:annotation><text:p>Hausnummer</text:p></office:annotation><draw:frame><draw:text-box><text:p>Titel</text:p></draw:text-box></draw:frame></draw:page></office:presentation>"#;
+    let file = open_parts(&dir, "note.odp", slide, "", "");
+    let text = read_blocks(&file);
+    assert!(
+        text.contains(r"Slide 1 · Notes\nHausnummer") && text.contains(r"Slide 1\nTitel"),
+        "{text}"
+    );
+    assert!(search_text(&file).contains("Hausnummer"));
+}
+
+#[test]
+fn a_following_page_style_counts_without_saved_page_breaks() {
+    let dir = Dir::new();
+    let masters = format!(
+        r#"<style:master-page style:name="Standard"><style:header><text:p>Folgekopf {OLD}</text:p></style:header></style:master-page>
+        <style:master-page style:name="First" style:next-style-name="Standard"><style:header><text:p>Erstkopf {OLD}</text:p></style:header></style:master-page>
+        <style:master-page style:name="Loop" style:next-style-name="Loop"><style:header><text:p>Niemand {OLD}</text:p></style:header></style:master-page>"#
+    );
+    let automatic =
+        r#"<style:style style:name="P1" style:family="paragraph" style:master-page-name="First"/>"#;
+    let body = r#"<office:text><text:p text:style-name="P1">Langer Brief</text:p><text:p>Ende</text:p></office:text>"#;
+    let file = open_parts(&dir, "long.odt", body, &masters, automatic);
+    for text in [read_blocks(&file), search_text(&file)] {
+        assert!(
+            text.contains("Erstkopf") && text.contains("Folgekopf") && !text.contains("Niemand"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        line(&replace(&[&file], OLD, NEW, &[]), &file),
+        "vorher=2 ersetzt=2 danach=0"
+    );
+    assert_eq!(part(&file, "styles.xml").matches(OLD).count(), 1);
+}
+
+#[test]
+fn the_first_page_header_of_the_libreoffice_extension_is_read_and_replaced() {
+    let dir = Dir::new();
+    let masters = format!(
+        r#"<style:master-page style:name="Standard"><style:header><text:p>{OLD}</text:p></style:header><loext:header-first><text:p>Briefkopf {OLD}</text:p></loext:header-first><loext:footer-first><text:p>Brieffuss {OLD}</text:p></loext:footer-first></style:master-page>"#
+    );
+    let file = open_parts(
+        &dir,
+        "first.odt",
+        "<office:text><text:p>Text</text:p></office:text>",
+        &masters,
+        "",
+    );
+    let text = read_blocks(&file);
+    assert!(
+        text.contains("Briefkopf") && text.contains("Brieffuss"),
+        "{text}"
+    );
+    assert_eq!(
+        line(&replace(&[&file], OLD, NEW, &[]), &file),
+        "vorher=3 ersetzt=3 danach=0"
+    );
+}
+
+#[test]
+fn calc_header_placeholders_are_not_text() {
+    let dir = Dir::new();
+    let masters = r#"<style:master-page style:name="Default"><style:header><text:p><text:sheet-name>???</text:sheet-name></text:p><text:p><text:title>???</text:title></text:p></style:header><style:footer><text:p>Page <text:page-number>1</text:page-number></text:p></style:footer></style:master-page>"#;
+    let body = r#"<office:spreadsheet><table:table table:name="T"><table:table-row><table:table-cell><text:p>Wert</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>"#;
+    let file = open_parts(&dir, "default.ods", body, masters, "");
+    for text in [read_blocks(&file), search_text(&file)] {
+        assert!(text.contains("Page 1") && !text.contains("???"), "{text}");
+    }
+}
+
+#[test]
+fn a_switched_off_slide_footer_is_not_read() {
+    let dir = Dir::new();
+    let automatic = r#"<style:style style:name="off" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="false" presentation:display-header="false"/></style:style><style:style style:name="on" style:family="drawing-page"><style:drawing-page-properties presentation:display-footer="true"/></style:style>"#;
+    let body = r#"<office:presentation><presentation:header-decl presentation:name="H">Kopftext</presentation:header-decl><presentation:footer-decl presentation:name="F">Verborgen</presentation:footer-decl><presentation:footer-decl presentation:name="G">Sichtbar</presentation:footer-decl>
+        <draw:page draw:style-name="off" presentation:use-footer-name="F"><text:p>Eins</text:p><presentation:notes draw:style-name="off" presentation:use-header-name="H"><text:p>Notiz</text:p></presentation:notes></draw:page>
+        <draw:page draw:style-name="on" presentation:use-footer-name="G"><text:p>Zwei</text:p></draw:page></office:presentation>"#;
+    let file = open_parts(&dir, "off.odp", body, "", automatic);
+    for text in [read_blocks(&file), search_text(&file)] {
+        assert!(
+            text.contains("Sichtbar")
+                && text.contains("Notiz")
+                && !text.contains("Verborgen")
+                && !text.contains("Kopftext"),
+            "{text}"
+        );
+    }
+}
+
+/// A second entry of the same name: written under a placeholder and renamed in the archive's bytes.
+fn twice(parts: &[(&str, &[u8], bool)], name: &str) -> Vec<u8> {
+    let other = format!("{}~", &name[..name.len() - 1]);
+    let mut all = parts.to_vec();
+    let copy = parts.iter().find(|p| p.0 == name).unwrap().1;
+    all.push((&other, copy, false));
+    let mut bytes = package(&all);
+    for i in 0..=bytes.len() - name.len() {
+        if &bytes[i..i + name.len()] == other.as_bytes() {
+            bytes[i..i + name.len()].copy_from_slice(name.as_bytes());
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_damaged_extra_part_costs_only_its_own_text_and_nothing_is_written() {
+    let dir = Dir::new();
+    let content = part(
+        &dir.put("good.odt", &bare_odt("<text:p>Body</text:p>")),
+        "content.xml",
+    );
+    let odt = |styles: &[u8]| {
+        package(&[
+            ("content.xml", content.as_bytes(), false),
+            ("styles.xml", styles, false),
+        ])
+    };
+    for bytes in [
+        odt(b"not XML"),
+        odt(b""),
+        odt(b"<!DOCTYPE a [<!ENTITY b 'c'>]><a/>"),
+    ] {
+        let file = dir.put("file.odt", &bytes);
+        assert!(read_blocks(&file).contains("Body"));
+        assert!(search_text(&file).contains("Body"));
+        assert_eq!(replace(&[&file], "Body", NEW, &[]).code, 1);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    let word = format!(
+        "<w:document {W}><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p></w:body></w:document>"
+    );
+    for (name, bytes) in [
+        (
+            "twice.odt",
+            twice(&[("content.xml", content.as_bytes(), false)], "content.xml"),
+        ),
+        (
+            "twice.docx",
+            twice(
+                &[("word/document.xml", word.as_bytes(), false)],
+                "word/document.xml",
+            ),
+        ),
+    ] {
+        let file = dir.put(name, &bytes);
+        assert!(read_blocks(&file).contains("Body"), "{name}");
+        assert!(search_text(&file).contains("Body"), "{name}");
+        let done = replace(&[&file], "Body", NEW, &[]);
+        assert_eq!(done.code, 1, "{name}: {}", done.out);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    // A damaged running head of a Word file costs only itself.
+    for header in [&b"<not"[..], b"", b"<!DOCTYPE a [<!ENTITY b 'c'>]><a/>"] {
+        let bytes = package(&[
+            ("word/document.xml", word.as_bytes(), false),
+            ("word/header1.xml", header, false),
+        ]);
+        let file = dir.put("head.docx", &bytes);
+        assert!(read_blocks(&file).contains("Body"));
+        assert!(search_text(&file).contains("Body"));
+        assert_eq!(replace(&[&file], "Body", NEW, &[]).code, 1);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    let rels = br#"<Relationships><Relationship Id="r1" Type="x/notesSlide" Target="../notesSlides/notesSlide1.xml"/></Relationships>"#;
+    let slide: (&str, &[u8], bool) = ("ppt/slides/slide1.xml", b"<s><p><t>Body</t></p></s>", false);
+    let linked: (&str, &[u8], bool) = ("ppt/slides/_rels/slide1.xml.rels", rels, false);
+    for parts in [
+        vec![slide, linked],
+        vec![
+            slide,
+            linked,
+            ("ppt/notesSlides/notesSlide1.xml", &b"<not"[..], false),
+        ],
+        vec![
+            slide,
+            ("ppt/slides/_rels/slide1.xml.rels", &b"<not"[..], false),
+        ],
+    ] {
+        let file = dir.put("notes.pptx", &package(&parts));
+        assert!(read_blocks(&file).contains("Body"));
+        assert!(search_text(&file).contains("Body"));
+    }
+}
+
+#[test]
+fn many_stored_spaces_do_not_grow_the_reading() {
+    let dir = Dir::new();
+    let body = format!(
+        "<text:p>A{}B</text:p>",
+        "<text:s text:c=\"100000\"/>".repeat(50)
+    );
+    let file = dir.put("wide.odt", &bare_odt(&body));
+    let text = search_text(&file);
+    assert!(text.len() <= 2 + 50 * 40, "{}", text.len());
+
+    // A declared slide footer is read once, however many slides show it.
+    let slides = r#"<draw:page presentation:use-footer-name="F"/>"#.repeat(200);
+    let body = format!(
+        r#"<office:presentation><presentation:footer-decl presentation:name="F">{}</presentation:footer-decl>{slides}</office:presentation>"#,
+        "Fuss ".repeat(2000)
+    );
+    let text = search_text(&open_parts(&dir, "footer.odp", &body, "", ""));
+    assert!(
+        text.contains("Fuss") && text.len() < 20_000,
+        "{}",
+        text.len()
+    );
+}
+
+#[test]
+fn a_file_of_mixed_or_named_charsets_is_not_written_in_the_wrong_one() {
+    let dir = Dir::new();
+    // Mostly UTF-8 with one stray byte: nothing is changed and nothing is claimed.
+    let mixed = ["Mühlgasse Grüße\n".as_bytes(), b"\xff\n"].concat();
+    let file = dir.put("mixed.txt", &mixed);
+    for flags in [&["--count-only"][..], &[]] {
+        let done = replace(&[&file], "gasse", "weg", flags);
+        assert!(done.code == 1 && done.out.contains("UTF-8"), "{}", done.out);
+        assert_eq!(fs::read(&file).unwrap(), mixed);
+    }
+    // A German Windows-1252 file may hold a pair that happens to be UTF-8 as well.
+    let file = dir.put("fun.txt", b"\x84Spa\xdf\x93 M\xfcller K\xf6ln\n");
+    assert_eq!(
+        line(&replace(&[&file], "Köln", "Bonn", &[]), &file),
+        "vorher=1 ersetzt=1 danach=0"
+    );
+    for (name, before, after) in [
+        (
+            "a.xml",
+            &b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>Weg</a>"[..],
+            &b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>M\xfchle</a>"[..],
+        ),
+        (
+            "a.html",
+            &b"<meta charset=\"windows-1252\"><p>Weg</p>"[..],
+            &b"<meta charset=\"windows-1252\"><p>M\xfchle</p>"[..],
+        ),
+        (
+            "b.htm",
+            &b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">Weg"[..],
+            &b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">M\xfchle"[..],
+        ),
+        (
+            "u.xml",
+            &b"<?xml version=\"1.0\" encoding=\"utf-8\"?><a>Weg</a>"[..],
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><a>Mühle</a>".as_bytes(),
+        ),
+        // The mark at the beginning counts before the name in the file.
+        (
+            "bom.html",
+            "\u{feff}<meta charset=\"windows-1252\"><p>Weg</p>".as_bytes(),
+            "\u{feff}<meta charset=\"windows-1252\"><p>Mühle</p>".as_bytes(),
+        ),
+    ] {
+        let file = dir.put(name, before);
+        assert_eq!(
+            line(&replace(&[&file], "Weg", "Mühle", &[]), &file),
+            "vorher=1 ersetzt=1 danach=0"
+        );
+        assert_eq!(fs::read(&file).unwrap(), after, "{name}");
+    }
+    let euro = dir.put("e.html", b"<meta charset=windows-1252>Weg");
+    assert_eq!(replace(&[&euro], "Weg", "1 €", &[]).code, 0);
+    assert_eq!(
+        fs::read(&euro).unwrap(),
+        b"<meta charset=windows-1252>1 \x80"
+    );
+    // Another named charset: plain letters only.
+    let latin2 = b"<?xml version=\"1.0\" encoding=\"ISO-8859-2\"?><a>Weg</a>";
+    let file = dir.put("l.xml", latin2);
+    let done = replace(&[&file], "Weg", "Mühle", &[]);
+    assert!(
+        done.code == 1 && done.out.contains("Windows-1252"),
+        "{}",
+        done.out
+    );
+    assert_eq!(fs::read(&file).unwrap(), latin2);
+    assert_eq!(replace(&[&file], "Weg", "Tal", &[]).code, 0);
 }

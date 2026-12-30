@@ -25,7 +25,7 @@ If you already have the checkout, run `bash bootstrap.sh` from its root. The ins
 1. **Choose a language.** English and German are available. The system-language option uses German for German locales and English otherwise.
 2. **Set up a model** if you want assistant answers. Select an available provider and model. File browsing, reading and system monitoring are ready independently.
 3. **Add speech** if you want dictation or read-aloud. The wizard can prepare local speech recognition and a voice. Dictation language is a separate setting.
-4. **Choose your layout.** Activate the Lumen desktop to apply its panels, theme, wallpaper and decorations. Continue without activating it to keep your current layout. Activation saves the previous configuration and reports the backup location.
+4. **Choose your layout.** Activate the Lumen desktop to apply its panels, theme, wallpaper and decorations. This replaces your existing Plasma panels. Continue without activating it to keep your current layout. Activation saves the previous configuration and reports the backup location.
 
 Start **Lumen** from the application menu. You can return to the wizard through **Settings → This desktop → Maintenance → Setup**, or run `lumen-setup-wizard`. A user install also provides `~/.local/share/lumen/bin/lumen-setup-wizard`.
 
@@ -39,7 +39,7 @@ sudo pacman -S --needed base-devel git
 lumen-setup-wizard
 ```
 
-The package declares its desktop dependencies, including `plasma-workspace`. Its installer may request administrator authorization. To apply the Lumen layout from a terminal instead of the wizard, use `lumen-desktop-setup --apply --replace-panels` inside the target user's Plasma session. This replaces that user's panels. For the user-only path use bootstrap above.
+The package declares its desktop dependencies, including `plasma-workspace`. Its installer may request administrator authorization. To apply the Lumen layout from a terminal instead of the wizard, use `lumen-desktop-setup --apply` inside the target user's Plasma session. This replaces that user's panels after saving them. For the user-only path use bootstrap above.
 
 ## Interface language
 
@@ -93,7 +93,7 @@ Activation prints the backup directory under `~/.local/state/lumen/settings-back
 lumen-desktop-setup --restore /path/to/printed/backup
 ```
 
-Log in to Plasma again. The restore command refuses to overwrite an active Plasma session.
+For a user installation the command is `~/.local/share/lumen/bin/lumen-desktop-setup`. Log in to Plasma again. The restore command refuses to overwrite an active Plasma session.
 
 ## Uninstall
 

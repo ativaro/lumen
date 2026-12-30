@@ -28,7 +28,7 @@ class Troubleshooter(QWidget):
         }
         root = QVBoxLayout(self); root.setContentsMargins(0, 0, 0, 0); root.setSpacing(14)
         root.addWidget(label(tr('Prüfe die Grundlagen von Lumen und erhalte passende nächste Schritte. Die Prüfung ändert keine Einstellungen.')))
-        independent = QPushButton(tr('Server & Offline-Hilfe öffnen')); independent.setAutoDefault(False)
+        independent = QPushButton(tr('Server & Offline-Hilfe öffnen').replace('&','&&')); independent.setAutoDefault(False)
         independent.clicked.connect(lambda: self.open_independent()); root.addWidget(independent, 0, Qt.AlignLeft)
         controls = QHBoxLayout(); root.addLayout(controls)
         self.start = QPushButton(tr('Prüfung starten')); self.start.setObjectName('primary'); self.start.clicked.connect(self.run)

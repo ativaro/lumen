@@ -22,7 +22,7 @@ class DiagnosticsPage(QWidget):
         root.addWidget(self.tasks)
         from system_status import SystemStatus
         self.system_status = SystemStatus(self)
-        report = QPushButton(tr('Systemstatus & Wächterbericht')); root.addWidget(report)
+        report = QPushButton(tr('Systemstatus & Wächterbericht').replace('&','&&')); root.addWidget(report)
         report.clicked.connect(lambda: self.views.setCurrentIndex(2))
         from task_controller import TaskController
         self.task_controller = TaskController(self, store=store)

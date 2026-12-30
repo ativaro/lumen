@@ -45,6 +45,10 @@ class DictationTest(QWidget):
     def show_error(self, message): self.status.setText(message)
 
 
+# What the Lumen desktop takes of a screen's height at most: its bar 118, the dock 64, a window frame 36.
+DESKTOP_EDGES = 218
+
+
 class SetupDialog(QDialog):
     def __init__(self, parent=None, settings=None, page=0):
         super().__init__(parent)
@@ -58,6 +62,7 @@ class SetupDialog(QDialog):
         self.engine.apiDiagnostic.connect(self.record_diagnostic)
         self.job = None; self.checking = False; self.buffer = b''; self.last_message = ''
         self.result_model = ''; self.cancellable = False; self.providers = []; self.advance_after_job = False
+        self.way_back = ''
         self.setWindowTitle(tr('Lumen einrichten')); self.setWindowIcon(QIcon.fromTheme('lumen'))
         self.resize(780, 690); self.setMinimumSize(600, 540)
         root = QVBoxLayout(self); root.setContentsMargins(PAGE_MARGIN, 24, PAGE_MARGIN, 22); root.setSpacing(PAGE_SPACING)
@@ -297,8 +302,13 @@ class SetupDialog(QDialog):
                 self.settings.setValue('speechModel', self.result_model); self.settings.sync()
                 if self.settings.status() != QSettings.NoError:
                     self.last_message = tr('Installiert, aber die Modellwahl konnte nicht gespeichert werden.')
-            if code == 0 and action == 'desktop':
-                self.desktop_status.setText(tr('Lumen-Desktop aktiviert · ') + self.desktop_theme.currentText())
+            if action == 'desktop':
+                said = [tr('Lumen-Desktop aktiviert · ') + self.desktop_theme.currentText()] if code == 0 else []
+                if self.way_back:  # also after a failure: a half finished activation needs it most
+                    said.append(tr('Zurück zum Desktop, wie er beim Öffnen dieses Assistenten war: Melde dich von Plasma ab, melde '
+                                   'dich in einer Textkonsole an (meist Strg+Alt+F3) und führe dort aus:\n{0}', self.way_back))
+                if said: self.desktop_status.setText('\n\n'.join(said))
+                self.fit_the_desktop()
             if code == 0 and action in ('voice', 'voice-multilingual'):  # saving the form must not undo what speaks now
                 from lumen_tts import available, engine
                 # A saved choice that was never installed gives way to the small voice just set up.
@@ -322,6 +332,12 @@ class SetupDialog(QDialog):
         if action in ('dictation', 'voice') and Path(model).is_file(): arguments.extend(['--existing-model', model])
         proc.start(sys.executable, arguments)
 
+    def fit_the_desktop(self):
+        """The new panels leave less space, and only the compositor knows how much: a maximized window follows it."""
+        if self.screen().geometry().height() < self.height() + DESKTOP_EDGES:
+            self.setMinimumHeight(0)  # the pages scroll, header and buttons stay
+            self.showMaximized()
+
     def read_job(self):
         if not self.job: return
         self.buffer += bytes(self.job.readAllStandardOutput())
@@ -336,6 +352,7 @@ class SetupDialog(QDialog):
             if percent >= 0: self.progress.setValue(percent)
             self.cancellable = bool(data.get('cancellable', False)); self.cancel.setEnabled(self.cancellable)
             self.result_model = data.get('model', self.result_model)
+            self.way_back = self.way_back or data.get('restore', '')  # later backups hold the changed desktop
 
     def cancel_job(self):
         if self.job and self.cancellable:

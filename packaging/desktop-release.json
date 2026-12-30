@@ -1,13 +1,17 @@
 {
-  "version": "1.2.0-280",
+  "version": "1.2.0-281",
   "changes": [
-    "Lumen Desktop verbindet sich mit einem Server ohne eigene Domain jetzt allein über den Verbindungslink, ohne Terminalbefehl. Dafür muss auch dein Lumen Server aktuell sein. Erlaube die Verbindung nur, wenn du den Link gerade selbst erstellt hast.",
-    "Lumen Desktop now connects to a server without its own domain with just the connection link, without a terminal command. Your Lumen Server has to be up to date for this. Allow the connection only if you have just created the link yourself.",
-    "Bestätigt der Server das Trennen nicht, etwa weil er weg oder neu installiert ist, kannst du „Nur auf diesem Desktop trennen“ wählen. Beide Trennen-Fenster sagen jetzt, dass nicht gesendete Nachrichten und Entwürfe aus Chat & Meet auf diesem Desktop gelöscht werden.",
-    "If the server does not confirm a disconnection, for example because it is gone or was installed anew, you can choose “Disconnect on this desktop only”. Both disconnect dialogs now say that unsent messages and drafts from Chat & Meet on this desktop are deleted.",
-    "Fehler der Serververbindung, die bisher nur auf Deutsch kamen, erscheinen jetzt auf Englisch, wenn Lumen auf Englisch läuft.",
-    "Server connection errors used to be in German only; when Lumen runs in English, they are now in English.",
-    "Wartet ein Auftrag auf deinem Server auf eine Arbeit, etwa eine Abschrift oder einen Teilauftrag, sagt das Fenster „Wartet, bis die Arbeit fertig ist“.",
-    "When a task on your server waits for work, such as a transcription or a subtask, the window says “Waiting for the work to finish”."
+    "Die Suche in Dateiinhalten und die Übernahme von PDF-Text lesen jetzt Einträge in ausfüllbaren PDF-Formularen. Die Suche findet auch Kopf- und Fußzeilen in Word- und OpenDocument-Texten und Kommentare in OpenDocument-Texten. Zu welcher gedruckten Zeile ein Eintrag gehört, weiß Lumen nur, wenn das Formular seine Felder eindeutig benennt.",
+    "Searching file contents and importing PDF text now read entries in fillable PDF forms. The search also finds headers and footers in Word and OpenDocument texts, and comments in OpenDocument texts. Lumen can tell which printed line an entry belongs to only when the form names its fields clearly.",
+    "In PDFs kleben Beträge und Vermerke in derselben Zeile nicht mehr zusammen, und große und kleine Schrift bleibt in einer Zeile. Spalten liest Lumen weiter quer. Frühere Markierungen im Reader folgen ihrem Wortlaut; ist er nicht eindeutig zu finden, weist der Reader darauf hin.",
+    "In PDFs, amounts and notes on the same line are no longer glued together, and large and small type stays on one line. Columns are still read straight across. Earlier marks in Reader follow the words they quote; if those cannot be found for certain, Reader tells you.",
+    "Den Lumen-Desktop einzurichten ersetzt jetzt auch Plasmas Standardleiste und eigene Leisten, nach einer Sicherung; der Assistent zeigt den Befehl, der sie aus der Textkonsole zurückholt. Im Dock stehen auch die virtuellen Arbeitsflächen, ein vorhandener Akku und bei mehreren Tastaturbelegungen die gewählte.",
+    "Setting up the Lumen desktop now also replaces Plasma’s default panel and panels of your own, after a backup; the setup wizard shows the command that brings them back from a text console. The dock also holds the virtual desktops, the battery where there is one and, with several keyboard layouts, the current one.",
+    "Getipptes in der oberen Leiste ist jetzt in jedem Theme lesbar, Alt+F4 schließt sie nicht mehr, und beim Ausschalten blitzt das Startmenü nicht mehr auf. Im Lumen-Fenster sind Fensterknöpfe, „···“, gewählte Reiter und Listen wieder zu erkennen. Das Verbinden-Fenster passt auf niedrige Schirme.",
+    "What you type into the top bar is now readable in every theme, Alt+F4 no longer closes the bar, and the start menu no longer flashes on “Turn off”. Window buttons, “···”, chosen tabs and lists in the Lumen window can be seen again, and the connect window fits low screens.",
+    "Eine beschädigte Serververbindung wird genannt und lässt sich trennen. Trennen oder Ändern beendet eine ruhende KI-Engine samt Hintergrundbefehlen. Nach dem Verbinden fragt Lumen den Server; stellt erst das Senden um, gehen Anhänge beim zweiten Senden mit. Von Lumen Fortgesetztes heißt „Automatisch fortgesetzt“, ein wartender Teilauftrag „Wartet“.",
+    "A damaged server connection is now named and can be disconnected. Removing or changing it ends an idle AI engine and its background commands. After connecting, Lumen asks your server; if it switches only as you send, attachments go with your second send. Turns Lumen continues read “Continued automatically”, a waiting subtask “Waiting”.",
+    "lumen-document ersetzt jetzt auch Text in .txt, .md und .csv. Auf Englisch sind weitere Texte übersetzt, auch Git-Fehler in Lumen Code. Lumen Drive zeigt Ortszeit, Geräte zeigen „Zuletzt verbunden“ als Datum, und Knöpfe und Menüs mit „&“ sind wieder richtig beschriftet.",
+    "lumen-document can now replace text in .txt, .md and .csv files. More texts appear in English, including Git errors in Lumen Code. Lumen Drive shows local time, devices show “Last connected” as a date, and buttons and menus with “&” are labelled correctly again."
   ]
 }
