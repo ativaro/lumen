@@ -22,7 +22,12 @@ def check_settings_shortcuts(device, root, bindir):
 
     def current():
         win = session.foreground()
-        return win if win and win[0] == 'lumen-settings' else None
+        # Settings shows as Lumen, its installed launcher, and so does the search window: take the settings process.
+        if not win or win[0] != 'lumen' or not session.bus.name_has_owner(service):
+            return None
+        bus = session.bus.get_object('org.freedesktop.DBus', '/org/freedesktop/DBus')
+        pid = bus.GetConnectionUnixProcessID(service, dbus_interface='org.freedesktop.DBus')
+        return win if win[3] == pid else None
 
     start = time.monotonic()
     keys('press 125', 'key 23', 'release 125')  # Super+I

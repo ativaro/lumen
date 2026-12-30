@@ -70,9 +70,10 @@ class Desktop:
             app, replaces, icon, summary, body, actions, hints, timeout = parameters.unpack()
             self.last += 0 if replaces else 1
             number = replaces or self.last
+            shown = self.shown  # an ending program is gone once it has its answer, and the next test has its own queue
             invocation.return_value(GLib.Variant('(u)', (number,)))
-            self.shown.put(SimpleNamespace(number=number, sender=sender, app=app, summary=summary, body=body,
-                                           actions=actions, hints=hints, replaces=replaces))
+            shown.put(SimpleNamespace(number=number, sender=sender, app=app, summary=summary, body=body,
+                                      actions=actions, hints=hints, replaces=replaces))
         else:
             self.closed.append(parameters.unpack()[0])
             invocation.return_value(None)

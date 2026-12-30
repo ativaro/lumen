@@ -93,6 +93,7 @@ class Companion(QWidget):
         self.auto.toggled.connect(self.automatic_changed); body.addWidget(self.auto)
         self.approve = QPushButton(tr('Bildverarbeitung erlauben und starten')); self.approve.setObjectName('primary')
         self.approve.clicked.connect(self.send_image); self.approve.hide(); body.addWidget(self.approve)
+        self.shown = ''  # the answer on screen without the history; None while the history is shown
         self.answer = AnswerView(); self.answer.setOpenLinks(False)
         # No external resources or automatic remote image downloads from model output.
         self.answer.setFrameShape(QFrame.NoFrame)
@@ -113,6 +114,7 @@ class Companion(QWidget):
         self.voice.transcribedText.connect(self.submit)
         self.voice.changed.connect(self.voice_changed); self.voice.levelChanged.connect(self.indicator.set_level)
         self.voice.failed.connect(self.show_error); self.voice.setupRequested.connect(self.speech_setup)
+        self.backend.messagesChanged.connect(self.live_answer)
         self.backend.completed.connect(self.completed)
         self.backend.busyChanged.connect(lambda _: self.update_controls())
         self.setStyleSheet('''QLabel#guideNotice {font-size:12px;}
@@ -134,12 +136,28 @@ class Companion(QWidget):
             self.pause(); self.leave()
         else: self.close()
 
+    def show_answer(self, text):
+        """An answer that grows or ends stays where it is being read; another one starts at its top."""
+        from search_document import render
+        scroll = self.answer.verticalScrollBar()
+        position = scroll.value() if self.shown is not None and text.startswith(self.shown) else 0
+        self.shown = text.rstrip()
+        self.answer.setHtml(render(text)); scroll.setValue(position)
+
+    def live_answer(self, messages):
+        if self.active and not self.closing and messages:
+            self.render_answer()
+
     def render_answer(self):
         from search_document import message_rows, render
         rows, last = message_rows(self.backend.messages)
         if self.history.isChecked():
+            scroll = self.answer.verticalScrollBar()
+            position = scroll.value() if scroll.value() < scroll.maximum() else None
             self.answer.setHtml(''.join(render(('### '+(tr('Du') if row['role']=='user' else 'Lumen')+'\n\n'+row['text'])) for row in rows))
-        elif last: self.answer.setHtml(render(last))
+            scroll.setValue(position if position is not None else scroll.maximum())
+            self.shown = None
+        elif last: self.show_answer(last)
 
     def run_worker(self, mode, callback):
         generation = self.generation
@@ -226,9 +244,7 @@ class Companion(QWidget):
     def completed(self, success, answer):
         if not self.active or self.closing: return
         if success:
-            from search_document import render
-            self.answer.setHtml(render(answer))
-            if self.history.isChecked(): self.render_answer()
+            if not self.history.isChecked(): self.show_answer(answer)
             self.status.setText(tr('Dein nächster Schritt · du bedienst das Fenster'))
             if self.auto.isChecked(): self.timer.start()
         else:

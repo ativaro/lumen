@@ -283,7 +283,8 @@ ApplicationWindow {
                             if (rows[i].role === "user") { userKey = String(rows[i].key); userIndex = i; break }
                         }
                         const first = rows.length ? String(rows[0].key) : ""
-                        if (first !== firstKey || userKey !== lastUserKey || !rows.length) anchoringTurn = true
+                        const incoming = window.controller.execution === "server" && userKey !== String(userIndex)
+                        if (first !== firstKey || !rows.length || (!incoming && userKey !== lastUserKey)) anchoringTurn = true
                         firstKey = first; lastUserKey = userKey; turnIndex = userIndex
                         while (messageSlots.count < rows.length) messageSlots.append({slot: messageSlots.count})
                         if (messageSlots.count > rows.length) messageSlots.remove(rows.length, messageSlots.count - rows.length)
@@ -473,6 +474,7 @@ ApplicationWindow {
     Popup {
         id: options
         objectName: "conversationOptions"
+        focus: true
         x: Math.max(20, window.width - width - 35); y: 68
         width: Math.min(360, window.width - 40); padding: 20
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

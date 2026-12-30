@@ -53,6 +53,25 @@ def assert_buttons_unclipped(case, container, buttons, *, full_width=()):
             case.assertGreaterEqual(btn.width(), btn.minimumSizeHint().width(), btn.text() or btn.accessibleName())
 
 
+class WindowIdentity(unittest.TestCase):
+    def test_only_the_main_launcher_claims_lumen_windows(self):
+        entries = Path(__file__).resolve().parents[1] / 'data' / 'applications'
+        self.assertEqual([entry.name for entry in entries.glob('*.desktop')
+                          if 'startupwmclass=lumen' in entry.read_text().lower().splitlines()], ['lumen.desktop'])
+
+    def test_settings_uses_the_installed_lumen_identity(self):
+        import settings_dialog
+        with patch('app.create_app') as create, patch('lumen_activation.SingleWindow'):
+            settings_dialog.main()
+            create.return_value.setDesktopFileName.assert_called_once_with('lumen')
+
+    def test_connector_uses_its_status_window_launcher(self):
+        with patch.object(gui, 'QApplication') as create, patch('appearance.apply_design'), \
+                patch.object(gui, 'PairingDialog'), patch('sys.argv', ['lumen-server-connect']):
+            gui.main()
+            create.return_value.setDesktopFileName.assert_called_once_with('lumen-server-connect')
+
+
 class ConnectionPaths(SettingsFixture):
     def setUp(self):
         super().setUp()
@@ -71,7 +90,8 @@ class ConnectionPaths(SettingsFixture):
         d.open_page(d.server_page)
         view = d.connection
         settle(view)
-        self.assertEqual(view.role.text(), 'Rolle unbekannt')
+        self.assertTrue(view.role.isHidden() and view.role_title.isHidden())
+        self.assertTrue(view.grants.isVisible())
         self.assertEqual(view.account.text(), 'Konto im Browser öffnen')
         self.assertTrue(view.account.isVisible())
         with patch('PySide6.QtGui.QDesktopServices.openUrl', return_value=True) as browser:
@@ -354,8 +374,8 @@ class ConnectionPaths(SettingsFixture):
             )
             self.assertEqual(d.nav.currentItem().text(), 'Connections and devices')
             self.assertEqual(d.page_info[d.server_page]['title'], 'Server connection')
-            self.assertEqual(view.role_title.text(), 'Role on this server')
-            self.assertEqual(view.role.text(), 'Role unknown')
+            self.assertTrue(view.role.isHidden() and view.role_title.isHidden())
+            self.assertIn('device permissions', view.grants.text())
             self.assertEqual(view.account.text(), 'Open account in browser')
             self.assertIn('Programs for Lumen', view.programs.accessibleName())
             self.assertIn('Commands on this computer', view.computer.accessibleName())

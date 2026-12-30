@@ -898,6 +898,23 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(start.call_args.args[0], ['/synthetic/lumen-service', 'server-programs', 'run'])
         self.assertEqual(start.call_args.kwargs['stdin'], subprocess.PIPE)
 
+    def test_watch_ends_quietly_when_the_pairing_goes_away(self):
+        from unittest.mock import patch
+        import lumen_connect as client
+        for present in (False, True):
+            with self.subTest(present=present), patch.object(sys, 'argv', ['lumen-connect', 'watch']), \
+                    patch.object(client, 'sync_data') as sync, patch.object(client, 'serve_programs'), \
+                    patch.object(client, 'report_inventory'), patch.object(client, 'watch_notices'), \
+                    patch.object(client, 'desktop_requests') as requests, patch('sys.stderr') as err, \
+                    patch.object(client.time, 'sleep', side_effect=AssertionError('retry after disconnect')), \
+                    patch.object(client.lumen_service, 'ask') as read, patch.object(client, 'synchronize') as synchronize:
+                read.return_value = dict(pairing='{}' if present else None)
+                synchronize.side_effect = lambda _: read.return_value.update(pairing=None)
+                client.main()
+                self.assertEqual(sync.call_count, int(present))
+                requests.assert_not_called()
+                err.write.assert_not_called()
+
     def test_a_full_disk_keeps_the_connection_and_a_revoked_pairing_turns_the_computer_off(self):
         import sqlite3
         import urllib.error

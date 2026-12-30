@@ -374,6 +374,9 @@ class ChatPanel(QWidget):
         self.composer.setPlainText(str(state.get('draft', ''))[:100000])
         self.update_context()
         self.status.setText(tr('Wiederhergestellt · Kein Auftrag wurde erneut gestartet'))
+        if self.backend.session and getattr(self.backend, 'execution', '') == 'server':
+            self.backend.poll()
+            self.backend.refresh_sessions()  # names the restored conversation, also in a list that was there before
 
     def choose_execution(self):
         self.backend.set_execution(self.execution.currentData())
@@ -711,9 +714,15 @@ class ChatPanel(QWidget):
         if user_key is None and answer_key != getattr(self, '_answer_key', None): new_turn = answer_index
         self._user_key = user_key
         self._answer_key = answer_key
-        self.rendered = entries
+        shown, self.rendered = self.rendered, entries  # empty when this conversation is only now being opened
         scroll = self.transcript.verticalScrollBar()
         position = scroll.value()
+        # A server turn can arrive from another device while she is reading. Her own
+        # unsent row has no id yet and still starts at the top when she sends it.
+        if (shown and getattr(self.backend, 'execution', '') == 'server' and user_key
+                and isinstance(user_key[1], str)
+                and not getattr(self.transcript, 'anchoring', position >= scroll.maximum())):
+            new_turn = None
         document = []
         for index, (role, text, activity) in enumerate(entries):
             # Qt's Markdown parser handles formatting without interpreting raw HTML.

@@ -9,8 +9,8 @@ import os
 import stat
 import json
 
-from PySide6.QtCore import QDate, QLocale, QObject, QTime, Signal, Slot
-from assistant_backend import OpenCodeBackend
+from PySide6.QtCore import QDate, QLocale, QObject, QTime, QTimer, Signal, Slot
+from assistant_backend import Channel, OpenCodeBackend
 from lumen_conversation_binding import connection, has_pairing, PREFIX
 from lumen_i18n import language, tr
 import seat_notice
@@ -165,6 +165,11 @@ class DesktopBackend(OpenCodeBackend):
         self.server_origin = ''
         self.binding = ''
         self.seat = 'used'  # what the service last reported: 'used', 'missing' or 'rejected' (seat_notice.py)
+        self.conversation_id = ''
+        self.events = None
+        self.reconnect = QTimer(self)
+        self.reconnect.setSingleShot(True)
+        self.reconnect.timeout.connect(self._watch)
         self.remote_active = False
         self.remote_key = ''
         self.cancel_requested = False
@@ -308,6 +313,65 @@ class DesktopBackend(OpenCodeBackend):
         self.part_requests[identity] = token
         self._run(('parts', identity, token), lambda request: request(path))
 
+    def _unwatch(self):
+        self.reconnect.stop()
+        if self.events is not None:
+            self.events.close()
+            self.events = None
+
+    def detach(self):
+        self._unwatch()
+        super().detach()
+
+    def _watch(self):
+        """One subscription for the selected server conversation, including between turns."""
+        if (not self.conversation_id or self.events or self.reconnect.isActive()
+                or self.execution != 'server' or self.remote_key):
+            return
+        from lumen_connect import _connection
+        try:
+            config, binding = connection()
+            if binding != self.binding:
+                return
+            request = dict(op='bridge.events', conversation=self.conversation_id,
+                           current=self.identity(), **_connection(config))
+        except (OSError, KeyError, ValueError):
+            self.reconnect.start(3000)
+            return
+
+        def closed():
+            self.events = None
+            self.reconnect.start(3000)
+
+        self.events = Channel(self, request, self._changed, closed)
+
+    def _changed(self, change):
+        row = change.get('task')
+        if not change.get('changed') and (not row or row.get('conversation_id') != self.conversation_id):
+            return
+        try:
+            if connection()[1] != self.binding:
+                self._unwatch()
+                return
+        except (OSError, KeyError, ValueError):
+            self._unwatch()
+            self.reconnect.start(3000)
+            return
+        if change.get('changed'):
+            self.poll()
+            return
+        # No reply to the old turn (including an outstanding decision or Stop) may
+        # update the next one. Display it through the very same path as a local poll.
+        self.generation += 1
+        self.timer.stop()
+        self.cancel_requested = self.remote_active = False
+        self.permissions.clear()
+        self.permission_replies.clear()
+        self.publish_requests()
+        self.session = PREFIX + self.binding + '/' + row['id']
+        self.sessionChanged.emit(self.session)
+        self._received((self.generation, 'poll', (row, change['history']), False))
+
     def _run(self, operation, function):
         generation, binding = self.generation, self.binding
         submission = (binding, self.session, self.remote_key)
@@ -337,12 +401,16 @@ class DesktopBackend(OpenCodeBackend):
                     reason = reason or (tr('Der Auftrag überschreitet das Serverlimit. Bitte den Text kürzen oder weniger Quellen auswählen.') if error.code == 413
                                         else tr('Der Server hat den Auftrag nicht angenommen (HTTP {0}).', error.code))
                     return generation, operation, dict(rejected_submission=submission, local_context_error=reason), False
+                if operation == 'poll' and error.code in DISTURBED:
+                    return generation, operation, 'retry', True
                 if operation in ('submit', 'receipt') and error.code in DISTURBED:
                     return generation, operation, dict(later=submission), False
                 return generation, operation, None, True
             except Exception as error:
                 # Never expose bearer headers, provider responses or credentials. An answer that is too large is told
                 # apart from none: the Server is there, and what was sent has arrived.
+                if operation == 'poll' and isinstance(error, (OSError, http.client.HTTPException)):
+                    return generation, operation, 'retry', True
                 return generation, operation, getattr(error, 'too_large', None), True
         reply = Reply()
         reply.result.connect(self._received)
@@ -393,7 +461,8 @@ class DesktopBackend(OpenCodeBackend):
                 self.submitting = self.polling = False
                 if not self.cancel_requested:
                     self.statusChanged.emit(tr('Server · Vorübergehend gestört, Lumen versucht es gleich noch einmal …'))
-                self.timer.start(0 if self.cancel_requested else min(60000, 3000 << min(self.disturbed, 5)))
+                # Stop during the handover asks at once whether it arrived, and then waits like any other try.
+                self.timer.start(0 if self.cancel_requested and operation == 'submit' else min(60000, 3000 << min(self.disturbed, 5)))
                 self.disturbed += 1
             return
         if operation == 'submit':
@@ -407,10 +476,20 @@ class DesktopBackend(OpenCodeBackend):
                 self.handover = None
                 self.remember(self.remote_key,remove=True);self.remote_key='';self.remote_active=False
                 self.polling=False;self.timer.stop();self.set_busy(False)
+                self._watch()
                 self.failed.emit(data['local_context_error'])
                 self.statusChanged.emit(tr('Anfrage fehlgeschlagen') if 'rejected_submission' in data else tr('Auswahl verkleinern und erneut senden.'))
                 return
         if error:
+            if operation == 'poll' and data == 'retry':
+                self.polling = False
+                if self.cancel_requested:  # Stop still goes out; where it does not arrive either, the view is free
+                    self._cancel()
+                    return
+                # A lost read is not a failed submission. Keep the turn and its draft.
+                self.statusChanged.emit(tr('Server · Vorübergehend gestört, Lumen versucht es gleich noch einmal …'))
+                self.timer.start(3000)
+                return
             if operation in ('models','approvals','approval_reply'):
                 if operation=='models':self.serverModelsChanged.emit([])
                 elif operation=='approval_reply':
@@ -500,14 +579,22 @@ class DesktopBackend(OpenCodeBackend):
             self.clear_steps()
             return
         self.message_id = str(row['id'])
+        if row.get('conversation_id') and self.session:
+            self.conversation_id = row['conversation_id']
+            self._watch()
         self.part_requests.pop(self.message_id, None)
-        self.task_parts[self.message_id] = row.get('parts') or []
-        self.partsChanged.emit()
+        parts = row.get('parts') or []
+        if self.task_parts.get(self.message_id) != parts:
+            self.task_parts[self.message_id] = parts
+            self.partsChanged.emit()
         latest = {item['id'] for item in history}
         self.history_rows = [item for item in self.history_rows if item['id'] not in latest]+history
         self.history_more = bool(self.history_rows and self.history_rows[0].get('parent_id'))
-        self.messages = message_rows(self.history_rows)
-        self.messagesChanged.emit(self.messages)
+        messages = message_rows(self.history_rows)
+        changed = self.messages != messages
+        if changed:
+            self.messages = messages
+            self.messagesChanged.emit(messages)
         state = row['state']
         self.waits_for_part = state == 'waiting_approval' and row.get('waits_for_part') is True
         if state != 'waiting_approval':self.answered_elsewhere = False
@@ -533,7 +620,9 @@ class DesktopBackend(OpenCodeBackend):
                     result = '\n'.join(filter(None, (result, provider_note(row))))
                     self.failed.emit(result)
                 self.completed.emit(state == 'completed', result)
-            self.refresh_sessions()
+            # An event of some other task reads this conversation again; that keeps the loaded list pages.
+            if was_active or changed or not self.server_sessions:
+                self.refresh_sessions()
         elif self.cancel_requested and operation != 'cancel':
             self._cancel()
         else:
@@ -579,6 +668,8 @@ class DesktopBackend(OpenCodeBackend):
     def new_conversation(self, directory=None):
         if not super().new_conversation(directory):
             return False
+        self._unwatch()
+        self.conversation_id = ''
         self.remote_active = False
         self.remote_key = ''
         self.cancel_requested = False
@@ -706,6 +797,10 @@ class DesktopBackend(OpenCodeBackend):
         if len(context)+sum(ref['kind']=='drive_file' for ref in drive_refs)+bool(note)>20:
             self.remember(self.remote_key,remove=True);self.remote_key=''
             self.failed.emit(tr('Ein Servergespräch unterstützt höchstens 20 Anhänge einschließlich Auswahlbeschreibung. Bitte weniger Dateien auswählen oder in diesem Gespräch unter „Ausführung“ „Dieses Gerät“ wählen.'));return False
+        self._unwatch()
+        self.generation += 1
+        self.polling = False
+        self.timer.stop()
         self.clear_steps()
         receipt = UUID(self.remote_key)
         self.remote_active = True

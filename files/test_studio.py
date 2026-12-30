@@ -125,6 +125,50 @@ class StudioTest(unittest.TestCase):
             other.chat.composer.setPlainText.assert_called_once()
             other.chat.backend.send.assert_not_called()
 
+    def test_a_server_turn_from_elsewhere_keeps_the_reading_position(self):
+        from desktop_backend import message_rows
+        chat = self.window.chat
+        view = chat.transcript
+        chat.backend.execution = 'server'
+        chat.backend.session = 'first'
+        history = [dict(id='first', prompt='Question', result='Old answer\n\n' * 80)]
+        chat.show_messages(message_rows(history))
+        QTest.qWait(80)
+        view.reading()
+        view.verticalScrollBar().setValue(120)
+        chat.backend.session = 'second'
+        chat.backend.sessionChanged.emit('second')
+        history.append(dict(id='second', prompt='From phone', result='More'))
+        chat.show_messages(message_rows(history))
+        QTest.qWait(80)
+        self.assertAlmostEqual(view.verticalScrollBar().value(), 120, delta=2)
+        self.assertTrue(view.latest.isVisible())
+
+    def test_a_server_conversation_opens_at_its_newest_turn(self):
+        from assistant import ChatPanel
+        from desktop_backend import message_rows
+        history = [dict(id=str(n), prompt='Question %d' % n, result='Answer\n\n' * 30) for n in range(4)]
+        panel = ChatPanel(self.tmp, settings=self.settings)
+        panel.resize(420, 600)
+        panel.show()
+        chat = self.window.chat
+        for view in (panel, chat):
+            view.backend.execution = 'server'
+            view.backend.session = 'earlier'
+        chat.show_messages(message_rows(history[:2]))
+        QTest.qWait(80)
+        chat.transcript.reading()  # the earlier conversation was read further up
+        chat.transcript.verticalScrollBar().setValue(120)
+        for view in (panel, chat):
+            view.show_messages([])  # what `new_conversation` emits before the history arrives
+            view.backend.session = 'opened'
+            view.show_messages(message_rows(history))
+        QTest.qWait(80)
+        scroll = panel.transcript.verticalScrollBar()
+        self.assertGreater(scroll.value(), scroll.maximum() // 2)
+        newest = chat.transcript.rows[-2][0].y()
+        self.assertAlmostEqual(chat.transcript.verticalScrollBar().value(), newest, delta=2)
+
     def test_turn_anchor_stream_reading_and_latest(self):
         chat = self.window.chat
         def message(role, text, key):

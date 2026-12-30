@@ -63,7 +63,8 @@ class DriveToolContextTest(unittest.TestCase):
     def backend(self,request):
         value=SimpleNamespace(session='',execution='server',busy=False,preflight=lambda *_:True,remote_key='',remote_active=False,
             clear_steps=Mock(),remember=Mock(),server_model='',prepared_context=[],failed=Mock(),statusChanged=Mock(),messagesChanged=Mock(),messages=[],set_busy=Mock(),
-            binding='bound',server_origin=self.config['server'])
+            binding='bound',server_origin=self.config['server'],
+            generation=1,polling=False,timer=Mock(),_watch=Mock(),_unwatch=Mock())
         def call(path,body=None):return request(path,body)
         # Her own task and decisions are the calls that may carry her key; the fake answers them like the routes.
         call.seated=lambda path,body:(request(path,body),'used')
@@ -154,8 +155,7 @@ class DriveToolContextTest(unittest.TestCase):
             for size in sizes:
                 family=str(uuid4());refs.append(dict(self.ref,id=family));rows[family]=dict(self.row,family=family,size=size)
             request=Mock(return_value=dict(id=self.account));backend=self.backend(request)
-            backend.generation=1;backend.timer=Mock()
-            def run(operation,fn):DesktopBackend._apply_response(backend,(1,operation,fn(request),False))
+            def run(operation,fn):DesktopBackend._apply_response(backend,(backend.generation,operation,fn(request),False))
             backend._run=run
             def limited(config,path,body=None):
                 if path=='/bridge/me':return dict(id=self.account)

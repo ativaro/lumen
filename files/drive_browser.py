@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
@@ -13,7 +14,17 @@ import lumen_connect
 from core import size_text, valid_name
 from lumen_i18n import tr
 from lumen_jobs import Job
-from PySide6.QtCore import QDateTime, QMimeData, QModelIndex, QObject, Qt, QTimer, QUrl
+from PySide6.QtCore import (
+    QDateTime,
+    QItemSelection,
+    QItemSelectionModel,
+    QMimeData,
+    QModelIndex,
+    QObject,
+    Qt,
+    QTimer,
+    QUrl,
+)
 from PySide6.QtGui import QDesktopServices, QIcon, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
@@ -53,19 +64,21 @@ class Browser(QObject):
         self.entries = {}
         self.jobs = []
         self.generation = 0
+        self.listing = None
+        self.listing_selection = None
         self.folder = None
         self.config = None
         # Opened files are explicitly local copies; no hidden upload from an editor.
 
     def work(self, fn, done, *, current=True):
-        generation = self.generation
         job = Job(fn, self)
+        job.generation = self.generation
         self.jobs.append(job)
 
         def active():
             return (
                 not current
-                or generation == self.generation
+                or job.generation == self.generation
                 and is_drive(self.window.current_location)
             )
 
@@ -74,26 +87,42 @@ class Browser(QObject):
                 try:
                     done(value)
                 except Exception as error:
+                    if job is self.listing:
+                        self.forget_listing()
                     self.window.error(str(error))
 
         job.result.connect(result)
         job.progress.connect(
             lambda text: self.window.activity.setText(text) if active() else None
         )
-        job.failed.connect(
-            lambda message: (
+
+        def failed(message):
+            if active():
+                if job is self.listing:
+                    self.forget_listing()
                 self.window.activity.setText("Lumen Drive: " + message)
-                if active()
-                else None
-            )
-        )
+
+        job.failed.connect(failed)
 
         def finished():
+            if job is self.listing:
+                self.listing = None
+                if is_drive(self.window.current_location):
+                    self.window.update_count()  # an empty folder says so only now
             self.jobs.remove(job)
             job.deleteLater()
 
         job.finished.connect(finished)
         job.start()
+        return job
+
+    def loading(self):
+        """Whether what is on screen is only a part of the inventory."""
+        return self.listing is not None and 'cursor' not in self.cache
+
+    def forget_listing(self):
+        self.config, self.profile, self.cache = None, {}, dict(files={}, folders={})
+        self.render()
 
     def navigate(self, path, record=True, history_position=None, selected=None, identity=None):
         try:
@@ -108,6 +137,7 @@ class Browser(QObject):
         w.cancel_search()
         w.spaces.cancel()
         w.debounce.stop()
+        reload = w.current_location == location(folder)
         w.current_location = location(folder)
         # A virtual location must never fall through to a local filesystem operation.
         w.current_path = w.current_location
@@ -128,8 +158,7 @@ class Browser(QObject):
         w.source_bar.hide()
         w.preview.clear()
         w.subtitle.clear()
-        self.entries.clear()
-        self.model.removeRows(0, self.model.rowCount())
+        # The old rows stay until render() replaces them: it reads the selection from them, so F5 keeps it.
         w.proxy.setSourceModel(self.model)
         w.set_file_root(QModelIndex())
         w.configure_columns()
@@ -139,12 +168,34 @@ class Browser(QObject):
         w.tabs.setTabText(w.tabs.currentIndex(), "Lumen Drive")
         w.path_edit.setText(w.current_location)
         w.path_stack.setCurrentWidget(w.crumbs)
-        self.crumbs()
+        # The inventory covers every folder, but only for this exact pairing.
+        known = False
+        if self.config and not identity:
+            try:
+                known = sync.scope(lumen_connect.read_config()) == sync.scope(self.config)
+            except (OSError, ValueError, KeyError):
+                pass
+        if known:
+            self.render()
+        else:
+            self.forget_listing()
+        if not reload:
+            w.file_stack.currentWidget().scrollToTop()  # the icon view would keep the last folder's place
         w.activity.setText(tr("Drive wird geladen …"))
         w.update_count()
         w.session_save.start()
         for i in range(w.places.count()):
             w.places.item(i).setSelected(w.places.item(i).data(Qt.UserRole) == ROOT)
+
+        if self.listing:
+            if known and not selected and not self.listing_selection:
+                # Navigating during the initial read must not restart it at page one.
+                self.listing.generation = self.generation
+                return
+            self.listing.cancelled.set()
+
+        previous = self.cache
+        expected = self.config
 
         def load(job):
             config = lumen_connect.read_config()
@@ -152,21 +203,42 @@ class Browser(QObject):
             if identity and (config['server'] != identity['server'] or profile['id'] != identity['account']):
                 raise ValueError(tr('Dieser Drive-Verweis gehört zu einer anderen Serververbindung oder einem anderen Konto.'))
             job.check()
-            return config, profile, sync.inventory(config)
+            def preview(page):
+                job.result.emit((config, profile, page, False))
+
+            # A listing shown in full is replaced in one step, and by the whole inventory: /changes never
+            # tells what left the Drive (moved to the protected area, a purged project folder).
+            whole = expected and 'cursor' in previous and sync.scope(config) == sync.scope(expected)
+            cache = sync.inventory(config, job=job, preview=(lambda _: None) if whole else preview)
+            return config, profile, cache, True
 
         def done(value):
-            if sync.scope(lumen_connect.read_config()) != sync.scope(value[0]):
+            config, profile, cache, complete = value
+            if sync.scope(lumen_connect.read_config()) != sync.scope(config):
                 raise ValueError(tr('Serververbindung geändert. Drive neu öffnen.'))
-            self.config, self.profile, self.cache = value
-            if folder and (
-                folder not in self.cache["folders"]
-                or self.cache["folders"][folder]["trashed"]
-            ):
-                w.activity.setText(tr("Drive-Ordner nicht mehr verfügbar."))
+            # Only a change in the open folder rebuilds its rows; a rename higher up only its path.
+            changed = self.listed(cache) != self.listed(self.cache)
+            renamed = cache['folders'] != self.cache['folders']
+            self.config, self.profile, self.cache = config, profile, cache
+            if self.folder and (self.folder not in cache['folders'] or cache['folders'][self.folder]['trashed']):
+                self.entries.clear()
+                self.model.removeRows(0, self.model.rowCount())
+                self.crumbs()
+                if complete:
+                    w.activity.setText(tr("Drive-Ordner nicht mehr verfügbar."))
                 return
-            self.render()
+            if changed:
+                # The replaced listing stays where the person has scrolled to; only navigate() starts at the top.
+                view = w.file_stack.currentWidget()
+                position = view.verticalScrollBar().value()
+                self.render()
+                view.doItemsLayout()
+                view.verticalScrollBar().setValue(position)
+            elif renamed:
+                self.crumbs()
+            if not complete:
+                return
             if selected:
-                from PySide6.QtCore import QItemSelectionModel
                 address=next((p for p,(kind,row) in self.entries.items() if kind=='file' and row['family']==selected),None)
                 if not address:raise ValueError(tr('Drive-Datei wurde verschoben. Verweis erneut öffnen.'))
                 for i in range(self.model.rowCount()):
@@ -178,7 +250,9 @@ class Browser(QObject):
             w.activity.setText(tr("Auf dem Server"))
             w.disk_label.setText(QUrl(self.config["server"]).host() + "\nLumen Drive")
 
-        self.work(load, done)
+        self.listing = self.work(load, done)
+        self.listing_selection = selected
+        w.update_count()
 
     def follow_reference(self, ref):
         from drive_references import resolve
@@ -224,19 +298,24 @@ class Browser(QObject):
         w.tabs.setTabText(w.tabs.currentIndex(), parts[-1][0])
         w.tabs.setTabToolTip(w.tabs.currentIndex(), " / ".join(p[0] for p in parts))
 
+    def listed(self, cache):
+        """What the open folder holds in this inventory, by address."""
+        rows = {location(r['id']): ('folder', r) for r in cache['folders'].values()
+                if not r['trashed'] and r['parent_id'] == self.folder}
+        rows.update(('lumen-drive:///file/' + str(UUID(r['family'])) + '/' + quote(r['name'], safe=''), ('file', r))
+                    for r in cache['files'].values() if not r['trashed'] and r['folder_id'] == self.folder)
+        return rows
+
     def render(self):
         w = self.window
+        chosen = set(w.selected_paths())
+        current = w.proxy.path(w.view.currentIndex())
         self.model.removeRows(0, self.model.rowCount())
         self.entries.clear()
         self.crumbs()
+        kept = []
         query = w.search.text().casefold()
-        rows = [(location(r['id']), r, 'folder')
-                for r in self.cache['folders'].values()
-                if not r['trashed'] and r['parent_id'] == self.folder]
-        rows += [('lumen-drive:///file/' + str(UUID(r['family'])) + '/' + quote(r['name'], safe=''), r, 'file')
-                 for r in self.cache['files'].values()
-                 if not r['trashed'] and r['folder_id'] == self.folder]
-        for address, row, kind in rows:
+        for address, (kind, row) in self.listed(self.cache).items():
             self.entries[address] = (kind, row)
             if query and query not in row["name"].casefold():
                 continue
@@ -263,6 +342,17 @@ class Browser(QObject):
             for item in items:
                 item.setEditable(False)
             self.model.appendRow(items)
+            if address in chosen:
+                kept.append(items[0])
+        # In one go: every single change counts the whole selection again.
+        selection = QItemSelection()
+        rows = sorted(w.proxy.mapFromSource(item.index()).row() for item in kept)
+        for _, run in groupby(enumerate(rows), lambda pair: pair[1] - pair[0]):
+            run = [row for _, row in run]
+            selection.select(*(w.proxy.index(row, 0, w.view.rootIndex()) for row in (run[0], run[-1])))
+        w.view.selectionModel().select(selection, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        if row := next((item for item in kept if item.data(Qt.UserRole) == current), None):
+            w.view.selectionModel().setCurrentIndex(w.proxy.mapFromSource(row.index()), QItemSelectionModel.NoUpdate)
         w.update_count()
 
     def up(self):
@@ -364,7 +454,7 @@ class Browser(QObject):
         self.work(run,done)
 
     def preview(self, paths):
-        if self.jobs:
+        if any(job is not self.listing for job in self.jobs):
             return
         w = self.window
         w.preview.clear()

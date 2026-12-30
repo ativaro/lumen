@@ -144,11 +144,15 @@ def request(config, path, body=None):
     return lumen_connect.request(config, "/bridge/drive" + path, body)
 
 
-def inventory(config, *, job=None):
+def inventory(config, *, job=None, preview=None):
     files, folders, seen = {}, {}, set()
     after = cursor = None
     while True:
-        route = '/inventory' + ('?' + urlencode({'after': after}) if after else '')
+        # While Files is waiting for the rest, use the largest page the bridge offers.
+        params = {'limit': 500} if preview else {}
+        if after:
+            params['after'] = after
+        route = '/inventory' + ('?' + urlencode(params) if params else '')
         if job:job.check()
         page = request(config, route)
         if job:job.check()
@@ -159,6 +163,10 @@ def inventory(config, *, job=None):
         after = page['next']
         if len(files) + len(folders) > 100000:
             raise ValueError(tr('Drive-Bestand zu groß für diesen Abgleich.'))
+        if preview and not seen:
+            # All folders come on the first page. Do not expose a cursor until every
+            # page and the changes since the first one have arrived.
+            preview(dict(files=files.copy(), folders=folders.copy()))
         if not after:
             break
         if after in seen:

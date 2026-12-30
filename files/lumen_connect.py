@@ -121,6 +121,10 @@ def save_private(path, text):
     os.replace(temp, path)
 
 
+class Unpaired(FileNotFoundError):
+    """No pairing remains. A watcher can finish normally even during a sync."""
+
+
 class Unreadable(ValueError):
     """There is a pairing file and it cannot be used."""
 
@@ -135,7 +139,7 @@ def read_config(path=None):
         raise Unreadable(t("Die Serververbindung ist nicht lesbar. Bitte neu verbinden.",
                            "The server connection cannot be read. Please connect again."))
     if answer["pairing"] is None:
-        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+        raise Unpaired(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
     return json.loads(answer["pairing"])
 
 
@@ -1327,27 +1331,21 @@ def main():
         forget_seat()
         print(t("Verbunden.", "Connected."))
         return
-    cfg = read_config()
-    if args.command == "manage-action":
-        if args.delivery and not accept_delivery(args.delivery, "--management", str(args.id)):
-            return
-        management_request(cfg, str(args.id))
-    elif args.command == "sync":
-        print(json.dumps(synchronize(cfg)))
-    elif args.command == "watch":
+    if args.command == "watch":
         programs = notices = None
         while True:
-            # Custom connector profiles must never sync the default personal data, nor offer the programs
-            # entered for it.
-            if not args.config_dir:
-                sync_data()
-                programs = serve_programs(programs)
             try:
                 cfg = read_config()
+                # Custom profiles must never sync the default data or serve its programs.
+                if not args.config_dir:
+                    sync_data()
+                    programs = serve_programs(programs)
                 report_inventory(cfg)
                 synchronize(cfg)
                 if not (notices and notices.is_alive()):
                     notices = watch_notices()
+            except Unpaired:
+                return
             except urllib.error.HTTPError as error:
                 if error.code in (401, 403):
                     if CONFIG == DEFAULT_CONFIG:
@@ -1367,11 +1365,21 @@ def main():
                 started = time.monotonic()
                 try:
                     desktop_requests(read_config(), wait=True)
+                except Unpaired:
+                    return
                 except (urllib.error.URLError, OSError, ValueError, sqlite3.Error):
                     time.sleep(max(0, next_sync - time.monotonic()))
                     break
                 # Earlier servers return immediately. Bound their request rate as well.
                 time.sleep(max(0, 1 - (time.monotonic() - started)))
+
+    cfg = read_config()
+    if args.command == "manage-action":
+        if args.delivery and not accept_delivery(args.delivery, "--management", str(args.id)):
+            return
+        management_request(cfg, str(args.id))
+    elif args.command == "sync":
+        print(json.dumps(synchronize(cfg)))
     elif args.command == "task":
         print(
             json.dumps(

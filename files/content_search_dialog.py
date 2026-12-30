@@ -11,9 +11,9 @@ from lumen_i18n import worker_process, tr
 
 from PySide6.QtCore import QProcess, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QHeaderView, QHBoxLayout,
-                             QLineEdit, QPushButton, QSplitter, QTextBrowser, QTreeWidget,
-                             QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHeaderView, QHBoxLayout,
+                             QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter, QTextBrowser,
+                             QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from assistant_backend import OpenCodeBackend
 from content_search import parse_groups, query_groups, find_passage
 from preview import Preview, label
@@ -103,15 +103,21 @@ class ContentSearchDialog(QDialog):
         self.passage.setAccessibleName(tr('Textstelle aus der gefundenen Datei'))
         self.passage.setMinimumHeight(100)
         self.passage.setMaximumHeight(190)
+        self.passage.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         right.addWidget(self.passage)
         self.preview = Preview()
+        self.preview.setMinimumWidth(0)  # The splitter can be narrower than the Files sidebar.
         self.preview.layout.setContentsMargins(12, 12, 12, 8)
         self.preview.layout.setSpacing(8)
         self.preview.stack.setMinimumHeight(160)
         for widget in (self.preview.note, self.preview.location, self.preview.open_button):
             widget.hide()
         right.addWidget(self.preview, 1)
-        splitter.addWidget(details)
+        area = QScrollArea()
+        area.setFrameShape(QFrame.NoFrame)
+        area.setWidgetResizable(True)
+        area.setWidget(details)
+        splitter.addWidget(area)
         splitter.setSizes([680, 380])
         layout.addWidget(splitter, 1)
         self.status = label(tr('Suchfrage oder Begriffe eingeben. Mehrere Begriffe werden gemeinsam gesucht.'), 'muted')

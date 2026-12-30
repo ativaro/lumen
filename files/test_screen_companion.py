@@ -32,6 +32,44 @@ class CompanionTest(unittest.TestCase):
         guide.active=True; guide.show(); self.app.processEvents()
         return guide
 
+    def test_visible_history_follows_live_messages_without_moving_the_reader(self):
+        guide = self.guide()
+        guide.history.setChecked(True)
+        b = guide.backend
+        def say(text):
+            b.messages.append(dict(info=dict(id=str(len(b.messages)), role='assistant'),
+                                   parts=[dict(type='text', text=text)]))
+            b.messagesChanged.emit(b.messages)
+            self.app.processEvents()
+        say('First paragraph\n\n' * 40)
+        self.assertIn('First paragraph', guide.answer.toPlainText())
+        scroll = guide.answer.verticalScrollBar()
+        scroll.setValue(70)
+        say('A continuation')
+        self.assertEqual(guide.answer.toPlainText().count('A continuation'), 1)
+        self.assertEqual(scroll.value(), 70)
+        guide.pause()
+        say('Late update')
+        self.assertNotIn('Late update', guide.answer.toPlainText())
+
+    def test_an_answer_stays_where_it_is_read_without_the_history(self):
+        guide = self.guide()
+        b = guide.backend
+        def say(turn, text):
+            b.messages = [dict(info=dict(id=turn, role='assistant', parentID=turn), parts=[dict(type='text', text=text)])]
+            b.messagesChanged.emit(b.messages)
+            self.app.processEvents()
+        first = 'First paragraph\n\n' * 40
+        say('a', first)
+        scroll = guide.answer.verticalScrollBar()
+        scroll.setValue(70)
+        say('a', first + 'A continuation')
+        self.assertEqual(scroll.value(), 70)
+        b.completed.emit(True, first + 'A continuation')
+        self.assertEqual(scroll.value(), 70)
+        say('b', 'Another answer\n\n' * 40)
+        self.assertEqual(scroll.value(), 0)
+
     def test_embedded_history_keeps_readonly_session_and_clears_window_on_leave(self):
         from PySide6.QtWidgets import QWidget
         from unittest.mock import Mock

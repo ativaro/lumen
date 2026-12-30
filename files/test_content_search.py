@@ -114,6 +114,35 @@ class ContentSearchUITest(unittest.TestCase):
             QTest.qWait(10)
         self.assertTrue(condition(), 'Content search timed out')
 
+    def test_short_window_keeps_passage_filename_and_size_readable(self):
+        from content_search_dialog import ContentSearchDialog
+        from PySide6.QtWidgets import QScrollArea
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'Invoice.txt'
+            path.write_text('Monitor 499')
+            dialog = ContentSearchDialog(root)
+            try:
+                dialog.resize(850, 580)
+                dialog.show()
+                dialog.query.setText('Monitor')
+                dialog.start()
+                self.wait(lambda: dialog.completed and not dialog.proc)
+                dialog.results.setCurrentItem(dialog.results.topLevelItem(0))
+                self.wait(lambda: dialog.preview.stack.currentWidget() == dialog.preview.text)
+                self.assertEqual(dialog.height(), 580)
+                preview = dialog.preview
+                self.assertIn(path.name, preview.title.text())
+                for label in (preview.title, preview.detail):
+                    self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+                self.assertLess(preview.title.geometry().bottom(), preview.detail.y())
+                self.assertLess(preview.detail.geometry().bottom(), preview.stack.y())
+                area = dialog.findChild(QScrollArea)
+                area.ensureWidgetVisible(preview.stack)
+                self.assertTrue(preview.stack.visibleRegion().boundingRect().height() > 0)
+                self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+            finally:
+                dialog.close()
+
     def test_native_text_pdf_synonyms_errors_and_folders(self):
         from assistant_backend import OpenCodeBackend
         from content_search_dialog import ContentSearchDialog

@@ -835,6 +835,8 @@ class SearchController(QObject):
         self.update_messages(self.backend.messages); self.set_query(str(chat.get('draft', ''))[:100000])
         self.rich.restore(state.get('rich_view'))
         self.set_status(tr('Wiederhergestellt · Kein Auftrag wurde erneut gestartet')); self.sessionsChanged.emit()
+        if self.backend.session and self.execution == 'server':
+            self.backend.poll()
         if not self._conversation: self.search()
 
     def shutdown(self):

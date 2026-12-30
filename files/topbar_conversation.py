@@ -183,13 +183,9 @@ class ConversationPipe(QObject):
                 self.details.start()
                 b = c.backend
                 if hasattr(b, 'follow_pairing'): b.follow_pairing()
-                if b.execution == 'server' and b.session and not b.busy:
-                    if not b.message_id and not b.remote_key:
-                        # Recovery keeps only text. Read the turn IDs and the current detail together.
-                        c.check_server()
-                    elif reopening:
-                        b.clear_steps()
-                        b.refresh_steps(b.message_id)
+                if reopening and b.execution == 'server' and b.message_id and not b.busy:
+                    b.clear_steps()
+                    b.refresh_steps(b.message_id)
             elif method=='draft':
                 if len(args)!=2 or not isinstance(args[0],str) or not isinstance(args[1],dict) or '\0' in args[0]:raise ValueError('Invalid conversation draft')
                 if args[1]:

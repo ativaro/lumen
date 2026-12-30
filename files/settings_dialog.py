@@ -1421,7 +1421,8 @@ def main():
     from PySide6.QtGui import QIcon
     app = create_app()
     app.setApplicationName('lumen-settings'); app.setApplicationDisplayName(tr('Lumen Einstellungen'))
-    app.setDesktopFileName('lumen-settings')
+    # Settings has a keyboard shortcut but no separate application launcher.
+    app.setDesktopFileName('lumen')
     from lumen_activation import SingleWindow, present
     from settings_destinations import DESTINATIONS
     flags = {flag for flag, *_ in DESTINATIONS} | {'--hidden-wifi', '--import-wireguard'}

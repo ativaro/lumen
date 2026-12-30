@@ -1455,7 +1455,10 @@ class Window(QMainWindow):
         count = self.proxy.rowCount(self.view.rootIndex())
         selected = len(self.selected_paths())
         self.status.setText(tr('{0:,} Einträge', count) + (tr('  ·  {0} ausgewählt', selected) if selected else ''))
-        self.empty_label.setText((tr('Suche läuft …') if self.search_job else tr('Keine Einträge. Suche oder Filter anpassen.')) if count == 0 else '')
+        empty = (tr('Suche läuft …') if self.search_job else
+                 tr('Drive wird geladen …') if is_drive(self.current_location) and self.drive.loading() else
+                 tr('Keine Einträge. Suche oder Filter anpassen.'))
+        self.empty_label.setText(empty if count == 0 else '')
         self.empty_label.setVisible(count == 0)
 
     def selected_paths(self):

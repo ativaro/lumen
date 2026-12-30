@@ -42,6 +42,11 @@ with tempfile.TemporaryDirectory() as root:
         QTest.qWait(40)
         assert composer.hasActiveFocus()
         click(button)
+        assert options.property('opened')
+        QTest.keyClick(w, Qt.Key_Escape)
+        assert until(lambda: not options.property('visible')), 'Escape must dismiss options immediately after opening'
+        assert w.isVisible() and composer.hasActiveFocus()
+        click(button)
         click(persona)
         assert options.property('opened') and persona.property('down')
         QTest.keyClick(w, Qt.Key_Escape)
@@ -249,6 +254,10 @@ with tempfile.TemporaryDirectory() as tmp:
   answer['parts'][0]['text']+='Another chunk'
   grown(history+[answer])
   assert abs(flick.property('contentY')-120)<2,flick.property('contentY')
+  c.backend.execution='server'
+  grown(history+[answer,msg('user','From phone','remote')])
+  assert abs(flick.property('contentY')-120)<2,flick.property('contentY')
+  c.backend.execution='local'
   update(history+[answer,msg('user','Again','u3'),msg('assistant','Third answer\\n\\n'*80,'a3')],lambda:flick.property('contentY')>start+500)
   assert flick.property('contentY')>start+500
  finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)

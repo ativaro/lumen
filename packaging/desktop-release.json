@@ -1,17 +1,17 @@
 {
-  "version": "1.2.0-281",
+  "version": "1.2.0-282",
   "changes": [
-    "Die Suche in Dateiinhalten und die Übernahme von PDF-Text lesen jetzt Einträge in ausfüllbaren PDF-Formularen. Die Suche findet auch Kopf- und Fußzeilen in Word- und OpenDocument-Texten und Kommentare in OpenDocument-Texten. Zu welcher gedruckten Zeile ein Eintrag gehört, weiß Lumen nur, wenn das Formular seine Felder eindeutig benennt.",
-    "Searching file contents and importing PDF text now read entries in fillable PDF forms. The search also finds headers and footers in Word and OpenDocument texts, and comments in OpenDocument texts. Lumen can tell which printed line an entry belongs to only when the form names its fields clearly.",
-    "In PDFs kleben Beträge und Vermerke in derselben Zeile nicht mehr zusammen, und große und kleine Schrift bleibt in einer Zeile. Spalten liest Lumen weiter quer. Frühere Markierungen im Reader folgen ihrem Wortlaut; ist er nicht eindeutig zu finden, weist der Reader darauf hin.",
-    "In PDFs, amounts and notes on the same line are no longer glued together, and large and small type stays on one line. Columns are still read straight across. Earlier marks in Reader follow the words they quote; if those cannot be found for certain, Reader tells you.",
-    "Den Lumen-Desktop einzurichten ersetzt jetzt auch Plasmas Standardleiste und eigene Leisten, nach einer Sicherung; der Assistent zeigt den Befehl, der sie aus der Textkonsole zurückholt. Im Dock stehen auch die virtuellen Arbeitsflächen, ein vorhandener Akku und bei mehreren Tastaturbelegungen die gewählte.",
-    "Setting up the Lumen desktop now also replaces Plasma’s default panel and panels of your own, after a backup; the setup wizard shows the command that brings them back from a text console. The dock also holds the virtual desktops, the battery where there is one and, with several keyboard layouts, the current one.",
-    "Getipptes in der oberen Leiste ist jetzt in jedem Theme lesbar, Alt+F4 schließt sie nicht mehr, und beim Ausschalten blitzt das Startmenü nicht mehr auf. Im Lumen-Fenster sind Fensterknöpfe, „···“, gewählte Reiter und Listen wieder zu erkennen. Das Verbinden-Fenster passt auf niedrige Schirme.",
-    "What you type into the top bar is now readable in every theme, Alt+F4 no longer closes the bar, and the start menu no longer flashes on “Turn off”. Window buttons, “···”, chosen tabs and lists in the Lumen window can be seen again, and the connect window fits low screens.",
-    "Eine beschädigte Serververbindung wird genannt und lässt sich trennen. Trennen oder Ändern beendet eine ruhende KI-Engine samt Hintergrundbefehlen. Nach dem Verbinden fragt Lumen den Server; stellt erst das Senden um, gehen Anhänge beim zweiten Senden mit. Von Lumen Fortgesetztes heißt „Automatisch fortgesetzt“, ein wartender Teilauftrag „Wartet“.",
-    "A damaged server connection is now named and can be disconnected. Removing or changing it ends an idle AI engine and its background commands. After connecting, Lumen asks your server; if it switches only as you send, attachments go with your second send. Turns Lumen continues read “Continued automatically”, a waiting subtask “Waiting”.",
-    "lumen-document ersetzt jetzt auch Text in .txt, .md und .csv. Auf Englisch sind weitere Texte übersetzt, auch Git-Fehler in Lumen Code. Lumen Drive zeigt Ortszeit, Geräte zeigen „Zuletzt verbunden“ als Datum, und Knöpfe und Menüs mit „&“ sind wieder richtig beschriftet.",
-    "lumen-document can now replace text in .txt, .md and .csv files. More texts appear in English, including Git errors in Lumen Code. Lumen Drive shows local time, devices show “Last connected” as a date, and buttons and menus with “&” are labelled correctly again."
+    "Ein Servergespräch geht im Lumen-Fenster und in der oberen Leiste jetzt sichtbar weiter: Entscheidest du etwas am Handy oder im Browser, erscheint die Fortsetzung von selbst. War die Verbindung unterbrochen, holt Lumen Verpasstes nach. Liest du weiter oben, bleibst du an deiner Stelle.",
+    "A server conversation now carries on visibly in the Lumen window and the top bar: decide something on your phone or in the browser and what follows appears by itself. After a lost connection, Lumen catches up on what you missed. If you are reading further up, you stay where you are.",
+    "Lumen Drive in Files zeigt bereits geladene Ordner sofort und bringt sie im Hintergrund auf den neuesten Stand. Auch beim ersten Öffnen siehst du den Ordner schon, während der Rest noch geladen wird.",
+    "Lumen Drive in Files shows folders it has already loaded at once and brings them up to date in the background. Even the first time, you see the folder while the rest is still loading.",
+    "Eine kurze Verbindungsstörung während einer Antwort beendet die Anzeige nicht mehr: Lumen versucht es erneut, und „Abbrechen“ erreicht den Server auch danach.",
+    "A short connection problem while an answer is running no longer ends the view: Lumen tries again, and “Cancel” still reaches your server afterwards.",
+    "Stellt Lumen nach einem Absturz ein Servergespräch wieder her, trägt es gleich wieder seinen Namen.",
+    "When Lumen restores a server conversation after a crash, it shows its name again right away.",
+    "In Lumen Drive bleiben markierte Dateien markiert, wenn der Ordner neu geladen wird. Files bleibt dabei auch mit sehr vielen markierten Dateien flüssig.",
+    "In Lumen Drive, selected files stay selected when the folder is loaded again, and Files stays responsive even with very many of them selected.",
+    "Lumen Code steht jetzt im Anwendungsmenü, unter dem Namen „Lumen Code & Automation“.",
+    "Lumen Code now has its entry in the application menu, named “Lumen Code & Automation”."
   ]
 }

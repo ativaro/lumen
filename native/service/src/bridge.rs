@@ -12,6 +12,9 @@
 //! certificate that is itself one of those certificates (a self-signed one named as `ca_file`) is
 //! trusted as it is, after the checks OpenSSL made of it (`pinned`).
 
+mod conversation;
+use conversation::Conversation;
+
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -863,22 +866,27 @@ async fn download(
     Some(answer)
 }
 
-/// Whether one server-sent event says that notices may have changed: something of the notices or of
-/// a chat, or a `reset` (the channel has just begun, or events were left out).
-fn changes(event: &str, data: &str) -> bool {
+/// A reset covers both the start of a stream and any missed events.
+fn changes(event: &str, data: &str, tasks: bool) -> bool {
     event == "reset"
         || event == "invalidate"
-            && serde_json::from_str::<Value>(data)
-                .is_ok_and(|v| matches!(v["area"].as_str(), Some("notifications" | "chat")))
+            && serde_json::from_str::<Value>(data).is_ok_and(|v| {
+                if tasks {
+                    v["area"] == "tasks"
+                } else {
+                    matches!(v["area"].as_str(), Some("notifications" | "chat"))
+                }
+            })
 }
 
 /// The server's event channel (`GET /bridge/events/stream`, server-sent events), held for as long as
-/// it lasts: `{"changed": true}` whenever notices may have changed. No event's content is passed on,
+/// it lasts: for notices or the selected conversation. No event's content is passed on,
 /// and nothing is resumed: the channel begins with a `reset`, so a caller that opens it again reads
 /// what it missed. Answers why it ended (a refusal, as of an older server without the channel, a
 /// failure, or the server's end of the stream); `None` when the client has left.
 async fn events(
     connection: &Connection,
+    mut conversation: Option<Conversation>,
     write: &mut tokio::net::unix::OwnedWriteHalf,
 ) -> Option<Value> {
     let t = Duration::from_secs(15);
@@ -887,6 +895,17 @@ async fn events(
         Err(failure) => return Some(failure.answer()),
     };
     if !response.status().is_success() {
+        // The stream requires notifications. A device with tasks alone can still read the
+        // conversation on each reconnect, without requesting any additional permission.
+        if let Some(view) = &mut conversation
+            && matches!(response.status().as_u16(), 403 | 404)
+        {
+            return Some(
+                view.change(connection, t)
+                    .await
+                    .unwrap_or_else(|e| e.answer()),
+            );
+        }
         return Some(match collect(response, LIMIT, true, t).await {
             Ok(reply) => reply.answer(),
             Err(failure) => failure.answer(),
@@ -907,7 +926,7 @@ async fn events(
                     let text = text.trim_end_matches('\r');
                     if let Some(name) = text.strip_prefix("event:") {
                         event = name.trim().to_owned();
-                    } else if let Some(data) = text.strip_prefix("data:") && changes(&event, data) {
+                    } else if let Some(data) = text.strip_prefix("data:") && changes(&event, data, conversation.is_some()) {
                         due.get_or_insert_with(|| tokio::time::Instant::now() + GATHER);
                     } else if text.is_empty() {
                         event.clear();
@@ -921,7 +940,14 @@ async fn events(
             }
             () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
                 due = None;
-                if !line(write, json!({"changed": true})).await {
+                let message = match &mut conversation {
+                    Some(view) => match view.change(connection, t).await {
+                        Ok(message) => message,
+                        Err(error) => return Some(error.answer()),
+                    },
+                    None => json!({"changed": true}),
+                };
+                if !line(write, message).await {
                     return None;
                 }
             }
@@ -1095,7 +1121,7 @@ async fn serve_as(stream: tokio::net::UnixStream, request: Value, own: &crate::s
             }
         }
         "bridge.events" => tokio::select! {
-            answer = events(&connection, &mut write) => match answer {
+            answer = events(&connection, Conversation::from(&request), &mut write) => match answer {
                 Some(answer) => answer,
                 None => return,
             },

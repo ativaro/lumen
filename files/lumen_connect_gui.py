@@ -1131,6 +1131,10 @@ class ConnectionPanel(ConnectionIdentity):
         self.choosers = set()
         self.embedded = show_sync is not None
         self.account.clicked.connect(lambda: self.open_browser("account"))
+        # A device pairing speaks for the device only. The separate app dialog
+        # has the personal session that can actually ask about a role.
+        self.role_title.hide()
+        self.role.hide()
         self.set_role(connected=False)
         layout = self.layout()
         layout.addSpacing(8)
@@ -1587,6 +1591,7 @@ def main():
         delivery = arguments[1]; arguments = arguments[2:]
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Lumen Server Connection")
+    app.setDesktopFileName("lumen-server-connect")
     apply_design(app, QSettings("Lumen", "Assistant").value("appearance", DEFAULT_DESIGN))
     dialogs = {
         "--artifact": ArtifactDialog,
