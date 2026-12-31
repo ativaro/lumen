@@ -4,15 +4,15 @@ import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-from urllib.parse import quote
 
 from PySide6.QtCore import QLockFile, QProcess, QSettings, QSize, QStandardPaths, QTimer
 from PySide6.QtGui import QIcon
 from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
-    QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QProgressBar,
+    QFormLayout, QHBoxLayout, QPlainTextEdit, QProgressBar,
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
+from ai_access import AiAccess
 from assistant_backend import OpenCodeBackend
 from lumen_setup import FEATURES, executable
 from settings_dialog import button, text
@@ -57,11 +57,10 @@ class SetupDialog(QDialog):
         self.engine = OpenCodeBackend(str(Path.home()), self, project_config=False)
         self.engine.settings = self.settings
         self.engine.failed.connect(self.engine_failed)
-        self.diagnostic_stage = 'not_started'; self.diagnostic_outcome = 'not_started'
         self.diagnostic_events = []; self.diagnostic_process = None
         self.engine.apiDiagnostic.connect(self.record_diagnostic)
-        self.job = None; self.checking = False; self.buffer = b''; self.last_message = ''
-        self.result_model = ''; self.cancellable = False; self.providers = []; self.advance_after_job = False
+        self.job = None; self.buffer = b''; self.last_message = ''
+        self.result_model = ''; self.cancellable = False; self.advance_after_job = False
         self.way_back = ''
         self.setWindowTitle(tr('Lumen einrichten')); self.setWindowIcon(QIcon.fromTheme('lumen'))
         self.resize(780, 690); self.setMinimumSize(600, 540)
@@ -88,7 +87,6 @@ class SetupDialog(QDialog):
         self.next = button(tr('Weiter'), lambda: self.change_page(1)); self.next.setObjectName('primary'); footer.addWidget(self.next)
         root.addLayout(footer)
         self.stack.setCurrentIndex(page); self.update_page(); self.refresh()
-        if page == 1 and executable('opencode'): QTimer.singleShot(0, self.load_engine)
 
     def page(self):
         scroll = QScrollArea(); scroll.setFrameShape(QScrollArea.NoFrame); scroll.setWidgetResizable(True)
@@ -137,52 +135,19 @@ class SetupDialog(QDialog):
 
     def build_engine(self):
         page = self.page()
-        page.addWidget(text(tr('Die Prüfung lädt die Modellliste. Deine Gesprächsinhalte bleiben dabei auf diesem Gerät.')))
-        self.engine_status = text(tr('Noch nicht geprüft.')); page.addWidget(self.engine_status)
+        self.ai = AiAccess(lambda: self.engine, self.settings, self)
+        self.ai.title.hide()  # the step is its title
+        self.ai.changed.connect(self.refresh)
+        self.ai.failed.connect(self.engine_failed)
+        self.ai.ready.connect(self.engine_ready)
+        page.addWidget(self.ai)
         checks = QHBoxLayout()
-        self.check_engine = button(tr('Anbindung prüfen und Modelle laden'), self.load_engine)
-        checks.addWidget(self.check_engine, 1)
-        page.addLayout(checks)
         self.repair_engine = button(tr('Kompatible Engine einrichten'), self.install_engine)
-        self.repair_engine.hide(); page.addWidget(self.repair_engine)
+        self.repair_engine.hide(); checks.addWidget(self.repair_engine)
         self.copy_diagnostic = button(tr('Diagnose kopieren'), self.copy_engine_diagnostic)
         self.copy_diagnostic.setToolTip(tr('Kopiert technische Angaben ohne Schlüssel, Zugangsdaten oder Gesprächsinhalte.'))
-        checks.addWidget(self.copy_diagnostic)
-        self.models = QComboBox(); self.models.setAccessibleName(tr('Modell für Lumen'))
-        self.models.setMinimumContentsLength(15); self.models.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.models.addItem(tr('Modelle noch nicht geladen'), '')
-        self.models.setEnabled(False)
-        self.models.activated.connect(self.save_model)
-        self.model_summary = text(tr('Wähle ein Modell für Lumen oder verbinde einen Anbieter.'))
-        page.addWidget(self.model_summary)
-        self.model_details = Details(tr('Modell anpassen')); page.addWidget(self.model_details)
-        form = QFormLayout(); form.addRow(tr('Modell'), self.models); self.model_details.content.addLayout(form)
-        actions = QHBoxLayout()
-        self.login = button(tr('Anbieter verbinden …'), lambda: self.open_account_dialog('login'))
-        self.switch_account = button(tr('Zugang wechseln …'), lambda: self.open_account_dialog('switch'))
-        for action in (self.login, self.switch_account):
-            action.hide(); actions.addWidget(action)
-        toggle = button(tr('API-Schlüssel eingeben'), lambda: self.auth_box.setVisible(toggle.isChecked()))
-        toggle.setCheckable(True); actions.addWidget(toggle); self.auth_toggle = toggle
-        page.addLayout(actions)
-        self.auth_box = QWidget(); self.auth_box.hide()
-        auth = QVBoxLayout(self.auth_box); auth.setContentsMargins(0, 0, 0, 0); auth.setSpacing(12)
-        self.provider = QComboBox(); self.provider.setAccessibleName(tr('Anbieter mit API-Schlüssel'))
-        self.provider.addItem(tr('Zuerst die Anbindung prüfen'), '')
-        self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password); self.key.setAccessibleName(tr('API-Schlüssel'))
-        self.key.setPlaceholderText(tr('Neuen API-Schlüssel einfügen'))
-        form = QFormLayout(); form.addRow(tr('Anbieter'), self.provider); form.addRow(tr('API-Schlüssel'), self.key); auth.addLayout(form)
-        self.connect_provider = button(tr('Zugang speichern'), self.save_auth); self.connect_provider.setEnabled(False)
-        auth.addWidget(self.connect_provider)
-        auth.addWidget(text(tr('OpenCode speichert den Schlüssel im Benutzerprofil. Bestehende Schlüssel werden nicht angezeigt.')))
-        page.addWidget(self.auth_box)
-        page.addStretch()
-
-    def open_account_dialog(self, action):
-        from lumen_service import program
-        opened, _ = QProcess.startDetached(program(), ['engine-auth', action, '--desktop'])
-        self.status.setText(tr('Schließe den Dialog in OpenCode ab und prüfe danach die Anbindung erneut.') if opened
-                            else tr('Der OpenCode-Dialog konnte nicht geöffnet werden.'))
+        checks.addWidget(self.copy_diagnostic); checks.addStretch()
+        page.addLayout(checks); page.addStretch()
 
     def build_speech(self):
         page = self.page()
@@ -265,6 +230,7 @@ class SetupDialog(QDialog):
             if ready: self.features[key].setChecked(True)
         self.update_install()
         self.settings.sync()
+        self.ai.refresh()
         from lumen_tts import voice_note
         note = voice_note(); self.voice_hint.setText(note); self.voice_hint.setVisible(bool(note))
         model = self.settings.value('speechModel', '')
@@ -275,7 +241,7 @@ class SetupDialog(QDialog):
         self.setup_speech.setVisible(not ready or not executable('voice-vad'))
         self.setup_speech.setText(tr('Sprechpausenerkennung einrichten') if ready else tr('Diktieren einrichten · 190 MB Modell'))
         self.summary.setText('\n\n'.join([item.text() for item in self.features.values()] +
-            [self.engine_status.text(), self.speech_status.text(), self.desktop_status.text()]))
+            [self.ai.state.text(), self.speech_status.text(), self.desktop_status.text()]))
 
     def install_selected(self):
         groups = [key for key, item in self.features.items() if item.isChecked() and item.isEnabled()]
@@ -290,7 +256,7 @@ class SetupDialog(QDialog):
         if hasattr(self, 'next'): self.update_page()
 
     def start_job(self, action, groups=()):
-        if self.job or self.checking or self.speech_test.tools.process: return
+        if self.job or self.speech_test.tools.process: return
         self.last_message = ''; self.result_model = ''; self.buffer = b''; self.cancellable = False
         proc = worker_process(self); self.job = proc
         proc.setProcessChannelMode(QProcess.MergedChannels)
@@ -322,7 +288,8 @@ class SetupDialog(QDialog):
             self.status.setText((self.last_message or tr('Einrichtung abgeschlossen.')) if code == 0 else
                 tr('Einrichtung nicht abgeschlossen. ') + (self.last_message or tr('Bitte erneut versuchen.')))
             if advance: self.advance_page()
-            elif code == 0 and action == 'engine': self.load_engine()
+            elif code == 0 and action == 'engine':
+                self.ai.loaded = False; self.ai.load()
         proc.finished.connect(finished)
         proc.errorOccurred.connect(lambda error: finished(1) if error == QProcess.FailedToStart else None)
         self.set_busy(True); self.status.setText(tr('Einrichtung wird gestartet …'))
@@ -366,102 +333,12 @@ class SetupDialog(QDialog):
         self.progress.setVisible(busy); self.progress.setRange(0, 0)
         self.cancel.setVisible(busy and self.job is not None); self.cancel.setEnabled(self.cancellable)
 
-    def load_engine(self):
-        if self.job or self.checking: return
-        self.login.hide(); self.switch_account.hide()
-        self.diagnostic_events = []; self.diagnostic_stage = 'engine_start'; self.diagnostic_outcome = 'checking'
-        self.connect_provider.setEnabled(False)
-        self.checking = True; self.set_busy(True); self.status.setText(tr('Vorhandene KI-Anbindung prüfen …'))
-        def configured(config):
-            if not isinstance(config, dict): raise ValueError('Invalid engine configuration')
-            self.opencode_endpoint_configured = self.engine.facts.get('opencode_endpoint', False)
-            self.configured_model = config.get('model') or ''
-            self.diagnostic_stage = 'provider_list'
-            self.engine.request('GET', '/provider', callback=self.loaded_providers, error=self.engine_failed)
-        def ready():
-            self.diagnostic_stage = 'model_configuration'
-            self.engine.request('GET', '/config', callback=configured, error=self.engine_failed)
-        self.engine.ensure_server(ready)
-
-    def loaded_providers(self, data):
-        if not isinstance(data, dict) or not isinstance(data.get('all'), list) or not isinstance(data.get('connected'), list):
-            raise ValueError('Invalid provider inventory')
-        if any(not isinstance(p, dict) or not isinstance(p.get('id'), str) or
-               not isinstance(p.get('models', {}), dict) for p in data['all']):
-            raise ValueError('Invalid provider')
-        self.providers = data['all']; connected = set(data['connected'])
-        anonymous = (self.engine.facts.get('anonymous_opencode', False)
-                     and not getattr(self, 'opencode_endpoint_configured', False))
-        self.connected = connected - ({'opencode'} if anonymous else set())
-        from lumen_store import Store
-        policy = Store().setting('modelPolicy', {})
-        policy_model = policy.get('local_model', '') if policy.get('privacy') == 'local' else policy.get('model', '')
-        selected = self.models.currentData() or self.settings.value('model', '') or policy_model or getattr(self, 'configured_model', '')
-        if not isinstance(selected, str) or '/' not in selected: selected = ''
-        self.models.clear(); self.models.addItem(tr('Bisherige Modellwahl beibehalten') if selected else tr('Modell auswählen'), '')
-        names = []
-        for provider in self.providers:
-            if provider['id'] not in self.connected: continue
-            name = provider.get('name') or provider['id']
-            names.append(name)
-            for identifier, model in provider.get('models', {}).items():
-                if not isinstance(model, dict): continue
-                self.models.addItem(name + ' · ' + (model.get('name') or identifier), provider['id'] + '/' + identifier)
-        self.models.setEnabled(any(self.models.itemData(i) for i in range(self.models.count())))
-        self.models.setCurrentIndex(max(0, self.models.findData(selected)))
-        if not selected: self.model_details.toggle.setChecked(True)
-        summary = tr('Dein Modell: {0}', selected) if selected else tr('Wähle ein Modell für Lumen oder verbinde einen Anbieter.')
-        if selected.startswith('opencode/') and anonymous:
-            summary += '\n' + tr('Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.')
-        self.model_summary.setText(summary)
-        self.engine_status.setText(tr('Engine erreichbar · Konfiguriert: ') + (', '.join(names) or tr('noch kein Anbieter')) +
-            tr('\nZugang und Antwortqualität der Anbieter wurden nicht mit einer Testanfrage geprüft.'))
-        if getattr(self.engine, 'engine_facts', {}).get('account_actions'):
-            self.login.show(); self.switch_account.show()
-            self.engine_status.setText(self.engine_status.text() + '\n' +
-                tr('OpenCode 2 verwendet ein eigenes Lumen-Profil. Melde dich bei Bedarf hier erneut an.'))
-        elif getattr(self.engine, 'database_source', '') == 'lumen':
-            self.engine_status.setText(self.engine_status.text() + '\n' +
-                tr('Lumen verwendet eine eigene Gesprächsdatenbank, weil die bisherige Datenbank inkompatibel ist. Die bisherigen Daten bleiben erhalten.'))
-        self.diagnostic_stage = 'authentication_methods'
-        self.engine.request('GET', '/provider/auth', callback=self.loaded_auth, error=self.engine_failed)
-
-    def loaded_auth(self, data):
-        if not isinstance(data, dict): raise ValueError('Invalid authentication methods')
-        self.provider.clear()
-        for provider in sorted(self.providers, key=lambda p: (p.get('name') or p['id']).casefold()):
-            # /provider/auth lists plugin overrides. Ordinary providers use API keys.
-            methods = data.get(provider['id'], [{'type': 'api'}])
-            if any(method.get('type') == 'api' and not method.get('prompts') for method in methods):
-                self.provider.addItem(provider.get('name') or provider['id'], provider['id'])
-        self.connect_provider.setEnabled(self.provider.count() > 0)
-        if not any(provider['id'] in self.connected for provider in self.providers):
-            self.auth_toggle.setChecked(True); self.auth_box.show()
-        self.checking = False; self.set_busy(False); self.refresh()
-        self.status.setText(tr('Vorhandene Konfiguration geladen. Wähle bei Bedarf ein Modell für Lumen.') if self.models.isEnabled() else
-            tr('Die Engine liefert keine verfügbaren Modelle. Erneut prüfen oder einen Anbieter verbinden.'))
+    def engine_ready(self):
         self.repair_engine.hide()
-        self.diagnostic_stage = 'model_selection'
-        self.diagnostic_outcome = 'ready' if self.models.isEnabled() else 'no_models'
-
-    def save_auth(self):
-        identifier = self.provider.currentData(); key = self.key.text().strip()
-        if not identifier or not key or not self.engine.reachable:
-            self.status.setText(tr('Bitte einen Anbieter auswählen und einen API-Schlüssel eingeben.')); return
-        self.checking = True; self.set_busy(True)
-        self.diagnostic_stage = 'save_auth'; self.diagnostic_outcome = 'checking'
-        self.status.setText(tr('Zugang im OpenCode-Benutzerprofil speichern …'))
-        def saved(_):
-            self.key.clear(); self.engine.shutdown(); self.checking = False; self.load_engine()
-        # Errors never display provider response bodies, which might echo a credential.
-        self.engine.request('PUT', '/auth/' + quote(identifier, safe=''), {'type': 'api', 'key': key}, callback=saved,
-            error=lambda _: self.engine_failed(tr('Zugang konnte nicht gespeichert werden. Bitte erneut versuchen.')))
+        if self.status.text() == self.ai.load_error: self.status.setText('')
 
     def engine_failed(self, message):
-        self.diagnostic_outcome = 'failed'
-        self.checking = False; self.set_busy(False)
-        self.connect_provider.setEnabled(False); self.repair_engine.show()
-        self.engine_status.setText(message); self.status.setText(message)
+        self.repair_engine.show(); self.status.setText(message)
 
     def record_diagnostic(self, event):
         self.diagnostic_events = (self.diagnostic_events + [event])[-12:]
@@ -505,8 +382,9 @@ class SetupDialog(QDialog):
         proc.start(binary, ['--version'])
 
     def install_engine(self):
-        if self.job or self.checking: return
+        if self.job or self.ai.busy(): return
         self.engine.shutdown()
+        self.ai.loading = False  # its answers ended with the service connection
         self.start_job('engine')
 
     def choose_model(self):
@@ -514,13 +392,8 @@ class SetupDialog(QDialog):
         if path:
             self.settings.setValue('speechModel', path); self.settings.sync(); self.refresh()
 
-    def save_model(self):
-        if self.models.currentData():
-            self.settings.setValue('model', self.models.currentData()); self.settings.sync()
-            self.model_summary.setText(tr('Dein Modell: {0}', self.models.currentText()))
-
     def change_page(self, direction):
-        if self.job or self.checking: return
+        if self.job: return
         if self.speech_test.tools.process:
             self.status.setText(tr('Bitte den Mikrofontest zuerst beenden und die Erkennung abwarten.')); return
         if direction > 0 and self.stack.currentIndex() == 0:
@@ -529,20 +402,17 @@ class SetupDialog(QDialog):
                 self.advance_after_job = True
                 self.start_job('packages', groups)
                 return
-        if direction > 0 and self.stack.currentIndex() == 1 and self.models.currentData():
-            self.save_model()
         if direction > 0 and self.stack.currentIndex() == self.stack.count() - 1:
             self.accept(); return
         self.go_to_page(self.stack.currentIndex() + direction)
 
     def advance_page(self):
-        if self.job or self.checking or self.speech_test.tools.process: return
+        if self.job or self.speech_test.tools.process: return
         self.go_to_page(self.stack.currentIndex() + 1)
 
     def go_to_page(self, index):
         self.stack.setCurrentIndex(index); self.update_page(); self.refresh()
         self.next.setFocus()
-        if self.stack.currentIndex() == 1 and not self.providers and executable('opencode'): self.load_engine()
 
     def update_page(self):
         index = self.stack.currentIndex()
@@ -565,7 +435,7 @@ class SetupDialog(QDialog):
         if self.diagnostic_process:
             proc = self.diagnostic_process; self.diagnostic_process = None
             proc.kill(); proc.waitForFinished(1000); proc.deleteLater()
-        self.speech_test.tools.close(); self.engine.shutdown(); self.key.clear()
+        self.speech_test.tools.close(); self.ai.stop(); self.engine.shutdown()
         self.settings.setValue('setupSeen', True)
         if result == QDialog.Accepted: self.settings.setValue('setupCompleted', True)
         self.settings.sync()

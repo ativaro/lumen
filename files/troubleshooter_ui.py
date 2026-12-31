@@ -19,7 +19,7 @@ class Troubleshooter(QWidget):
         self.dialog = dialog; self.job = None; self.report = ''
         self.actions = {
             'updater': (tr('Lumen Updater öffnen'), lambda: self.open_updater()),
-            'model': (tr('KI-Anbindung prüfen'), lambda: dialog.open_setup_wizard(1)),
+            'model': (tr('KI-Anbindung prüfen'), lambda: dialog.open_page(0)),
             'setup': (tr('Erweiterungen einrichten'), lambda: dialog.open_setup_wizard(0)),
             'speech': (tr('Sprache einrichten'), lambda: dialog.open_setup_wizard(2)),
             'system': (tr('Lumen System öffnen'), dialog.open_system),

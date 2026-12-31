@@ -375,7 +375,7 @@ def help_paths():
         'computer': server + [tr('Befehle auf diesem Rechner')],
         'local_sync': connections + [tr('Lokaler Datenabgleich')],
         'file_accounts': connections + [tr('Online-Konten')],
-        'model_provider_access': [settings, tr('Dieser Desktop'), tr('Wartung'), tr('Einrichtung'), tr('Einrichtungsassistent öffnen')],
+        'model_provider_access': ai + [tr('KI und Modelle'), tr('KI-Zugang'), tr('Auswahl übernehmen und testen')],
         'routines': [tr('Lumen Code & Automation'), tr('Routinen')],
         'troubleshooting': [settings, tr('Ich'), tr('Hilfe und Diagnose')],
     }
@@ -436,6 +436,7 @@ def categories(dialog):
             section(dialog.app_pages['wissen'], tr('Gedächtnis und Lernen'),
                     tr('Erinnerungen, Lernen und lokaler Abgleich ↗'), memory),
             group(tr('KI und Modelle'), tr('Modell, Arbeitsweise, Werkzeugfreigaben und Ressourcen'),
+                section(0, tr('KI-Zugang'), tr('Anbieter verbinden und testen'), dialog.ai.provider),
                 section(0), section(dialog.models_page),
                 section(0, tr('Werkzeugfreigaben'), tr('Befehle und Dateiänderungen erlauben'), dialog.auto),
                 section(0, tr('Servermodelle'), tr('KI und Modelle im Browser öffnen ↗'), web('provider')),

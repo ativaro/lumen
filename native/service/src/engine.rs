@@ -30,6 +30,9 @@ pub const LOOK: Duration = Duration::from_secs(2);
 
 pub type Env = BTreeMap<String, String>;
 
+/// The provider id of the person's own model program (`policy.local_server`).
+pub const LOCAL: &str = "lumen-local";
+
 /// A refusal in the request's language; `reset` when the conversation must start anew, `facts`
 /// for the diagnosis (the engine's startup, an answer's summary). An empty message is a request the
 /// service cannot read.
@@ -104,6 +107,8 @@ pub enum Spec {
         project_config: bool,
         research: bool,
         local: String,
+        /// The person's own model program: `{"url", "models"}`, or null.
+        server: Value,
     },
     Attached {
         url: String,
@@ -156,8 +161,9 @@ impl Spec {
         };
         let project_config = engine["project_config"] != false;
         let research = engine["research"] == true;
+        let server = policy["local_server"].clone();
         let identity = json!({"directory": directory, "env": env, "project_config": project_config,
-            "research": research, "local": local});
+            "research": research, "local": local, "server": server});
         Ok(Self::Managed {
             key: hex(&Sha256::digest(identity.to_string())),
             directory,
@@ -166,8 +172,39 @@ impl Spec {
             project_config,
             research,
             local,
+            server,
         })
     }
+}
+
+/// The engine's name for the program at `url`. One name per address: a key saved for one program
+/// is never sent to another one.
+pub fn local_id(url: &str) -> String {
+    format!("{LOCAL}-{}", &hex(&Sha256::digest(url))[..8])
+}
+
+/// The provider entry of the person's own model program, in the engine's configuration.
+fn add_local_server(config: &mut Map<String, Value>, server: &Value) -> Option<()> {
+    let url = server["url"].as_str()?;
+    let models: Map<String, Value> = server["models"]
+        .as_array()?
+        .iter()
+        .filter_map(|id| {
+            let tools = json!({"tools": true, "input": ["text"], "output": ["text"]});
+            Some((id.as_str()?.to_owned(), json!({"capabilities": tools})))
+        })
+        .collect();
+    config
+        .entry("providers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()?
+        .insert(
+            local_id(url),
+            json!({"name": "Lokales Programm",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": url}, "models": models}),
+        );
+    Some(())
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -757,7 +794,7 @@ pub struct Engine {
     log: Rc<RefCell<Vec<u8>>>,
     /// The paired server binding the engine was configured with; `None` for a caller's engine.
     pub stamp: Option<String>,
-    env: Env,
+    pub(crate) env: Env,
     pub facts: Value,
     turns: Cell<usize>,
     used: Cell<Instant>,
@@ -1041,7 +1078,7 @@ impl Engines {
     /// else a new one. A changed or broken server binding is refused and its engine stopped.
     pub async fn get(&self, spec: &Spec, t: &Texts) -> Result<Rc<Engine>, Failure> {
         let _starting = self.starting.lock().await;
-        let (key, directory, env, view, project_config, research, local) = match spec {
+        let (key, directory, env, view, project_config, research, local, server) = match spec {
             Spec::Attached {
                 url,
                 password,
@@ -1075,7 +1112,17 @@ impl Engines {
                 project_config,
                 research,
                 local,
-            } => (key, directory, env, view, *project_config, *research, local),
+                server,
+            } => (
+                key,
+                directory,
+                env,
+                view,
+                *project_config,
+                *research,
+                local,
+                server,
+            ),
         };
         let configured = configuration(env);
         let stamp = configured.as_ref().map(|(_, stamp)| stamp.clone());
@@ -1125,6 +1172,10 @@ impl Engines {
                 "lumen-continuity.mjs"
             }
         );
+        // Only the reviewed engine takes this shape; a configuration that does not is left alone.
+        if v2 {
+            add_local_server(&mut config, server);
+        }
         let field = if v2 && config.contains_key("plugins") {
             "plugins"
         } else {
@@ -1276,6 +1327,7 @@ impl Engines {
                 return Err(fail(startup_summary("start_error", &[], elapsed(), None)));
             }
             crate::learning::session::recover(&client, view).await;
+            crate::connect::recover(&client, view).await;
             client
         } else {
             client
@@ -1308,6 +1360,14 @@ impl Engines {
         let mut retiring = self.retiring.borrow_mut();
         if engine.child.borrow().is_some() && !retiring.iter().any(|e| Rc::ptr_eq(e, engine)) {
             retiring.push(engine.clone());
+        }
+    }
+
+    /// Every engine that runs now is replaced at its next request: what it read at its start changed.
+    pub fn retire_all(&self) {
+        let all: Vec<_> = self.current.borrow().values().cloned().collect();
+        for engine in &all {
+            self.retire(engine);
         }
     }
 

@@ -229,7 +229,7 @@ fn parts(request: &Value, mode: &Mode, t: &Texts) -> Result<Vec<Value>, Failure>
 }
 
 /// Literal loopback addresses only; names such as `localhost` could be rebound.
-fn loopback(url: &str) -> bool {
+pub(crate) fn loopback(url: &str) -> bool {
     let lower = url.get(..8).unwrap_or_default().to_ascii_lowercase();
     let Some(rest) = ["http://", "https://"]
         .iter()
@@ -414,12 +414,7 @@ fn kind(value: &Value) -> &'static str {
 
 /// What the setup diagnosis keeps of an answer: metadata and counts only, never its contents.
 fn summary(route: &str, status: u16, content_type: &str, data: &Value, size: usize) -> Value {
-    let route = if route.starts_with("/auth/") {
-        "/auth/<provider>"
-    } else {
-        route
-    };
-    if !["/config", "/provider", "/provider/auth", "/auth/<provider>"].contains(&route) {
+    if !["/config", "/provider", "/provider/auth"].contains(&route) {
         return Value::Null;
     }
     let content_type = content_type.to_lowercase();
@@ -1000,9 +995,6 @@ fn allowed(method: &str, path: &str) -> bool {
             "/skill",
         ]
         .contains(&path),
-        "PUT" => path.strip_prefix("/auth/").is_some_and(|id| {
-            !id.is_empty() && !id.contains(['/', '?', '#']) && !id.contains("..")
-        }),
         _ => false,
     }
 }
@@ -1014,14 +1006,8 @@ async fn call(engine: &Engine, request: &Value, t: &Texts) -> Result<Value, Fail
     if !allowed(method, path) {
         return Err(Failure::invalid());
     }
-    let method = if method == "PUT" {
-        Method::PUT
-    } else {
-        Method::GET
-    };
-    let body = request.get("body").filter(|b| !b.is_null()).cloned();
     let (data, diagnostic) =
-        exchange(engine, engine.client.setup_call(method, path, body), t).await?;
+        exchange(engine, engine.client.setup_call(Method::GET, path, None), t).await?;
     let mut facts = json!({});
     if path == "/config" {
         facts["opencode_endpoint"] = json!(configured_opencode_endpoint(&data));
@@ -1472,16 +1458,18 @@ pub(crate) async fn model(engine: &Engine, request: &Value, t: &Texts) -> Result
             }
         }
     };
-    if model["providerID"] == "opencode" {
-        let data = ask(engine, engine.client.providers(), t).await?;
-        let all = data["all"].as_array().ok_or_else(|| unexpected(t))?;
-        if all.iter().any(anonymous_opencode)
-            && !configured_opencode_endpoint(&ask(engine, engine.client.config(), t).await?)
-        {
-            return Err(needs_model_setup(t.tr("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.")));
-        }
+    if model["providerID"] == "opencode" && only_anonymous_opencode(engine, t).await? {
+        return Err(needs_model_setup(t.tr("Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte einen Anbieter verbinden oder ein eingerichtetes Modell wählen.")));
     }
     Ok(model)
+}
+
+/// Whether OpenCode is reachable only through its free anonymous loader, which Lumen does not use.
+pub(crate) async fn only_anonymous_opencode(engine: &Engine, t: &Texts) -> Result<bool, Failure> {
+    let data = ask(engine, engine.client.providers(), t).await?;
+    let all = data["all"].as_array().ok_or_else(|| unexpected(t))?;
+    Ok(all.iter().any(anonymous_opencode)
+        && !configured_opencode_endpoint(&ask(engine, engine.client.config(), t).await?))
 }
 
 /// The session of a turn: the conversation's own after checking it still belongs to this view and
@@ -2356,12 +2344,8 @@ mod tests {
                 {"provider": "opencode-zen", "connected": false, "models": 2, "invalid_models": 1},
                 {"provider": "other", "connected": true, "models": null, "invalid_models": null}]})
         );
-        assert_eq!(
-            summary("/auth/secret-provider", 400, "text/html", &Value::Null, 3)["endpoint"],
-            "/auth/<provider>"
-        );
         assert!(summary("/session", 200, "", &Value::Null, 0).is_null());
-        assert!(allowed("PUT", "/auth/openai") && !allowed("PUT", "/auth/../session"));
+        assert!(!allowed("PUT", "/auth/openai"));
         assert!(!allowed("POST", "/session") && !allowed("GET", "/session/x/message"));
     }
 

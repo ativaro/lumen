@@ -288,7 +288,12 @@ impl Client {
     pub fn is_v2(&self) -> bool {
         self.v2
     }
-    async fn api(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value, Error> {
+    pub(crate) async fn api(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, Error> {
         let a = self.wire(method, path, body).await?;
         if a.status.as_u16() == 404 && path.starts_with("/api/session/") {
             return Err(Error(a.status, FAILED.1));
@@ -463,19 +468,6 @@ impl Client {
             ("GET", ["config"]) => self.settings().await?,
             ("GET", ["config", "providers"] | ["provider"]) => self.catalogue().await?,
             ("GET", ["provider", "auth"]) => self.auth_methods().await?,
-            ("PUT", ["auth", id]) => {
-                let key = body.ok_or(FAILED)?;
-                if key["type"] != "api" {
-                    return Err(FAILED);
-                }
-                self.api(
-                    Method::POST,
-                    &format!("/api/integration/{id}/connect/key"),
-                    Some(json!({"key":string(&key["key"])?})),
-                )
-                .await?;
-                json!(true)
-            }
             ("GET", ["mcp"]) => {
                 let mut servers = json!({});
                 for row in list(&self.read("/api/mcp").await?)? {
@@ -621,8 +613,13 @@ impl Client {
                 if m["type"] == "key" {
                     methods.push(json!({"type":"api"}))
                 }
-                if m["type"] == "oauth" {
-                    methods.push(json!({"type":"oauth"}))
+                // Only sign-ins that need no further questions; the engine's own dialog asks them.
+                let asks = m["form"].as_array().is_some_and(|f| {
+                    f.iter()
+                        .any(|q| q["required"] == true && q["hidden"] != true)
+                });
+                if m["type"] == "oauth" && !asks {
+                    methods.push(json!({"type":"oauth","id":m["id"],"label":m["label"]}))
                 }
             }
             out[id] = Value::Array(methods)

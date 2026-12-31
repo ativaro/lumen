@@ -63,7 +63,7 @@ class ServerMCPBindingTest(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True)))
         self.environment = dict(HOME=str(self.root), XDG_CONFIG_HOME=str(self.root/'config'),
             XDG_DATA_HOME=str(self.root/'data'), XDG_CACHE_HOME=str(self.root/'cache'),
             XDG_STATE_HOME=str(self.root/'state'), LUMEN_DATA=str(self.root/'lumen'), OPENCODE_CONFIG_CONTENT='{}')

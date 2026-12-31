@@ -16,7 +16,7 @@ Actions=provider-login;provider-switch;
 [Desktop Action provider-login]
 Name=Connect a provider…
 Name[de]=Anbieter verbinden…
-Exec=%INSTALL_BIN%/lumen-service engine-auth login --desktop
+Exec=%INSTALL_BIN%/lumen-settings --ai-access
 Icon=lumen
 
 [Desktop Action provider-switch]

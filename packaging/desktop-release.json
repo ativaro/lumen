@@ -1,17 +1,15 @@
 {
-  "version": "1.2.0-282",
+  "version": "1.2.0-283",
   "changes": [
-    "Ein Servergespräch geht im Lumen-Fenster und in der oberen Leiste jetzt sichtbar weiter: Entscheidest du etwas am Handy oder im Browser, erscheint die Fortsetzung von selbst. War die Verbindung unterbrochen, holt Lumen Verpasstes nach. Liest du weiter oben, bleibst du an deiner Stelle.",
-    "A server conversation now carries on visibly in the Lumen window and the top bar: decide something on your phone or in the browser and what follows appears by itself. After a lost connection, Lumen catches up on what you missed. If you are reading further up, you stay where you are.",
-    "Lumen Drive in Files zeigt bereits geladene Ordner sofort und bringt sie im Hintergrund auf den neuesten Stand. Auch beim ersten Öffnen siehst du den Ordner schon, während der Rest noch geladen wird.",
-    "Lumen Drive in Files shows folders it has already loaded at once and brings them up to date in the background. Even the first time, you see the folder while the rest is still loading.",
-    "Eine kurze Verbindungsstörung während einer Antwort beendet die Anzeige nicht mehr: Lumen versucht es erneut, und „Abbrechen“ erreicht den Server auch danach.",
-    "A short connection problem while an answer is running no longer ends the view: Lumen tries again, and “Cancel” still reaches your server afterwards.",
-    "Stellt Lumen nach einem Absturz ein Servergespräch wieder her, trägt es gleich wieder seinen Namen.",
-    "When Lumen restores a server conversation after a crash, it shows its name again right away.",
-    "In Lumen Drive bleiben markierte Dateien markiert, wenn der Ordner neu geladen wird. Files bleibt dabei auch mit sehr vielen markierten Dateien flüssig.",
-    "In Lumen Drive, selected files stay selected when the folder is loaded again, and Files stays responsive even with very many of them selected.",
-    "Lumen Code steht jetzt im Anwendungsmenü, unter dem Namen „Lumen Code & Automation“.",
-    "Lumen Code now has its entry in the application menu, named “Lumen Code & Automation”."
+    "Einen KI-Anbieter richtest du jetzt in Lumen ein: Einstellungen → Lumen → KI und Modelle. Anbieter wählen, Schlüssel einfügen, ein Klick. Der Einrichtungsassistent nutzt dieselbe Seite.",
+    "You can now set up an AI provider in Lumen: Settings → Lumen → AI and models. Choose a provider, paste the key, one click. The setup assistant uses the same page.",
+    "Lumen prüft den Zugang sofort mit einer kurzen Testfrage. Klappt es nicht, sagt die Seite, was fehlt, zum Beispiel ein gültiger Schlüssel oder Guthaben. Dein bisheriger Zugang bleibt dann erhalten.",
+    "Lumen tests the access at once with a short question. If it does not work, the page says what is missing, for example a valid key or credit. Your previous access then stays.",
+    "Bietet ein Anbieter die Anmeldung mit deinem Konto an, startest du sie dort über „Mit Konto anmelden“ in deinem Browser.",
+    "Where a provider offers signing in with your account, “Sign in with an account” there starts it in your browser.",
+    "Ein eigenes KI-Programm wie Ollama oder LM Studio verbindest du über seine Adresse, zum Beispiel localhost:11434.",
+    "You connect an AI program of your own, such as Ollama or LM Studio, by its address, for example localhost:11434.",
+    "Dieser Zugang gilt für Gespräche auf diesem Gerät. Ein Lumen Server hat seinen eigenen Zugang.",
+    "This access is for conversations on this device. A Lumen Server has its own."
   ]
 }

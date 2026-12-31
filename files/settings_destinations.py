@@ -11,6 +11,7 @@ from lumen_i18n import tr
 PAGES = (
     ('--appearance', 'appearance_page', 'Sprache und Darstellung', 'erscheinungsbild darstellung design theme themes graphite frosted appearance unschärfe blur sprache oberflächensprache language'),
     ('--system-settings', 'hardware_page', 'Lumen System', 'hardware ram cpu systemmonitor'),
+    ('--ai-access', 'ai_page', 'Vorgaben für Gespräche', 'ki zugang anbieter verbinden api schlüssel key openai chatgpt anthropic claude ollama provider connect account'),
     ('--models', 'models_page', 'Modelle & Ressourcen', 'modell models gpu zeitlimit timeout'),
     ('--personality', 'persona_page', 'Persönlichkeit', 'persona personality anrede antwortstil'),
     ('--speech', 'speech_input_page', 'Spracheingabe', 'diktat diktieren dictation microphone mikrofon'),

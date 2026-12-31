@@ -85,8 +85,18 @@ class ModelPolicyPage(QObject):
         self.model_controls['model'].setCurrentText(selected)
         policy = self.store.setting('modelPolicy', {})
         self.store.set_setting('modelPolicy', dict(policy, model=selected))
+        self.adopt_saved()
+
+    def adopt_saved(self):
+        """The default and the local model as they are saved, so that a later change here keeps them."""
+        policy = self.store.setting('modelPolicy', {})
         privacy, models, *rest = self.saved_entries
-        self.saved_entries = (privacy, (selected, *models[1:]), *rest)
+        models = list(models)
+        for index, (key, control) in enumerate(self.model_controls.items()):
+            if key in ('model', 'local_model'):
+                models[index] = policy.get(key, '')
+                control.setCurrentText(models[index])
+        self.saved_entries = (privacy, tuple(models), *rest)
 
     def can_close(self):
         return True

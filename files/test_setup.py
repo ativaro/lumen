@@ -245,13 +245,14 @@ class SetupDialogTest(unittest.TestCase):
         cls.app = QApplication.instance() or create_app()
 
     def engine(self, answer):
-        """A caller's engine on a loopback port; `answer(path)` is the JSON of each GET."""
+        """A caller's engine on a loopback port; `answer(path)` is the body of each GET (bytes as they are)."""
         import json, threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_): pass
             def do_GET(self):
-                raw = json.dumps(answer(self.path.split('?')[0])).encode()
+                body = answer(self.path.split('?')[0])
+                raw = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(200); self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -259,48 +260,13 @@ class SetupDialogTest(unittest.TestCase):
         self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
         return f'http://127.0.0.1:{server.server_port}'
 
-    def settle(self, dialog):
-        from PySide6.QtTest import QTest
-        deadline = time.monotonic() + 5
-        while dialog.checking and time.monotonic() < deadline: QTest.qWait(10)
-        self.assertFalse(dialog.checking)
-
-    def test_wizard_preserves_config_and_only_saves_auth_after_click(self):
+    def test_wizard_stays_optional_and_changes_nothing_by_itself(self):
         from PySide6.QtCore import QSettings
         from setup_dialog import SetupDialog
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
             settings = QSettings(tmp + '/preferences.ini', QSettings.IniFormat)
             settings.setValue('model', 'ollama-cloud/existing'); settings.setValue('autoApproveTools', False)
             dialog = SetupDialog(settings=settings)
-            calls = []
-            def request(method, path, body=None, callback=None, error=None):
-                calls.append((method, path, body))
-                if path == '/provider': callback({'all': [{'id': 'ollama-cloud', 'name': 'Ollama Cloud',
-                    'models': {'existing': {'name': 'Existing'}}}], 'connected': ['ollama-cloud']})
-                elif path in ('/config', '/provider/auth'): callback({})
-                elif path == '/auth/ollama-cloud': callback(True)
-                else: self.fail('Unexpected endpoint: ' + path)
-            def ensure(callback): dialog.engine.reachable = True; callback()
-            with patch.object(dialog.engine, 'ensure_server', side_effect=ensure), patch.object(dialog.engine, 'request', side_effect=request):
-                self.assertEqual(calls, [])
-                dialog.load_engine()
-                self.assertEqual(dialog.models.currentData(), 'ollama-cloud/existing')
-                self.assertTrue(all(method == 'GET' for method, _, _ in calls))
-                self.assertTrue(dialog.login.isHidden())
-                dialog.engine.engine_facts = {'account_actions': True}
-                dialog.load_engine()
-                with patch('lumen_service.program', return_value='/test/lumen-service'), \
-                        patch('setup_dialog.QProcess.startDetached', return_value=(True, 42)) as launch:
-                    for action, button in [('login', dialog.login), ('switch', dialog.switch_account)]:
-                        self.assertFalse(button.isHidden())
-                        button.click()
-                        launch.assert_called_with('/test/lumen-service', ['engine-auth', action, '--desktop'])
-                    self.assertEqual(launch.call_count, 2)
-                    self.assertTrue(all(method == 'GET' for method, _, _ in calls))
-                dialog.key.setText('test-only-key'); dialog.connect_provider.click()
-                self.assertEqual([c for c in calls if c[0] == 'PUT'],
-                                 [('PUT', '/auth/ollama-cloud', {'type': 'api', 'key': 'test-only-key'})])
-                self.assertEqual(dialog.key.text(), '')
             dialog.reject()
             self.assertEqual(settings.value('model'), 'ollama-cloud/existing')
             self.assertFalse(settings.value('autoApproveTools', type=bool))
@@ -316,122 +282,6 @@ class SetupDialogTest(unittest.TestCase):
             self.assertTrue(settings.value('setupCompleted', type=bool))
             dialog.deleteLater(); reopened.deleteLater()
 
-    def test_fresh_profile_requires_explicit_model_selection_even_with_a_free_catalogue(self):
-        from PySide6.QtCore import QSettings
-        from setup_dialog import SetupDialog
-        with tempfile.TemporaryDirectory() as tmp:
-            settings = QSettings(tmp+'/prefs.ini', QSettings.IniFormat)
-            dialog = SetupDialog(settings=settings)
-            self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
-            inventory = {'all': [{'id': 'opencode', 'name': 'OpenCode Zen', 'models': {
-                'free-a': {'name': 'Free A', 'cost': {'input': 0, 'output': 0}, 'capabilities': {'toolcall': True}},
-                'free-b': {'name': None, 'cost': {'input': 0, 'output': 0}, 'capabilities': {'toolcall': True}},
-                'paid': {'cost': {'input': 1, 'output': 2}}, 'unavailable': None}}],
-                'connected': ['opencode'], 'default': {'opencode': 'free-b'}}
-            def request(method, path, body=None, callback=None, error=None):
-                self.assertEqual((method, path), ('GET', '/provider/auth'))
-                callback({})
-            with patch.object(dialog.engine, 'request', side_effect=request):
-                dialog.loaded_providers(inventory)
-                self.assertEqual(dialog.models.currentData(), '')
-                self.assertFalse(settings.contains('model'))
-                self.assertIn({'de': 'Wähle ein Modell', 'en': 'Choose a model'}[language()], dialog.model_summary.text())
-                self.assertTrue(dialog.model_details.toggle.isChecked())
-                self.assertEqual(dialog.key.text(), '')
-                dialog.models.setCurrentIndex(dialog.models.findData('opencode/free-a'))
-                dialog.loaded_providers(inventory)
-                self.assertEqual(dialog.models.currentData(), 'opencode/free-a')
-                dialog.stack.setCurrentIndex(1); dialog.change_page(1)
-                self.assertEqual(settings.value('model'), 'opencode/free-a')
-                inventory['all'][0]['models'] = {}
-                dialog.loaded_providers(inventory)
-                self.assertFalse(dialog.models.isEnabled())
-                self.assertIn({'de': 'keine verfügbaren Modelle', 'en': 'no available models'}[language()], dialog.status.text())
-                self.assertEqual(settings.value('model'), 'opencode/free-a')
-
-    def test_anonymous_catalogue_keeps_saved_choice_and_offers_connection_instead(self):
-        from PySide6.QtCore import QSettings
-        from setup_dialog import SetupDialog
-        from test_model_default import catalogue
-        with tempfile.TemporaryDirectory() as tmp:
-            settings = QSettings(tmp+'/prefs.ini', QSettings.IniFormat)
-            settings.setValue('model', 'opencode/free')
-            dialog = SetupDialog(settings=settings)
-            self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
-            inventory = catalogue()
-            inventory['all'][0]['options'] = {'apiKey': 'public'}
-            def request(method, path, body=None, callback=None, **kwargs):
-                self.assertEqual((method, path), ('GET', '/provider/auth'))
-                callback({})
-            with patch.object(dialog.engine, 'request', side_effect=request):
-                # The service names the anonymous loader with the provider list (native/service:
-                # the_anonymous_opencode_access_needs_an_explicit_endpoint).
-                dialog.engine.facts = {'anonymous_opencode': True}
-                dialog.loaded_providers(inventory)
-                self.assertEqual(settings.value('model'), 'opencode/free')
-                self.assertFalse(dialog.models.isEnabled())
-                self.assertIn({'de': 'anonyme OpenCode-Zugang', 'en': 'Anonymous OpenCode access'}[language()], dialog.model_summary.text())
-                self.assertIn('opencode/free', dialog.model_summary.text())
-                self.assertTrue(dialog.auth_toggle.isChecked())
-                self.assertTrue(dialog.connect_provider.isEnabled())
-                inventory['all'][0]['options'] = {'apiKey': 'synthetic-user-key'}
-                dialog.engine.facts = {'anonymous_opencode': False}
-                dialog.loaded_providers(inventory)
-                self.assertEqual(dialog.models.currentData(), 'opencode/free')
-                self.assertEqual(settings.value('model'), 'opencode/free')
-
-    def test_explicit_custom_opencode_endpoints_override_only_the_public_sdk_default(self):
-        from PySide6.QtCore import QSettings
-        from setup_dialog import SetupDialog
-        from test_model_default import catalogue
-        with tempfile.TemporaryDirectory() as tmp:
-            settings = QSettings(tmp+'/prefs.ini', QSettings.IniFormat)
-            settings.setValue('model', 'opencode/free')
-            dialog = SetupDialog(settings=settings)
-            self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
-            inventory = catalogue()
-            inventory['all'][0]['options'] = {'apiKey': 'public', 'baseURL': 'https://unproven.example.test/v1'}
-            state = {'config': {}}
-            # The service reads the engine and judges endpoint and loader itself.
-            dialog.engine.server_url = self.engine(lambda path: state['config'] if path == '/config' else
-                                                   inventory if path == '/provider' else {})
-            for endpoint in ('http://127.0.0.1:8080/v1', 'http://model.lan:8080/v1', 'https://models.example.test/v1'):
-                state['config'] = {'provider': {'opencode': {'options': {'baseURL': endpoint}}}}
-                dialog.load_engine(); self.settle(dialog)
-                self.assertEqual(dialog.models.currentData(), 'opencode/free')
-                self.assertNotIn({'de': 'deaktiviert', 'en': 'disabled'}[language()], dialog.model_summary.text())
-                self.assertEqual(settings.value('model'), 'opencode/free')
-            state['config'] = {}
-            dialog.load_engine(); self.settle(dialog)
-            self.assertFalse(dialog.models.isEnabled())
-            self.assertIn({'de': 'deaktiviert', 'en': 'disabled'}[language()], dialog.model_summary.text())
-            self.assertEqual(settings.value('model'), 'opencode/free')
-
-    def test_direct_model_setup_loads_automatically_and_keeps_engine_choice(self):
-        from PySide6.QtCore import QSettings
-        from PySide6.QtTest import QTest
-        from setup_dialog import SetupDialog
-        from test_model_default import catalogue
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp+'/data'}), \
-                patch('setup_dialog.executable', return_value='/test/opencode'):
-            settings = QSettings(tmp+'/prefs.ini', QSettings.IniFormat)
-            dialog = SetupDialog(settings=settings, page=1)
-            self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
-            paths = []
-            def request(method, path, body=None, callback=None, **kwargs):
-                paths.append(path)
-                callback({'model': 'opencode/paid'} if path == '/config' else catalogue() if path == '/provider' else {})
-            with patch.object(dialog.engine, 'ensure_server', side_effect=lambda cb: cb()), \
-                    patch.object(dialog.engine, 'request', side_effect=request):
-                QTest.qWait(10)
-            self.assertEqual(paths, ['/config', '/provider', '/provider/auth'])
-            self.assertEqual(dialog.models.currentData(), 'opencode/paid')
-            self.assertFalse(settings.contains('model'))
-            dialog.models.setCurrentIndex(dialog.models.findData('opencode/free'))
-            dialog.models.activated.emit(dialog.models.currentIndex())
-            self.assertEqual(settings.value('model'), 'opencode/free')
-            self.assertIn({'de': 'Dein Modell', 'en': 'Your model'}[language()], dialog.model_summary.text())
-
     def test_shareable_diagnostic_copies_metadata_without_credentials(self):
         import json
         from PySide6.QtCore import QSettings
@@ -445,13 +295,13 @@ class SetupDialogTest(unittest.TestCase):
             settings.setValue('model',secret)
             dialog=SetupDialog(settings=settings)
             self.addCleanup(dialog.deleteLater);self.addCleanup(dialog.reject)
-            dialog.key.setText(secret);dialog.engine.password=secret
+            dialog.ai.key.setText(secret);dialog.engine.password=secret
             data={'all':[{'id':secret,'name':secret,'models':{'private-model':{'name':secret,'apiKey':secret}}}],
                   'connected':[secret],'default':{secret:secret},'message':secret}
             # The service sends only counts with an answer (native/service: the_diagnosis_keeps_counts_only).
             dialog.record_diagnostic(dict(endpoint='/provider',http=200,network_error=0,bytes=123,format='json',json_type='dict'))
             dialog.record_diagnostic(dict(endpoint='/auth/<provider>',http=401,network_error=0,bytes=100,format='json',json_type='dict'))
-            dialog.diagnostic_stage='save_auth';dialog.engine_failed(secret)
+            dialog.ai.stage,dialog.ai.outcome='connect','failed';dialog.engine_failed(secret)
             binary=Path(tmp)/'test-engine';binary.write_text('#!/bin/sh\nprintf "2.1.0\\n"\n');binary.chmod(0o755)
             with patch.dict(os.environ,{'LUMEN_OPENCODE_BIN':str(binary)}):
                 dialog.copy_diagnostic.click()
@@ -460,10 +310,10 @@ class SetupDialogTest(unittest.TestCase):
                 self.assertIsNone(dialog.diagnostic_process)
             raw=QApplication.clipboard().text();report=json.loads(raw)
             self.assertEqual(report['engine_version'],'2.1.0')
-            self.assertEqual(report['stage'],'save_auth');self.assertEqual(report['outcome'],'failed')
+            self.assertEqual(report['stage'],'connect');self.assertEqual(report['outcome'],'failed')
             self.assertEqual(report['requests'][-1]['http'],401)
             self.assertNotIn(secret,raw);self.assertNotIn(tmp,raw);self.assertNotIn('private-model',raw)
-            self.assertEqual(dialog.key.text(),secret)
+            self.assertEqual(dialog.ai.key.text(),secret)
             self.assertEqual(version_text('2.1.0 '+secret),'unavailable')
             QApplication.clipboard().clear()
 
@@ -603,10 +453,10 @@ class SetupDialogTest(unittest.TestCase):
             self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
             def wait():
                 deadline = time.monotonic() + 3
-                while dialog.checking and time.monotonic() < deadline: QTest.qWait(10)
-                self.assertFalse(dialog.checking)
+                while dialog.ai.loading and time.monotonic() < deadline: QTest.qWait(10)
+                self.assertFalse(dialog.ai.loading)
             with patch.dict(os.environ, {'LUMEN_OPENCODE_BIN': str(binary)}):
-                dialog.load_engine(); wait()
+                dialog.ai.load(); wait()
                 raw = build_report(dialog, '1.18.34'); report = json.loads(raw)
                 self.assertEqual(report['startup']['outcome'], 'exited')
                 self.assertEqual(report['startup']['exit_code'], 23)
@@ -615,7 +465,7 @@ class SetupDialogTest(unittest.TestCase):
                 self.assertIn({'de': 'Konfiguration', 'en': 'configuration'}[language()], dialog.status.text())
                 self.assertNotIn(secret, raw); self.assertNotIn('/private', raw); self.assertNotIn(tmp, raw)
                 binary.write_text('#!' + sys.executable + '\nimport os,signal\nos.kill(os.getpid(), signal.SIGKILL)\n')
-                dialog.load_engine(); wait()
+                dialog.ai.load(); wait()
                 report = json.loads(build_report(dialog, '1.18.34'))
                 self.assertEqual(report['startup']['outcome'], 'crashed')
                 self.assertEqual(report['startup']['exit_code'], 9)
@@ -623,70 +473,40 @@ class SetupDialogTest(unittest.TestCase):
                 # The 25-second start limit: native/service startup_failures_are_classified_without_their_text.
 
     def test_provider_check_rejects_non_api_responses_and_recovers(self):
-        import threading
         import json
-        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from PySide6.QtCore import QSettings
         from PySide6.QtTest import QTest
         from setup_dialog import SetupDialog
-        state = {'response': b'<html>OpenCode</html>', 'writes': [], 'auth_code': 200,
-                 'auth_response': b'<html>test-only-secret</html>'}
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_): pass
-            def do_GET(self):
-                raw = state['response'] if self.path.split('?')[0] == '/provider' else b'{}'
-                self.send_response(200); self.send_header('Content-Length', str(len(raw)))
-                self.end_headers(); self.wfile.write(raw)
-            def do_PUT(self):
-                state['writes'].append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
-                self.send_response(state['auth_code']); self.end_headers(); self.wfile.write(state['auth_response'])
-        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
-        with tempfile.TemporaryDirectory() as tmp:
+        state = {'response': b'<html>OpenCode</html>'}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'LUMEN_DATA': tmp + '/state'}):
             dialog = SetupDialog(settings=QSettings(tmp+'/prefs.ini', QSettings.IniFormat))
             self.addCleanup(dialog.deleteLater); self.addCleanup(dialog.reject)
-            dialog.engine.server_url = f'http://127.0.0.1:{server.server_port}'
+            dialog.engine.server_url = self.engine(lambda path: state['response'] if path == '/provider' else b'{}')
             def wait():
                 deadline = time.monotonic()+5
-                while dialog.checking and time.monotonic() < deadline: QTest.qWait(10)
-                self.assertFalse(dialog.checking)
-            if True:
-                dialog.key.setText('test-only-secret')
-                for raw in (b'<html>OpenCode</html>', b'null', b'', b'{broken'):
-                    state['response'] = raw; dialog.load_engine(); wait()
-                    self.assertIn({'de': 'API-Daten', 'en': 'API data'}[language()], dialog.status.text())
-                    self.assertEqual(dialog.diagnostic_events[-1]['http'],200)
-                    self.assertEqual(dialog.diagnostic_outcome,'failed')
-                    self.assertEqual(dialog.diagnostic_stage,'provider_list')
-                    self.assertTrue(dialog.check_engine.isEnabled())
-                    self.assertFalse(dialog.connect_provider.isEnabled())
-                    self.assertFalse(dialog.repair_engine.isHidden())
-                    self.assertEqual(dialog.key.text(), 'test-only-secret')
-                    self.assertEqual(state['writes'], [])
-                for raw in (b'{}', b'{"all":null,"connected":[]}', b'{"all":[null],"connected":[]}'):
-                    state['response'] = raw; dialog.load_engine(); wait()
-                    self.assertNotIn('NoneType', dialog.status.text())
-                    self.assertEqual(dialog.diagnostic_events[-1]['callback_error'],'ValueError')
-                    self.assertFalse(dialog.connect_provider.isEnabled())
-                state['response'] = json.dumps({'all':[{'id':'example', 'name':'Example',
-                    'models':{'test':{'name':'Test'}}}], 'connected':['example']}).encode()
-                dialog.load_engine(); wait()
-                self.assertTrue(dialog.connect_provider.isEnabled())
-                self.assertTrue(dialog.repair_engine.isHidden())
-                self.assertEqual(dialog.models.currentData(), '')
-                self.assertFalse(dialog.settings.contains('model'))
-                self.assertIn({'de': 'Wähle ein Modell', 'en': 'Choose a model'}[language()], dialog.model_summary.text())
-                dialog.models.setCurrentIndex(dialog.models.findData('example/test'))
-                dialog.connect_provider.click(); wait()
-                self.assertEqual(dialog.key.text(), 'test-only-secret')
-                self.assertNotIn('test-only-secret', dialog.status.text())
-                self.assertIn({'de': 'Zugang konnte nicht gespeichert', 'en': 'Credentials could not be saved'}[language()], dialog.status.text())
-                # Empty 204 is a valid success, unlike an empty 200 response.
-                state.update(auth_code=204, auth_response=b'')
-                dialog.load_engine(); wait(); dialog.connect_provider.click(); wait()
-                self.assertEqual(state['writes'], [{'type':'api','key':'test-only-secret'}]*2)
-                self.assertEqual(dialog.key.text(), '')
+                while dialog.ai.loading and time.monotonic() < deadline: QTest.qWait(10)
+                self.assertFalse(dialog.ai.loading)
+            dialog.ai.key.setText('test-only-secret')
+            for raw in (b'<html>OpenCode</html>', b'null', b'', b'{broken'):
+                state['response'] = raw; dialog.ai.load(); wait()
+                self.assertIn({'de': 'API-Daten', 'en': 'API data'}[language()], dialog.status.text())
+                self.assertEqual(dialog.diagnostic_events[-1]['http'],200)
+                self.assertEqual((dialog.ai.outcome, dialog.ai.stage), ('failed', 'provider_list'))
+                self.assertFalse(dialog.repair_engine.isHidden())
+                self.assertEqual(dialog.ai.key.text(), 'test-only-secret')
+            for raw in (b'{}', b'{"all":null,"connected":[]}', b'{"all":[null],"connected":[]}'):
+                state['response'] = raw; dialog.ai.load(); wait()
+                self.assertNotIn('NoneType', dialog.status.text())
+                self.assertEqual(dialog.diagnostic_events[-1]['callback_error'],'ValueError')
+            self.assertFalse(dialog.repair_engine.isHidden())
+            state['response'] = json.dumps({'all':[{'id':'example', 'name':'Example',
+                'models':{'test':{'name':'Test'}}}], 'connected':['example']}).encode()
+            dialog.ai.load(); wait()
+            self.assertEqual((dialog.ai.outcome, dialog.ai.available()), ('ready', ['example/test']))
+            self.assertTrue(dialog.repair_engine.isHidden())
+            self.assertEqual((dialog.status.text(), dialog.ai.status.text()), ('', ''))
+            self.assertEqual(dialog.ai.key.text(), 'test-only-secret')
+            self.assertFalse(dialog.settings.contains('model'))
 
     def test_desktop_is_only_changed_after_explicit_activation(self):
         from PySide6.QtCore import QSettings

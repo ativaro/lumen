@@ -25,7 +25,7 @@ def build_report(dialog, engine_version):
     if not isinstance(revision,str) or not re.fullmatch('[a-f0-9]{40}',revision): revision = 'source-or-unknown'
     digest = hashlib.sha256()
     try:
-        for name in ('setup_dialog.py','assistant_backend.py','setup_diagnostics.py'):
+        for name in ('setup_dialog.py','ai_access.py','assistant_backend.py','setup_diagnostics.py'):
             digest.update((Path(__file__).parent/name).read_bytes())
         fingerprint = digest.hexdigest()[:16]
     except OSError: fingerprint = 'unavailable'
@@ -39,10 +39,9 @@ def build_report(dialog, engine_version):
         engine_version=version_text(engine_version), compatible_engine=info['version'],
         engine_source='managed' if Path(binary)==Path(info['managed']) else 'external',
         engine_database=getattr(dialog.engine, 'database_source', 'unknown'),
-        engine_reachable=dialog.engine.reachable, stage=dialog.diagnostic_stage,
+        engine_reachable=dialog.engine.reachable, stage=dialog.ai.stage,
         startup=getattr(dialog.engine, 'startup_diagnostic', {'outcome': 'unavailable'}),
-        outcome=dialog.diagnostic_outcome, providers=len(dialog.providers),
-        selectable_models=sum(bool(dialog.models.itemData(i)) for i in range(dialog.models.count())),
-        model_selected=bool(dialog.models.currentData()), saved_model_configured=bool(dialog.settings.value('model','')),
+        outcome=dialog.ai.outcome, providers=len(dialog.ai.providers),
+        selectable_models=len(dialog.ai.available()), saved_model_configured=bool(dialog.ai.current()),
         requests=dialog.diagnostic_events)
     return json.dumps(report,ensure_ascii=False,indent=2)

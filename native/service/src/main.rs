@@ -26,6 +26,7 @@
 //! `files/assistant_backend.py`.
 mod bridge;
 mod computer;
+mod connect;
 mod drive;
 mod engine;
 mod kept;
@@ -463,6 +464,9 @@ async fn engine_request(
     }
     if op == "engine.turn" {
         return turn::turn(engines, stream, request, leftover).await;
+    }
+    if op == "engine.connect" {
+        return connect::connect(engines, stream, request, leftover).await;
     }
     if op == "memory.learn" {
         return learning::learn(engines, stream, request, leftover).await;

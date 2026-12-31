@@ -413,8 +413,8 @@ class SettingsNavigationTest(SettingsFixture):
         from settings_navigation import help_paths
         paths = help_paths()
         self.assertEqual(paths['models'], ['Einstellungen', 'Lumen', 'KI und Modelle', 'Modelle & Ressourcen'])
-        self.assertEqual(paths['model_provider_access'], ['Einstellungen', 'Dieser Desktop', 'Wartung',
-                                                        'Einrichtung', 'Einrichtungsassistent öffnen'])
+        self.assertEqual(paths['model_provider_access'], ['Einstellungen', 'Lumen', 'KI und Modelle',
+                                                        'KI-Zugang', 'Auswahl übernehmen und testen'])
         self.assertEqual(paths['local_memory'], ['Einstellungen', 'Lumen', 'Gedächtnis und Lernen'])
         self.assertEqual(paths['troubleshooting'], ['Einstellungen', 'Ich', 'Hilfe und Diagnose'])
 
@@ -615,9 +615,8 @@ class SettingsNavigationTest(SettingsFixture):
         d.troubleshooter.show_report(dict(checked_at='2026-10-05T12:00:00+00:00', checks=[
             dict(title='Engine', state='warning', message='Needs setup', action='model')]))
         self.assertTrue(d.troubleshooter.copy.isEnabled())
-        with patch.object(d, 'open_setup_wizard') as wizard:
-            action = d.troubleshooter.results.itemAt(0).widget().findChild(QPushButton)
-            QTest.mouseClick(action, Qt.LeftButton); wizard.assert_called_once_with(1)
+        action = d.troubleshooter.results.itemAt(0).widget().findChild(QPushButton)
+        QTest.mouseClick(action, Qt.LeftButton); self.assertEqual(d.stack.currentIndex(), d.ai_page)
         d.troubleshooter.copy.click(); self.assertIn('Needs setup', self.app.clipboard().text())
         self.app.clipboard().clear()
         self.assertEqual(self.settings.allKeys(), []); self.assertEqual(self.files.allKeys(), [])

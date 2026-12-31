@@ -584,11 +584,7 @@ class SettingsDialog(QDialog):
     def open_setup_wizard(self, page=0):
         from setup_dialog import open_setup
         open_setup(self, self.assistant, page=page)
-        self.assistant.sync()
-        selected = self.assistant.value('model', '')
-        if self.model.findData(selected) < 0: self.model.addItem(selected, selected)
-        self.model.setCurrentIndex(max(0, self.model.findData(selected)))
-        self.original[(self.assistant.fileName(), 'model')] = selected
+        self.adopt_connection()
         from lumen_speech import VOCABULARY, default_language
         from lumen_tts import engine, speaker
         language_choice = self.recognition_form.itemAt(0, QFormLayout.FieldRole).widget()
@@ -598,8 +594,8 @@ class SettingsDialog(QDialog):
         voice_choice = self.voice_form.itemAt(0, QFormLayout.FieldRole).widget()
         voice_choice.setCurrentIndex(max(0, voice_choice.findData(self.field(self.assistant, 'speechEngine', engine(self.assistant)))))
         self.voice_form.itemAt(1, QFormLayout.FieldRole).widget().setCurrentText(self.field(self.assistant, 'speechSpeaker', speaker(self.assistant)))
-        self.settled('model', 'speechLanguage', 'speechVocabulary', 'speechUseGPU', 'speechEngine', 'speechSpeaker')
-        self.preferencesChanged.emit(self.assistant.fileName(), ['model', 'speechModel', 'speechEngine', 'speechSpeaker'])
+        self.settled('speechLanguage', 'speechVocabulary', 'speechUseGPU', 'speechEngine', 'speechSpeaker')
+        self.preferencesChanged.emit(self.assistant.fileName(), ['speechModel', 'speechEngine', 'speechSpeaker'])
 
     def build_setup(self):
         page = self.page(tr('Einrichtung'), tr('Lumen und optionale Erweiterungen vorbereiten'))
@@ -672,6 +668,7 @@ class SettingsDialog(QDialog):
             if self.model.findData(selected) < 0: self.model.addItem(selected, selected)
             self.model.setCurrentIndex(max(0, self.model.findData(selected)))
             self.resource_pages.adopt_model(selected)
+            self.ai.refresh()
         self.settled(*values)
         self.preferencesChanged.emit(settings.fileName(), list(changes))
 
@@ -752,6 +749,11 @@ class SettingsDialog(QDialog):
 
     def build_lumen(self):
         page = self.page(tr('Vorgaben für Gespräche'), tr('Vorgaben für neue Gespräche und Fenster'))
+        from ai_access import AiAccess
+        self.ai = AiAccess(self.lumen_engine, self.assistant)
+        self.ai.changed.connect(self.adopt_connection)
+        self.ai_page = self.stack.count() - 1
+        page.addWidget(self.ai)
         form = QFormLayout()
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.workdir = self.folder_field(form, tr('Arbeitsordner'), self.assistant, 'workdir', str(Path.home() / 'Documents/work'))
@@ -776,7 +778,7 @@ class SettingsDialog(QDialog):
         self.auto.setToolTip(tr('Erlaubt Werkzeugaufrufe einschließlich Befehlen und Dateiänderungen. Inhaltliche Rückfragen bleiben sichtbar.'))
         form.addRow(tr('Werkzeugfreigaben'), self.auto)
         page.addLayout(form)
-        page.addWidget(text(tr('Die Modellwahl gilt für Lumen und die intelligenten Dateiaktionen. Provider und Zugangsdaten werden aus deiner bestehenden Engine-Konfiguration geladen.\n'
+        page.addWidget(text(tr('Die Modellwahl gilt für Lumen und die intelligenten Dateiaktionen.\n'
                             '„Nicht mehr nachfragen“ erlaubt auch Befehle und Dateiänderungen. Vorschläge zum Umbenennen und Sortieren bleiben ausdrücklich bestätigungspflichtig.')))
         def translation_language():
             language = self.language.text().strip()
@@ -792,12 +794,28 @@ class SettingsDialog(QDialog):
         self.instant(self.auto, self.assistant, 'autoApproveTools', saved)
         page.addStretch()
 
-    def load_models(self):
-        self.model_button.setEnabled(False)
-        self.status.setText(tr('Eingerichtete Modelle werden geladen …'))
+    def lumen_engine(self):
         if self.engine is None:
             self.engine = OpenCodeBackend(str(Path.home()), self, project_config=False)
             self.engine.failed.connect(self.models_failed)
+        return self.engine
+
+    def adopt_connection(self):
+        """The access was set up or tested elsewhere: every control and both saved places agree on the model."""
+        self.assistant.sync()
+        selected = self.assistant.value('model', '')
+        if self.model.findData(selected) < 0: self.model.addItem(selected, selected)
+        self.model.setCurrentIndex(max(0, self.model.findData(selected)))
+        self.original[(self.assistant.fileName(), 'model')] = selected
+        self.resource_pages.adopt_saved()
+        self.ai.refresh()
+        self.settled('model')
+        self.preferencesChanged.emit(self.assistant.fileName(), ['model'])
+
+    def load_models(self):
+        self.model_button.setEnabled(False)
+        self.status.setText(tr('Eingerichtete Modelle werden geladen …'))
+        self.lumen_engine()
         def loaded(data):
             selected = self.model.currentData()
             try:
@@ -1402,6 +1420,7 @@ class SettingsDialog(QDialog):
         if not self.keep_entries(result):
             return
         self.cancel_snapshot()
+        self.ai.stop()
         if self.engine:
             self.engine.shutdown()
         if hasattr(self, 'extensions'): self.extensions.stop()

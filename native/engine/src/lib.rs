@@ -13,8 +13,12 @@ use tokio::process::Child;
 pub mod frames;
 pub mod python;
 mod response;
+mod setup;
 mod v2;
 pub use response::{Observer, answers, asked_at, provider_error, provider_words, response};
+pub use setup::{
+    Access, Refusal, SignIn, cheaper, choices, listed_models, model_address, price, takes_tools,
+};
 pub use v2::{SessionSnapshot, TRANSFER_LIMIT, V2_VERSION};
 
 /// The OpenCode release this code is written against.
