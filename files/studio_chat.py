@@ -197,6 +197,7 @@ class StudioChat(ChatPanel):
 
     def restore_recovery(self, state):
         super().restore_recovery(state)
+        self.update_title()  # restoring selects the conversation without a signal
         from studio_results import validate
         try: result = validate(state.get('presentation'))
         except ValueError: result = None

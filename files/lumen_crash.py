@@ -118,7 +118,7 @@ def notify(kind, hung=False):
     text = (tr('Die Oberfläche antwortet seit mindestens einer Minute nicht. Du kannst weiter warten. Beim Beenden können laufende Vorgänge unterbrochen werden.') if hung else
             tr('Die Anwendung wurde unerwartet beendet. Beim nächsten Start kannst du die letzte Ansicht wiederherstellen.'))
     try:
-        return subprocess.Popen(['notify-send', '--wait', '-a', 'Lumen Wächter', '-i', 'lumen',
+        return subprocess.Popen(['notify-send', '--wait', '-a', tr('Lumen Wächter'), '-i', 'lumen',
             '-A', 'restart=' + (tr('Beenden und neu öffnen') if hung else tr('Erneut öffnen')),
             '-A', tr('wait=Weiter warten') if hung else tr('wait=Später'), tr(NAMES[kind]), text],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)

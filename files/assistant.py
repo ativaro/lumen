@@ -301,6 +301,7 @@ class ChatPanel(QWidget):
         self.backend.busyChanged.connect(self.set_busy)
         self.backend.statusChanged.connect(self.show_status)
         self.backend.failed.connect(self.request_failed)
+        self.backend.recovered.connect(lambda line: self.error.text() == line and self.error.hide())
         self.backend.set_auto_approve(self.dont_ask.isChecked())
         self.update_context()
         self.show_messages([])

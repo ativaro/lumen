@@ -112,7 +112,7 @@ class Computer(QDialog):
             "„Geräte steuern“), und in deinen eigenen Routinen und Wecken, auch wenn niemand zuschaut. Schaut niemand "
             "zu und hat der Lauf oder sein Gespräch Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen "
             "Geteiltes oder etwas, das nicht sicher deines ist), fragt Lumen dich vor dem ersten Befehl. Der Lauf "
-            "wartet bis zu sieben Tage; „Für diesen Auftrag erlauben“ gilt für alle weiteren Befehle und Dateiübertragungen dieses einen "
+            "wartet bis zu sieben Tage; dein „Erlauben“ gilt für alle weiteren Befehle und Dateiübertragungen dieses einen "
             "Laufs, auch auf anderen deiner Rechner. Was Lumen hier liest, geht an deinen Modellanbieter. Für Verwaltung erscheint hier das "
             "Passwortfenster; Lumen gibt nie ein Passwort ein. Solange ein Befehl läuft, schläft der Rechner nicht von "
             "selbst ein. Ausschalten wirkt sofort und beendet laufende Befehle.",
@@ -121,7 +121,7 @@ class Computer(QDialog):
             "“Control devices”) and in your own routines and wake-ups, even when nobody is watching. If nobody is "
             "watching and the run or its conversation has read foreign content (mail, web, a service’s answer, content "
             "others shared or anything not certainly yours), Lumen asks you before the first command. The run waits up "
-            "to seven days; “Allow for this task” covers every further command and file transfer of that one run, on your other "
+            "to seven days; your “Allow” covers every further command and file transfer of that one run, on your other "
             "computers too. What Lumen reads here "
             "goes to your model provider. For administration the password window appears here; Lumen never enters a "
             "password. While a command runs, the computer does not go to sleep by itself. Turning it off takes effect at "

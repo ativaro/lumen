@@ -98,6 +98,7 @@ class SearchController(QObject):
         self.backend.statusChanged.connect(self.set_status)
         self.backend.memoryStatus.connect(self.set_status)
         self.backend.failed.connect(self.failed)
+        self.backend.recovered.connect(lambda line: self._error == line and self.show_error(''))
         self.watcher = QFileSystemWatcher(self)
         self.theme_timer = QTimer(self); self.theme_timer.setSingleShot(True)
         self.theme_timer.timeout.connect(self.reload_settings)

@@ -1,15 +1,15 @@
 {
-  "version": "1.2.0-283",
+  "version": "1.2.0-284",
   "changes": [
-    "Einen KI-Anbieter richtest du jetzt in Lumen ein: Einstellungen → Lumen → KI und Modelle. Anbieter wählen, Schlüssel einfügen, ein Klick. Der Einrichtungsassistent nutzt dieselbe Seite.",
-    "You can now set up an AI provider in Lumen: Settings → Lumen → AI and models. Choose a provider, paste the key, one click. The setup assistant uses the same page.",
-    "Lumen prüft den Zugang sofort mit einer kurzen Testfrage. Klappt es nicht, sagt die Seite, was fehlt, zum Beispiel ein gültiger Schlüssel oder Guthaben. Dein bisheriger Zugang bleibt dann erhalten.",
-    "Lumen tests the access at once with a short question. If it does not work, the page says what is missing, for example a valid key or credit. Your previous access then stays.",
-    "Bietet ein Anbieter die Anmeldung mit deinem Konto an, startest du sie dort über „Mit Konto anmelden“ in deinem Browser.",
-    "Where a provider offers signing in with your account, “Sign in with an account” there starts it in your browser.",
-    "Ein eigenes KI-Programm wie Ollama oder LM Studio verbindest du über seine Adresse, zum Beispiel localhost:11434.",
-    "You connect an AI program of your own, such as Ollama or LM Studio, by its address, for example localhost:11434.",
-    "Dieser Zugang gilt für Gespräche auf diesem Gerät. Ein Lumen Server hat seinen eigenen Zugang.",
-    "This access is for conversations on this device. A Lumen Server has its own."
+    "Im Papierkorb von Lumen Files kannst du Einträge jetzt endgültig löschen oder ihn leeren. Vorher fragt Lumen nach.",
+    "The trash in Lumen Files can now delete entries for good or be emptied. Lumen asks first.",
+    "Nach „Wiederherstellen“ öffnet Lumen dort, wo du warst: im Gespräch, auf deiner Ansicht oder im Fenster „Detailansicht“.",
+    "After “Restore”, Lumen opens where you were: in the conversation, on your view or in the “Detail view” window.",
+    "Die rote Zeile „Server nicht erreichbar“ verschwindet, sobald der Server wieder zu deinem Auftrag antwortet.",
+    "The red line “Server unreachable” goes once the Server answers about your task again.",
+    "Im Suchfenster steht „Zur neuesten Nachricht“ jetzt unter dem Gespräch und verdeckt keinen Knopf mehr.",
+    "In the search window, “Jump to latest message” now sits below the conversation and no longer covers a button.",
+    "Genauere Wörter: Befehle auf diesem Rechner erlaubst du mit „Erlauben“, und die Zeile beim KI-Zugang spricht vom gespeicherten Zugang. Die Absturzmeldung ist auf Englisch ganz englisch.",
+    "Clearer words: you allow commands on this computer with “Allow”, and the AI access line speaks of the saved access. The crash notice is now wholly in English."
   ]
 }

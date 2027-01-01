@@ -83,7 +83,7 @@ class AiAccessTest(unittest.TestCase):
         self.assertEqual(self.saved(), ('openai/chosen', 'openai/chosen'))
         self.assertEqual(self.view.key.text(), '')
         self.assertIn('Chosen', self.view.status.text())
-        self.assertIn(said('Die letzte Testfrage wurde beantwortet.', 'The last test question was answered.'),
+        self.assertIn(said('Er hat beim Test geantwortet.', 'It answered when it was tested.'),
                       self.view.state.text())
         self.assertEqual(self.dialog.model.currentData(), 'openai/chosen')
         self.assertEqual(self.dialog.resource_pages.model_controls['model'].currentText(), 'openai/chosen')
@@ -110,13 +110,15 @@ class AiAccessTest(unittest.TestCase):
         self.assertIn(said('antwortet nicht', 'not responding'), self.view.status.text())
 
     def test_a_saved_access_that_stops_answering_is_no_longer_called_tested(self):
-        answered = said('Die letzte Testfrage wurde beantwortet.', 'The last test question was answered.')
+        answered = said('Er hat beim Test geantwortet.', 'It answered when it was tested.')
         self.choose('openai'); self.view.apply.click()
         Request.made[-1].end(ok=True, model='openai/chosen', name='Chosen')
         # A new key that is refused is taken back: what answered before still counts.
         self.view.key.setText(SECRET); self.view.apply.click()
         Request.made[-1].end(ok=False, message='Nein.')
         self.assertIn(answered, self.view.state.text())
+        # The line speaks of the saved access, not of the test that just failed below it.
+        self.assertIn(said('Gespeicherter Zugang:', 'Saved access:'), self.view.state.text())
         # Nothing was asked: what was tested stays tested.
         self.view.key.clear(); self.view.apply.click()
         Request.made[-1].end(ok=False, message='Diese Adresse stimmt nicht.', asked=False, provider='openai')
@@ -124,7 +126,7 @@ class AiAccessTest(unittest.TestCase):
         self.view.apply.click()
         Request.made[-1].end(ok=False, message='Kein Guthaben.', asked=True, provider='openai')
         self.assertNotIn(answered, self.view.state.text())
-        self.assertIn(said('nicht beantwortet', 'not answered'), self.view.state.text())
+        self.assertIn(said('nicht geantwortet', 'did not answer'), self.view.state.text())
 
     def test_cancel_and_closing_give_the_running_test_up(self):
         self.choose('openai'); self.view.key.setText(SECRET); self.view.apply.click()

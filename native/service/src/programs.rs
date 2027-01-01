@@ -561,7 +561,7 @@ impl Running {
         );
         if method == "tools/call" {
             json!({"jsonrpc": "2.0", "id": id,
-                "result": {"content": [{"type": "text", "text": text}], "isError": true}})
+                "result": {"resultType": "complete", "content": [{"type": "text", "text": text}], "isError": true}})
         } else {
             refused(-32000, &text)
         }

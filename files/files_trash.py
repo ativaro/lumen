@@ -1,4 +1,4 @@
-"""Browse deleted folders, inspect entries and recover files through Lumen Files."""
+"""Browse deleted folders, inspect, recover and permanently delete entries through Lumen Files."""
 import json
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -7,7 +7,7 @@ from PySide6.QtCore import QDateTime, QLocale, Qt, QProcess
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from lumen_file_picker import choose_local_path
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
-                               QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+                               QFormLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
                                QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from files_reveal import normalize_place
@@ -15,7 +15,7 @@ from lumen_i18n import tr, worker_process
 from lumen_launch import executable
 
 
-def trash_command(parent, args, callback):
+def trash_command(parent, args, callback, data=None):
     proc = worker_process(parent)
 
     def done(code):
@@ -32,6 +32,9 @@ def trash_command(parent, args, callback):
         proc.deleteLater()
         raise
     proc.start(program, args)
+    if data is not None:
+        proc.write(data)
+        proc.closeWriteChannel()
     return proc
 
 
@@ -108,6 +111,47 @@ def inspect_trash(window, urls, after=None):
         window.error(str(error))
 
 
+def confirm_delete(parent, rows):
+    """The one confirmation before entries are gone for good: how many and which. „Abbrechen“ has the focus."""
+    names = [Path(row['path']).name for row in rows]
+    box = QDialog(parent)
+    box.setAttribute(Qt.WA_DeleteOnClose)
+    box.setWindowTitle(tr('Endgültig löschen'))
+    box.resize(480, 180 if len(rows) == 1 else 380)
+    layout = QVBoxLayout(box)
+    layout.setContentsMargins(24, 24, 24, 24)
+    layout.setSpacing(12)
+    heading = QLabel()
+    heading.setObjectName('heading')
+    heading.setTextFormat(Qt.PlainText)
+    heading.setWordWrap(True)
+    heading.setText(tr('{0} Einträge endgültig löschen?', len(rows)) if len(rows) > 1 else tr(
+        '„{0}“ endgültig löschen?', heading.fontMetrics().elidedText(names[0], Qt.ElideMiddle, 260)))
+    layout.addWidget(heading)
+    warning = QLabel(tr('Das lässt sich nicht zurücknehmen.'))
+    warning.setWordWrap(True)
+    layout.addWidget(warning)
+    listing = QListWidget()
+    listing.setAccessibleName(tr('Gelöschte Dateien'))
+    listing.setTextElideMode(Qt.ElideMiddle)
+    listing.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    listing.addItems(names)
+    for i, row in enumerate(rows):
+        listing.item(i).setToolTip(row['path'])
+    layout.addWidget(listing, 1)
+    buttons = QDialogButtonBox()
+    cancel = buttons.addButton(tr('Abbrechen'), QDialogButtonBox.RejectRole)
+    accept = buttons.addButton(tr('Endgültig löschen'), QDialogButtonBox.AcceptRole)
+    accept.setObjectName('danger')
+    accept.setAutoDefault(False)
+    cancel.setDefault(True)
+    buttons.accepted.connect(box.accept)
+    buttons.rejected.connect(box.reject)
+    layout.addWidget(buttons)
+    cancel.setFocus()
+    return box
+
+
 class TrashDialog(QDialog):
     def __init__(self, parent, location='trash:/', names=()):
         super().__init__(parent)
@@ -130,6 +174,10 @@ class TrashDialog(QDialog):
         self.title.setTextFormat(Qt.PlainText)
         self.title.setWordWrap(True)
         head.addWidget(self.title, 1)
+        self.empty_trash = QPushButton(tr('Papierkorb leeren'))
+        self.empty_trash.setObjectName('danger')
+        self.empty_trash.clicked.connect(lambda: self.ask_delete(self.all_rows()))
+        head.addWidget(self.empty_trash)
         self.reload = QPushButton(QIcon.fromTheme('view-refresh'), '')
         self.reload.setAccessibleName(tr('Aktualisieren'))
         self.reload.setToolTip(self.reload.accessibleName() + ' (F5)')
@@ -162,9 +210,11 @@ class TrashDialog(QDialog):
         self.properties = QPushButton(tr('Eigenschaften'))
         self.restore = QPushButton(tr('Wiederherstellen'))
         self.copy = QPushButton(tr('Kopie speichern …'))
-        for button in (self.open_folder, self.properties, self.restore, self.copy):
+        self.delete = QPushButton(tr('Endgültig löschen'))
+        self.delete.setObjectName('danger')
+        for button in (self.open_folder, self.properties, self.restore, self.copy, self.delete):
             buttons.addButton(button, QDialogButtonBox.ActionRole)
-        for button in [*buttons.buttons(), self.up, self.reload]:
+        for button in [*buttons.buttons(), self.up, self.reload, self.empty_trash]:
             button.setAutoDefault(False)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -175,6 +225,7 @@ class TrashDialog(QDialog):
         self.properties.clicked.connect(self.details)
         self.restore.clicked.connect(self.restore_selected)
         self.copy.clicked.connect(self.save_copy)
+        self.delete.clicked.connect(lambda: self.ask_delete(self.rows()))
         QShortcut(QKeySequence('Alt+Up'), self, activated=self.go_up)
         QShortcut(QKeySequence.Refresh, self, activated=lambda: self.refresh())
         QShortcut(QKeySequence.Find, self, activated=self.search.setFocus)
@@ -182,6 +233,9 @@ class TrashDialog(QDialog):
 
     def rows(self):
         return [item.data(0, Qt.UserRole) for item in self.list.selectedItems() if not item.isHidden()]
+
+    def all_rows(self):
+        return [self.list.topLevelItem(i).data(0, Qt.UserRole) for i in range(self.list.topLevelItemCount())]
 
     def selection_changed(self):
         rows = self.rows()
@@ -192,21 +246,25 @@ class TrashDialog(QDialog):
         self.copy.setEnabled(one.get('kind') == 'file')
         self.up.setEnabled(self.proc is None)
         self.reload.setEnabled(self.proc is None)
+        self.delete.setEnabled(bool(rows) and self.proc is None)
+        self.empty_trash.setEnabled(self.location == 'trash:/' and bool(self.list.topLevelItemCount())
+                                    and self.proc is None)
 
-    def run(self, arguments, finished):
+    def run(self, arguments, finished, data=None):
         def done(code, data, reason):
             self.proc = None
             self.list.setEnabled(True)
             self.search.setEnabled(True)
             self.selection_changed()
-            if code not in (0, 3, 4):
+            # A broken deletion may have removed part: its caller reads the list again.
+            if code not in (0, 3, 4) and arguments[0] != 'delete':
                 self.status.setText(reason)
             else:
                 finished(code, data)
             if arguments[0] == 'save-copy' and self.pending:
                 self.request_selection(self.pending)
         try:
-            self.proc = trash_command(self, arguments, done)
+            self.proc = trash_command(self, arguments, done, data)
         except OSError as error:
             self.status.setText(str(error))
             return
@@ -230,6 +288,8 @@ class TrashDialog(QDialog):
         self.up.setVisible(not root)
         self.restore.setVisible(root)
         self.copy.setVisible(not root)
+        self.delete.setVisible(root)
+        self.empty_trash.setVisible(root)
         self.status.setText(tr('Papierkorb wird geladen …'))
         def loaded(code, data):
             if code:
@@ -258,6 +318,7 @@ class TrashDialog(QDialog):
                 self.status.setText(tr('Papierkorb konnte nicht gelesen werden.'))
                 return
             self.filter()
+            self.selection_changed()
             self.request_selection(self.pending)
             if message:
                 self.status.setText(message)
@@ -360,8 +421,41 @@ class TrashDialog(QDialog):
                 self.refresh(tr('Wiederhergestellt.') if code == 0 else tr('Der Eintrag hat sich geändert. Bitte erneut auswählen.'))
         self.run(['restore', row['id'], row['path'], row['deleted']] + ([name] if name else []), restored)
 
+    def ask_delete(self, rows):
+        """Deletes exactly these rows, as the confirmation names them; what arrives in the meantime stays."""
+        if self.proc or not rows or self.location != 'trash:/':
+            return
+        box = confirm_delete(self, rows)
+        box.accepted.connect(lambda: self.delete_entries(rows))
+        box.open()
+
+    def delete_entries(self, rows):
+        if self.proc:
+            return
+        def deleted(code, data):
+            try:
+                if code:
+                    raise ValueError()
+                stays = set(json.loads(data))
+                names = [Path(row['path']).name for row in rows if row['id'] in stays]
+                message = tr('Endgültig gelöscht: {0}', len(rows) - len(names))
+                if names:
+                    message += '\n' + (tr('Nicht oder nur zum Teil gelöscht: {0}', ', '.join(names)) if len(names) < 5 else
+                                       tr('Nicht oder nur zum Teil gelöscht: {0} und {1} weitere', ', '.join(names[:3]), len(names) - 3))
+            except (ValueError, TypeError):
+                message = tr('Das Löschen wurde unterbrochen. Die Liste zeigt, was noch im Papierkorb ist.')
+            self.list.clearSelection()
+            self.refresh(message)
+        self.status.setText(tr('Wird endgültig gelöscht …'))
+        wanted = [{key: row[key] for key in ('id', 'path', 'deleted')} for row in rows]
+        self.run(['delete'], deleted, json.dumps(wanted).encode())
+
+    def working(self):
+        """Something changes right now; ending it here would leave part of it without a word."""
+        return bool(self.proc) and self.proc.arguments()[0] in ('restore', 'save-copy', 'delete')
+
     def reject(self):
-        if self.proc and self.proc.arguments()[0] in ('restore', 'save-copy'):
+        if self.working():
             return
         if self.proc:
             self.proc.kill()

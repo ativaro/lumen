@@ -422,6 +422,8 @@ class PassThroughTest(Paired):
         self.call('big', 'big')
         big = self.answer('big')
         self.assertTrue(big['result']['isError'])
+        # An engine on the newer protocol drops a result that does not say it is complete.
+        self.assertEqual(big['result']['resultType'], 'complete')
         self.assertIn('1 MiB', big['result']['content'][0]['text'])
         self.assertLess(len(json.dumps(big)), 2000)
 

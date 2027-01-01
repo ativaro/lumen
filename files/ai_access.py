@@ -198,10 +198,10 @@ class AiAccess(QWidget):
         if model and checked.get('model') == model:
             method = checked.get('method')
             way = [] if provider == LOCAL or method is None else [tr('Anmeldung mit Konto') if method else tr('API-Schlüssel')]
-            said = tr('Verbunden: {0}. Die letzte Testfrage wurde beantwortet.',
+            said = tr('Gespeicherter Zugang: {0}. Er hat beim Test geantwortet.',
                       ' · '.join([self.name_of(provider), checked.get('name') or key, *way]))
         elif model and checked.get('failed') == model:
-            said = tr('Eingestellt: {0}. Die letzte Testfrage wurde nicht beantwortet.', model)
+            said = tr('Gespeicherter Zugang: {0}. Er hat beim Test nicht geantwortet.', model)
         elif provider and self.engine_id(provider) in self.connected:
             said = tr('Eingestellt: {0} · {1}. Noch nicht getestet.', self.name_of(provider),
                       next((name for name, k in self.models_of(provider) if k == key), key))

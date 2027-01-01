@@ -313,7 +313,12 @@ class LumenWindow(QMainWindow):
         return super().eventFilter(watched, event)
 
     def recovery_state(self):
-        return {'page': self.pages.currentIndex() if self.studio is not None else 0, 'chat': self.chat.recovery_state(),
+        # Where she was: this window, or the conversation or section of the search window.
+        search = None
+        if hasattr(self, 'search_window') and not self.isVisible():
+            search = {'conversation': self.search_controller.conversation, 'section': self.search_window.property('section')}
+        return {'detail': self.isVisible(), 'search': search,
+                'page': self.pages.currentIndex() if self.studio is not None else 0, 'chat': self.chat.recovery_state(),
                 'geometry': bytes(self.saveGeometry()).hex(),
                 'files': self.file_window.recovery_state() if self.file_window is not None else None}
 
@@ -324,6 +329,15 @@ class LumenWindow(QMainWindow):
             self.file_window.restore_recovery(state['files'])
         self.show_page(int(state.get('page', 0)))
         if state.get('geometry'): self.restoreGeometry(bytes.fromhex(state['geometry']))
+        if search := state.get('search'):
+            self.open_search()
+            self.search_window.setProperty('section', int(search.get('section', 0)))
+            if not search.get('conversation'): self.search_controller.browse()
+            if search.get('section') == 2: self.search_controller.load_sessions()
+        elif state.get('detail'):
+            if hasattr(self, 'search_window'): self.search_window.hide()
+            from lumen_activation import present
+            present(self)
 
     def show_settings(self):
         from settings_dialog import SettingsDialog

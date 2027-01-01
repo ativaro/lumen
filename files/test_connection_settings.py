@@ -492,6 +492,20 @@ class LocalChoosers(unittest.TestCase):
         self.assertEqual(dialog.windowTitle(), 'Befehle auf diesem Rechner')
         dialog.close()
 
+    def test_the_computer_window_names_the_button_that_allows(self):
+        import computer_dialog as computer
+        from desktop_backend import tool_card
+        for language, quoted in (('de', '„{}“'), ('en', '“{}”')):
+            with self.subTest(language), patch('lumen_i18n.language', return_value=language):
+                window = computer.Computer(dict(enabled=True, commands=[]))
+                window.timer.stop()
+                self.addCleanup(window.close)
+                words = ' '.join(label.text() for label in window.findChildren(QLabel))
+                # What the card of such a command offers is what the window calls it.
+                self.assertIn(quoted.format(tool_card(dict(id='card'))['allow']), words)
+                self.assertNotIn('Für diesen Auftrag erlauben', words)
+                self.assertNotIn('Allow for this task', words)
+
     def test_english_programs_and_computer_dialogs(self):
         import computer_dialog as computer
         import program_dialog as programs

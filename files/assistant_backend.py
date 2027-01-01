@@ -93,6 +93,7 @@ class OpenCodeBackend(QObject):
     busyChanged = Signal(bool)
     statusChanged = Signal(str)
     failed = Signal(str)
+    recovered = Signal(str)  # a line `failed` told that no longer holds: every view takes it back
     started = Signal(str, list, str)
     completed = Signal(bool, str)
     memoryStatus = Signal(str)

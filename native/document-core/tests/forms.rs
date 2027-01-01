@@ -373,32 +373,21 @@ fn a_damaged_child_cannot_unmask_its_parent_or_invalidate_other_fields() {
 }
 
 #[test]
-fn index_probe_reads_structure_only_and_distinguishes_scans_and_forms() {
-    let scan = stream(
-        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
-        "0",
-    );
-    for (data, expected) in [
-        (
-            pdf(
-                "q 300 0 0 300 0 0 cm /Im Do Q",
-                "6 0 R",
-                "/Fields []",
-                &["<< /Subtype /Link /Rect [1 2 3 4] >>", &scan],
-            ),
-            false,
-        ),
-        (form("/Widget /AcroForm", &[]), false),
-        (form(PRINTED, &[TEXT]), true),
-        (pdf("", "6 0 R", "", &[TEXT]), true),
-        (pdf("", "", "/XFA 6 0 R", &[&stream("", "<xfa/>")]), true),
-    ] {
-        let response = read(&data, "pdf-forms");
-        assert_eq!(
-            response,
-            format!("{{\"info\": {{\"fields\": {expected}}}}}\n")
-        );
-    }
+fn blocks_has_no_probe_mode_beside_the_document_formats() {
+    let dir = std::env::temp_dir().join(format!("forms-mode-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("form.pdf");
+    fs::write(&file, form("", &[TEXT])).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_lumen-document"))
+        .args(["blocks", "pdf-forms"])
+        .arg(&dir)
+        .stdin(fs::File::open(&file).unwrap())
+        .output()
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(!result.status.success(), "{text}");
+    assert!(text.contains("Unbekanntes Dokumentformat."), "{text}");
 }
 
 #[test]

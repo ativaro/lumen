@@ -308,6 +308,49 @@ with tempfile.TemporaryDirectory() as tmp:
  finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
 """)
 
+    def test_the_jump_button_covers_no_answer_action(self):
+        for language in ('de', 'en'):
+            with self.subTest(language):
+                self.run_qt6("""
+import os;os.environ['LUMEN_LANGUAGE']='%s'
+import tempfile
+from PySide6.QtCore import QRectF
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtTest import QTest
+from search_controller import SearchController
+from search_qml import create_window
+from test_wait import until, settled
+app=QGuiApplication([])
+with tempfile.TemporaryDirectory() as tmp:
+ c=SearchController(tmp,applications=[]);engine,w=create_window(app,c)
+ try:
+  w.show();c.show_conversation();QTest.qWait(60)
+  def walk(item):
+   yield item
+   for child in item.childItems():yield from walk(child)
+  def find(name):return [i for i in walk(w.contentItem()) if i.objectName()==name]
+  def box(item):return item.mapRectToScene(QRectF(0,0,item.width(),item.height()))
+  view=find('conversation')[0];button=find('latestMessage')[0]
+  flick=next(i for i in walk(view) if i.metaObject().indexOfProperty('contentY')>=0)
+  def message(role,key,text):return dict(info=dict(role=role,id=key),parts=[dict(type='text',text=text)])
+  c.update_messages([message('user','q1','Question'),message('assistant','a1','A paragraph.\\n\\n'*30)])
+  def actions():return [i for i in find('rememberAnswer') if i.isVisible()]
+  for width,height in ((1240,700),(620,560)):
+   w.setWidth(width);w.setHeight(height)
+   def place():return flick.property('contentY'),view.property('messageEnd'),button.isVisible()
+   assert until(lambda:actions() and view.property('messageEnd')>view.height());settled(place)
+   view.setProperty('anchoringTurn',False)
+   # The end of the answer just out of sight: her actions stand at the bottom of the view.
+   flick.setProperty('contentY',view.property('messageEnd')-view.property('availableHeight')-30)
+   assert until(button.isVisible);settled(place)
+   remember,=actions()
+   assert box(view).contains(box(remember).center()),(width,box(view),box(remember))
+   assert not box(button).intersects(box(remember)),(width,box(button),box(remember))
+   assert not box(button).intersects(box(view)),(width,box(button),box(view))
+   assert box(w.contentItem()).contains(box(button)),(width,box(button))
+ finally:c.shutdown();w.hide();engine.deleteLater();QTest.qWait(20)
+""" % language)
+
     def test_voice_without_setup_stays_visible_and_offers_setup(self):
         self.run_qt6('''
 import tempfile

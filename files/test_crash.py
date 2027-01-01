@@ -34,6 +34,15 @@ assert 'setup_dialog' not in sys.modules
                                           capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_the_crash_notice_is_wholly_in_the_chosen_language(self):
+        for language, sender in (('de', 'Lumen Wächter'), ('en', 'Lumen Watchdog')):
+            with self.subTest(language), patch('lumen_i18n.language', return_value=language), \
+                    patch.object(crash.shutil, 'which', return_value='/usr/bin/notify-send'), \
+                    patch.object(crash.subprocess, 'Popen') as popen:
+                crash.notify('files')
+                arguments = popen.call_args.args[0]
+                self.assertEqual(arguments[arguments.index('-a') + 1], sender)
+
     def test_diagnosis_selects_only_report_and_log_without_replaying_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); run = root/'crash report'; run.mkdir()

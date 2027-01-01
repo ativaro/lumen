@@ -1975,6 +1975,9 @@ class Window(QMainWindow):
             self.activity.setText(tr('Bitte die laufende Geräteaktion abwarten.'))
             event.ignore()
             return
+        from files_trash import TrashDialog
+        if any(view.working() for view in self.findChildren(TrashDialog)):
+            self.activity.setText(tr('Im Papierkorb wird noch gearbeitet. Bitte kurz warten.')); event.ignore(); return
         if hasattr(self, 'reader_stack') and not self.reader_stack.can_close():
             event.ignore(); return
         if self.drive.jobs:

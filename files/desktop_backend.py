@@ -176,6 +176,7 @@ class DesktopBackend(OpenCodeBackend):
         self.submitting = False
         self.handover = None  # what hands the current task over, to do it again after a disturbed Server
         self.disturbed = 0  # how often in a row the Server was disturbed during this handover
+        self.unreached = ''  # the out-of-reach line the views show, until the Server answers again
         self.server_sessions = []
         self.server_cursor = None
         self.history_rows = []
@@ -509,8 +510,11 @@ class DesktopBackend(OpenCodeBackend):
             self.timer.stop()
             self.set_busy(False)
             large = data == 'too_large'
-            self.failed.emit(tr('Der Lumen Server hat geantwortet, aber die Antwort ist für dieses Gerät zu groß. Das Gespräch steht im Browser.')
-                             if large else tr('Server nicht erreichbar oder Zugriff nicht erlaubt. Verbindung prüfen; der Auftrag wurde nicht erneut gesendet.'))
+            line = (tr('Der Lumen Server hat geantwortet, aber die Antwort ist für dieses Gerät zu groß. Das Gespräch steht im Browser.')
+                    if large else tr('Server nicht erreichbar oder Zugriff nicht erlaubt. Verbindung prüfen; der Auftrag wurde nicht erneut gesendet.'))
+            if not large:
+                self.unreached = line
+            self.failed.emit(line)
             self.statusChanged.emit(tr('Server · Antwort zu groß für dieses Gerät') if large else tr('Serverstatus unbekannt · Verbindung prüfen'))
             return
         if operation == 'approvals':
@@ -553,6 +557,9 @@ class DesktopBackend(OpenCodeBackend):
             sessions += [dict(id=PREFIX+self.binding+'/pending/'+key, title=tr('Übermittlung prüfen')) for key in self.pending()]
             self.sessionsChanged.emit(sessions)
             return
+        if self.unreached:
+            self.recovered.emit(self.unreached)
+            self.unreached = ''
         if operation == 'submit' or operation == 'receipt':
             self.polling = False
             # After a disturbed Server that never got the task, the same request (same key) goes to it again.

@@ -1,12 +1,14 @@
 #include "trashbrowse.h"
 #include "collectionurl.h"
 // Lumen's Files view uses the same per-volume trash worker as Plasma.
+#include <KIO/DeleteJob>
 #include <KIO/ListJob>
 #include <KIO/RestoreJob>
 #include <KIO/SimpleJob>
 #include <KIO/StatJob>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,6 +39,35 @@ int main(int argc, char **argv) {
         });
         if (!job->exec()) return failure(job->errorString());
         QTextStream(stdout) << QJsonDocument(rows).toJson(QJsonDocument::Compact);
+        return 0;
+    }
+    if (args == QStringList{"delete"}) {
+        // Permanently removes exactly the confirmed entries, each bound to what the list showed (as restore does);
+        // anything else in the trash stays. Never emptyTrash. The list arrives on stdin: a full trash exceeds argv.
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)) return failure(input.errorString());
+        const auto wanted = QJsonDocument::fromJson(input.readAll());
+        if (!wanted.isArray()) return 2;
+        QJsonArray stays;
+        for (const auto &value : wanted.array()) {
+            const auto item = value.toObject();
+            const auto id = item["id"].toString();
+            QUrl url = root;
+            url.setPath('/' + id, QUrl::DecodedMode);
+            bool gone = false;
+            if (!id.isEmpty() && id != "." && id != ".." && !id.contains('/') && isTrashUrl(url)) {
+                auto *stat = KIO::stat(url, KIO::StatJob::SourceSide, KIO::StatDefaultDetails, KIO::HideProgressInfo);
+                if (stat->exec()) {
+                    const auto row = trashRow(stat->statResult());
+                    gone = row["path"].toString() == item["path"].toString()
+                        && row["deleted"].toString() == item["deleted"].toString()
+                        // The trash worker deletes the whole entry itself; links in it are removed, never followed.
+                        && KIO::file_delete(url, KIO::HideProgressInfo)->exec();
+                }
+            }
+            if (!gone) stays.append(id);
+        }
+        QTextStream(stdout) << QJsonDocument(stays).toJson(QJsonDocument::Compact);
         return 0;
     }
     if ((args.size() != 4 && args.size() != 5) || args.front() != "restore") return 2;

@@ -433,16 +433,6 @@ ApplicationWindow {
                             Item { Layout.preferredHeight: Math.max(10, conversation.availableHeight - (conversation.messageEnd - conversation.turnY) - parent.spacing); Layout.fillWidth: true }
                         }
                     }
-                    LumenButton {
-                        objectName: "latestMessage"
-                        anchors.horizontalCenter: parent.horizontalCenter
-                        anchors.bottom: parent.bottom; anchors.bottomMargin: 12
-                        visible: conversation.newerBelow
-                        theme: window.theme
-                        icon.name: "go-down-symbolic"
-                        text: window.controller.text("Zur neuesten Nachricht")
-                        onClicked: conversation.goToLatest()
-                    }
                 }
                 ScrollView { id: tasksPage; contentWidth: availableWidth; clip: true
                     HomeList { width: tasksPage.availableWidth; controller: window.controller; kind: "tasks"; limit: 80; onShowAll: window.controller.homeView.open_page("tasks") }
@@ -464,6 +454,8 @@ ApplicationWindow {
                 Label { visible: window.homeVisible; text: window.controller.homeView.status; color: window.theme.text; font.pixelSize: Math.max(11,window.theme.fontSize-6) }
                 Label { visible: window.homeVisible && window.width>800; text: window.controller.homeView.detail; color: window.theme.muted; font.pixelSize: Math.max(11,window.theme.fontSize-6) }
                 LumenButton { visible: !window.homeVisible; theme: window.theme; quiet: true; text: window.controller.text("Neue Suche"); enabled: !window.controller.busy; onClicked: window.controller.reset() }
+                // Below the text, not over it: floating there it covered her actions on an answer.
+                LumenButton { objectName: "latestMessage"; visible: window.controller.conversation && conversation.newerBelow; theme: window.theme; quiet: true; icon.name: "go-down-symbolic"; text: window.controller.text("Zur neuesten Nachricht"); display: window.width < 800 ? AbstractButton.IconOnly : AbstractButton.TextBesideIcon; hint: display === AbstractButton.IconOnly ? text : ""; onClicked: conversation.goToLatest() }
                 Item { Layout.fillWidth: true }
                 LumenButton { visible: window.homeVisible; theme: window.theme; quiet: true; font.pixelSize: Math.max(11,window.theme.fontSize-6); text: window.controller.text("Systemstatus") + " →"; onClicked: window.controller.homeView.open_page("system") }
                 Label { visible: !window.homeVisible; Layout.fillWidth: true; Layout.maximumWidth: 530; text: window.controller.conversation ? (window.controller.execution === "server" ? window.controller.serverOrigin + " · " : window.controller.notice ? window.controller.notice + " · " : "") + window.controller.status : window.resultHint; textFormat: Text.PlainText; color: window.theme.muted; font.pixelSize: 11; horizontalAlignment: Text.AlignRight; wrapMode: Text.Wrap }

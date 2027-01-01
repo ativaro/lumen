@@ -196,6 +196,39 @@ class FollowTest(unittest.TestCase):
         self.assertFalse(b.timer.isActive())
         self.assertTrue(b.new_conversation())
 
+    def test_the_out_of_reach_line_goes_once_the_server_answers_again(self):
+        from PySide6.QtCore import QSettings
+        from search_controller import SearchController
+        from studio_chat import StudioChat
+        self.cards.clear()
+        b = self.backend
+        chat = StudioChat(b.directory, backend=b, settings=QSettings(b.directory + '/view.ini', QSettings.IniFormat))
+        self.addCleanup(chat.close)
+        bar = SearchController(b.directory, backend=b, applications=[])
+        self.addCleanup(bar.shutdown)
+        self.rows[-1].update(state='running', result='')
+        b.select_session(PREFIX + b.binding + '/' + self.root)
+        self.wait(lambda: b.busy and self.streams and not _workers)
+        # Stop while the Server is disturbed: it does not answer the request, and both views say so.
+        b._received((b.generation, 'cancel', None, True))
+        self.assertIn('Server nicht erreichbar', chat.error.text())
+        self.assertFalse(chat.error.isHidden())
+        self.assertIn('Server nicht erreichbar', bar.error)
+        self.rows[-1].update(state='completed', result='Done')
+        self.streams[-1].put(True)
+        self.wait(lambda: chat.error.isHidden() and not bar.error)
+        # Also an answer that only says the task never arrived: the Server answered.
+        b._received((b.generation, 'cancel', None, True))
+        self.assertFalse(chat.error.isHidden())
+        b._received((b.generation, 'receipt', None, False))
+        self.assertTrue(chat.error.isHidden())
+        self.assertEqual(bar.error, '')
+        # Only that line goes: another one stays although the Server answers.
+        chat.show_error('Something else')
+        b.poll()
+        self.wait(lambda: not b.polling and not _workers)
+        self.assertEqual((chat.error.isHidden(), chat.error.text()), (False, 'Something else'))
+
     def test_an_event_of_another_task_keeps_the_loaded_conversation_pages(self):
         self.cards.clear()
         b, sessions = self.backend, []
